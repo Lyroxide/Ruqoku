@@ -4,7 +4,7 @@ use gpui_kit::{Pixels, ScrollDelta, ScrollEvent, VisualTestContext, WindowHandle
 use ruqoku_core::settings::{Accent, BandHeight, InterfaceFont, ThemeChoice};
 use ruqoku_core::theme::OwnTheme;
 
-fn settings_at(
+pub(super) fn settings_at(
     cx: &mut TestAppContext,
     category: Category,
     width: f32,
@@ -12,8 +12,7 @@ fn settings_at(
 ) -> (tempfile::TempDir, WindowHandle<SettingsPage>) {
     setup(cx);
     let dir = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
+    keep_settings_in(cx, dir.path());
     let page = cx.open_window(size(px(width), px(height)), |w, cx| SettingsPage::new(None, w, cx));
     page.update(cx, |p, w, cx| {
         w.activate_window();
@@ -38,11 +37,15 @@ fn draw(cx: &mut TestAppContext, window: AnyWindowHandle) {
     cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
 }
 
-fn bounds(cx: &mut TestAppContext, window: AnyWindowHandle, selector: &'static str) -> Option<Bounds<Pixels>> {
+pub(super) fn bounds(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    selector: &'static str,
+) -> Option<Bounds<Pixels>> {
     VisualTestContext::from_window(window, cx).debug_bounds(selector)
 }
 
-fn now(cx: &mut TestAppContext) -> AppSettings {
+pub(super) fn now(cx: &mut TestAppContext) -> AppSettings {
     cx.read_global::<EditorConfig, _>(|c, _| c.settings().clone())
 }
 
@@ -51,26 +54,98 @@ fn worn(cx: &mut TestAppContext) -> [String; 2] {
     [false, true].map(|dark| s.theme_of(dark).id().to_string())
 }
 
-fn type_in(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
-    for c in text.chars() {
-        cx.update_window(window, |_, w, cx| {
-            let Ok(mut key) = Keystroke::parse_with_os(&c.to_string(), cx.platform_info().os) else {
-                panic!("bad keystroke {c}")
-            };
-            key.key_char = Some(c.to_string());
-            w.dispatch_keystroke(key, cx);
-            frame(w, cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-    }
-}
-
 fn search_for(cx: &mut TestAppContext, page: WindowHandle<SettingsPage>, text: &str) {
     let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
     page.update(cx, |_, w, cx| search.update(cx, |s, cx| s.set_value(text.to_string(), w, cx))).unwrap();
     cx.run_until_parked();
     draw(cx, page.into());
+}
+
+fn project_page(
+    cx: &mut TestAppContext,
+    project: &Entity<ProjectModel>,
+    category: Category,
+) -> WindowHandle<SettingsPage> {
+    let page =
+        cx.open_window(size(px(1000.0), px(3400.0)), |w, cx| SettingsPage::new(Some(project.downgrade()), w, cx));
+    let window = page.into();
+    page.update(cx, |p, w, cx| {
+        w.activate_window();
+        p.set_category(category, w, cx);
+    })
+    .unwrap();
+    draw(cx, window);
+    page
+}
+
+#[gpui::test]
+fn closing_settings_commits_the_focused_project_field_without_enter(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    keep_settings_in(cx, f._dir.path());
+    let project = win.project(cx);
+    let page = project_page(cx, &project, Category::Project);
+    let window = page.into();
+    let pending = |cx: &mut TestAppContext, field, text| {
+        draw(cx, window);
+        click_in(cx, window, field);
+        press_in(cx, window, "secondary-a");
+        type_in(cx, window, text);
+        page.update(cx, |p, w, cx| p.commit_pending(w, cx)).unwrap();
+        cx.run_until_parked();
+        project.read_with(cx, |m, _| m.project().manifest().clone())
+    };
+    assert_eq!(pending(cx, "ptitle-input", "河口").title, "河口");
+    assert_eq!(pending(cx, "author-input", "水島").author, "水島");
+    page.update(cx, |p, w, cx| p.set_category(Category::Targets, w, cx)).unwrap();
+    assert_eq!(pending(cx, "tg-goal-input", "１２，３４５").targets.manuscript.unwrap().get(), 12345);
+    let date = ruqoku_core::timestamp::parse_day("2096-02-29").unwrap();
+    assert_eq!(pending(cx, "tg-date-input", "2096-02-29").targets.deadline, Some(date));
+    assert_eq!(pending(cx, "tg-date-input", "2095-02-29").targets.deadline, Some(date));
+    cx.update_window(window, |_, w, _| w.remove_window()).unwrap();
+    win.close(cx);
+}
+
+#[gpui::test]
+fn settings_keeps_the_separator_indent_and_the_keys_after_hiding_a_session_amount(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    let dir = tempfile::tempdir().unwrap();
+    keep_settings_in(cx, dir.path());
+    let project = win.project(cx);
+    let page = project_page(cx, &project, Category::Targets);
+    let window = page.into();
+    click_in(cx, window, "tg-session-mode-1");
+    click_in(cx, window, "session-amount");
+    press_in(cx, window, "secondary-a");
+    type_in(cx, window, "660");
+    press_in(cx, window, "enter");
+    assert_eq!(
+        project.read_with(cx, |p, _| p.project().manifest().targets.session),
+        ruqoku_core::targets::SessionTarget::fixed(660)
+    );
+    click_in(cx, window, "session-amount");
+    click_in(cx, window, "tg-session-mode-2");
+    press_in(cx, window, "ctrl-tab");
+    assert_eq!(page.read_with(cx, |p, _| p.category()).unwrap(), Category::Focus);
+    page.update(cx, |p, w, cx| p.set_category(Category::Project, w, cx)).unwrap();
+    draw(cx, window);
+    click_in(cx, window, "separator-line");
+    press_in(cx, window, "secondary-a");
+    type_in(cx, window, "　　＊　");
+    press_in(cx, window, "enter");
+    assert_eq!(project.read_with(cx, |p, _| p.project().manifest().separator_line.clone()), "　　＊");
+    cx.update_window(window, |_, w, _| w.remove_window()).unwrap();
+    win.close(cx);
+}
+
+#[gpui::test]
+fn line_spacing_keeps_its_hundredths_after_stepping_in_settings(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_at(cx, Category::Editor, 1000.0, 3200.0);
+    cx.update(|cx| ruqoku_ui::settings_page::update_settings(cx, |s| s.vertical.line_spacing = 2.15));
+    draw(cx, page.into());
+    click_in(cx, page.into(), "lsp-plus");
+    assert_eq!(now(cx).vertical.line_spacing, 2.25);
+    click_in(cx, page.into(), "lsp-minus");
+    assert_eq!(now(cx).vertical.line_spacing, 2.15);
 }
 
 #[gpui::test]
@@ -159,8 +234,7 @@ fn the_arrows_go_from_theme_to_theme_in_the_bands_key(cx: &mut TestAppContext) {
     let f = fixture();
     let win = open_sized(cx, &f.root, size(px(1440.0), px(1000.0)));
     let dir = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
+    keep_settings_in(cx, dir.path());
     win.open_item(cx, &f.a);
     win.settle(cx);
     win.click_on(cx, "band-share");
@@ -253,11 +327,7 @@ fn the_theme_dialog_keeps_the_keys_and_then_gives_them_back(cx: &mut TestAppCont
 #[gpui::test]
 fn themes_made_in_two_windows_do_not_replace_each_other(cx: &mut TestAppContext) {
     let (_dir, page) = settings_at(cx, Category::Look, 1000.0, 1600.0);
-    let other = cx.open_window(size(px(1000.0), px(1600.0)), |w, cx| SettingsPage::new(None, w, cx));
-    other.update(cx, |p, w, cx| p.set_category(Category::Look, w, cx)).unwrap();
-    cx.run_until_parked();
-    let (first, second): (AnyWindowHandle, AnyWindowHandle) = (page.into(), other.into());
-    draw(cx, second);
+    let (first, second): (AnyWindowHandle, AnyWindowHandle) = (page.into(), another_page(cx, Category::Look).into());
     let shelf = |cx: &mut TestAppContext| now(cx).own_themes.into_iter().map(|t| t.id).collect::<Vec<_>>();
     click_in(cx, first, "look-make");
     click_in(cx, second, "look-make");
@@ -372,17 +442,7 @@ fn every_tab_says_that_the_settings_could_not_be_read(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(files));
     let page = cx.open_window(size(px(1000.0), px(800.0)), |w, cx| SettingsPage::new(None, w, cx));
     cx.run_until_parked();
-    for category in [
-        Category::General,
-        Category::Look,
-        Category::Editor,
-        Category::Writing,
-        Category::Views,
-        Category::Targets,
-        Category::Focus,
-        Category::Keyboard,
-        Category::Project,
-    ] {
+    for category in Category::ALL {
         page.update(cx, |p, w, cx| p.set_category(category, w, cx)).unwrap();
         draw(cx, page.into());
         assert!(bounds(cx, page.into(), "settings-unreadable").is_some(), "{category:?}");
@@ -476,9 +536,7 @@ fn a_field_left_alone_follows_another_window(cx: &mut TestAppContext) {
 fn the_band_leads_to_a_menu_that_a_search_of_the_shortcuts_hid(cx: &mut TestAppContext) {
     let (_dir, page) = settings_at(cx, Category::Keyboard, 1520.0, 700.0);
     let window = page.into();
-    let rows = |cx: &mut TestAppContext| {
-        page.read_with(cx, |p, cx| p.shortcuts().read(cx).rows(cx).len()).unwrap()
-    };
+    let rows = |cx: &mut TestAppContext| page.read_with(cx, |p, cx| p.shortcuts().read(cx).rows(cx).len()).unwrap();
     let all = rows(cx);
     let query = page.read_with(cx, |p, cx| p.shortcuts().read(cx).query().clone()).unwrap();
     page.update(cx, |_, w, cx| query.update(cx, |s, cx| s.set_value("Split pane right", w, cx))).unwrap();
@@ -506,15 +564,7 @@ fn the_band_leads_down_the_page_and_back(cx: &mut TestAppContext) {
     assert!(!hidden(cx), "its rows came up");
     let tab = bounds(cx, window, "cat-1").unwrap();
     let at = point(tab.center().x, tab.bottom() - px(12.0));
-    cx.update_window(window, |_, w, cx| {
-        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-        let down = MouseDownEvent { button, position: at, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        let up = MouseUpEvent { button, position: at, modifiers, click_count: 1 };
-        w.dispatch_event(up.to_platform_input(), cx);
-        frame(w, cx);
-    })
-    .unwrap();
+    VisualTestContext::from_window(window, cx).simulate_click(at, Modifiers::default());
     settle(cx);
     assert!(hidden(cx), "back at the top");
 }
@@ -592,7 +642,7 @@ fn every_tab_stays_in_a_narrow_window(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_wheel_moves_a_list_to_its_end_before_the_page_around_it(cx: &mut TestAppContext) {
     let (dir, page) = settings_at(cx, Category::Editor, 1000.0, 1100.0);
-    system_fonts(cx);
+    system_fonts(cx, 0);
     cx.update(|cx| {
         cx.set_global(ruqoku_ui::focus::Presets::load(dir.path().join("focus")));
         for _ in 0..16 {
@@ -600,7 +650,7 @@ fn the_wheel_moves_a_list_to_its_end_before_the_page_around_it(cx: &mut TestAppC
         }
     });
     let families = cx.update(|cx| cx.global::<EditorConfig>().engine().fonts.families());
-    let font: &'static str = Box::leak(format!("font-family-{}", families[4].name).into_boxed_str());
+    let font = selector("font-family", &families[4].name);
 
     for (category, row, beside) in
         [(Category::Editor, font, "settings-preview"), (Category::Focus, "focus-preset-4", "focus-new")]

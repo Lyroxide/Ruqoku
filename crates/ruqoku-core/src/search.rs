@@ -14,12 +14,15 @@ use std::ops::{ControlFlow, Range};
 use std::sync::OnceLock;
 
 use regex::{Regex, RegexBuilder};
+use regex_syntax::ast::{self, Ast, ClassSetItem, Literal, Visitor};
 
+use crate::assists::AssistState;
 use crate::doc::{Document, Paragraph, Pos, SpanKind};
-use crate::edit::{self, Change};
+use crate::edit::{self, Change, InsertMode};
 use crate::notation;
 use crate::project::{
-    BodyData, BodyFile, ItemId, ItemKind, PageSource, PageTextCache, PlainFile, Project, ReadError, TextKind,
+    BodyData, BodyFile, ItemId, ItemKind, PageSource, PageTextCache, PlainFile, Project, ReadError, Replacement, Text,
+    TextKind,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,15 +75,6 @@ pub enum QueryError {
     Invalid(String),
 }
 
-impl QueryError {
-    pub fn key(&self) -> &'static str {
-        match self {
-            QueryError::Empty => "find.error.empty",
-            QueryError::Invalid(_) => "find.error.invalid",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Matcher {
     re: Regex,
@@ -103,8 +97,7 @@ impl Folding {
         match self {
             Self::None => (false, false),
             Self::Voicing => {
-                // Both half-width marks start with EF, rare in prose.
-                let compose = memchr::memchr_iter(0xef, text.as_bytes()).any(|i| text[i..].starts_with(['ﾞ', 'ﾟ']));
+                let compose = has_combining_mark(text) || text.contains('ﾞ') || text.contains('ﾟ');
                 (compose, false)
             }
             Self::Full { width, kana } => (width, kana),
@@ -122,6 +115,10 @@ pub(crate) struct Shadow<'a> {
     shifts: Vec<(usize, usize)>,
 }
 
+pub(crate) fn has_combining_mark(s: &str) -> bool {
+    s.contains('\u{3099}') || s.contains('\u{309a}')
+}
+
 impl<'a> Shadow<'a> {
     pub(crate) fn new(s: &'a str, width: bool, kana: bool) -> Self {
         let mut shifts = Vec::new();
@@ -133,8 +130,8 @@ impl<'a> Shadow<'a> {
         if !width && !kana || s.is_ascii() {
             return Cow::Borrowed(s);
         }
-        // Except for the ideographic space, width variants all start with EF.
-        if !kana && memchr::memchr(0xef, s.as_bytes()).is_none() && !s.contains('\u{3000}') {
+        // Width variants except the ideographic space start with EF. Decomposed kana can also shrink.
+        if !kana && memchr::memchr(0xef, s.as_bytes()).is_none() && !s.contains('\u{3000}') && !has_combining_mark(s) {
             return Cow::Borrowed(s);
         }
         let mut text = String::new();
@@ -145,8 +142,7 @@ impl<'a> Shadow<'a> {
             let mut out = c;
             if width {
                 out = fold_width(c);
-                if ('ウ'..='ホ').contains(&out)
-                    && let Some(&(j, next)) = chars.peek()
+                if let Some(&(j, next)) = chars.peek()
                     && let Some(v) = voiced(out, next)
                 {
                     out = v;
@@ -199,6 +195,8 @@ pub(crate) fn fold_width(c: char) -> char {
     match c {
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFF01 + 0x21).unwrap_or(c),
         '\u{3000}' => ' ',
+        '｟' => '⦅',
+        '｠' => '⦆',
         '\u{FF61}'..='\u{FF9F}' => HALF_KANA[(c as u32 - 0xFF61) as usize],
         _ => c,
     }
@@ -211,39 +209,110 @@ const HALF_KANA: [char; 63] = [
 ];
 
 pub(crate) fn voiced(base: char, mark: char) -> Option<char> {
-    let k = base as u32;
     match mark {
-        '\u{FF9E}' if base == 'ウ' => Some('ヴ'),
-        '\u{FF9E}' if "カキクケコサシスセソタチツテトハヒフヘホ".contains(base) => char::from_u32(k + 1),
-        '\u{FF9F}' if "ハヒフヘホ".contains(base) => char::from_u32(k + 2),
+        'ﾞ' | 'ﾟ' | '\u{3099}' | '\u{309a}' => {
+            icu_normalizer::properties::CanonicalCompositionBorrowed::new().compose(base, fold_width(mark))
+        }
         _ => None,
     }
 }
 
-pub(crate) fn fold_kana(c: char) -> char {
+pub fn fold_kana(c: char) -> char {
     match c {
         '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
         _ => c,
     }
 }
 
-fn fold_regex_pattern_escaping_folded_ascii(text: &str, fold_w: bool, fold_k: bool) -> String {
-    let mut pattern = String::new();
-    for c in text.chars() {
-        let w = if fold_w { fold_width(c) } else { c };
-        let k = if fold_k { fold_kana(w) } else { w };
-        if w != c && k.is_ascii() {
-            pattern.push_str(&regex::escape(&k.to_string()));
+struct Pattern<'a> {
+    query: &'a Query,
+    out: String,
+    consumed: usize,
+    previous: Option<(char, usize)>,
+}
+
+impl Pattern<'_> {
+    fn literal(&mut self, lit: &Literal, pair: bool) {
+        let opts = self.query.opts;
+        let (start, end) = (lit.span.start.offset, lit.span.end.offset);
+        self.out.push_str(&self.query.text[self.consumed..start]);
+        let mut c = lit.c;
+        if opts.fold_width {
+            c = fold_width(c);
+            if pair
+                && start == self.consumed
+                && let Some((base, at)) = self.previous
+                && let Some(composed) = voiced(base, c)
+            {
+                self.out.truncate(at);
+                c = composed;
+            }
+        }
+        self.previous = pair.then_some((c, self.out.len()));
+        self.consumed = end;
+        if opts.fold_kana {
+            c = fold_kana(c);
+        }
+        if c == lit.c {
+            self.out.push_str(&self.query.text[start..end]);
+        } else if c.is_ascii() {
+            use std::fmt::Write;
+            write!(self.out, "\\x{:02x}", c as u8).unwrap();
         } else {
-            pattern.push(k);
+            self.out.push(c);
         }
     }
-    pattern
+}
+
+impl Visitor for Pattern<'_> {
+    type Output = String;
+    type Err = std::convert::Infallible;
+
+    fn visit_pre(&mut self, node: &Ast) -> Result<(), Self::Err> {
+        if let Ast::Literal(lit) = node {
+            self.literal(lit, true);
+        }
+        Ok(())
+    }
+
+    fn visit_class_set_item_pre(&mut self, item: &ClassSetItem) -> Result<(), Self::Err> {
+        match item {
+            ClassSetItem::Literal(lit) => self.literal(lit, false),
+            ClassSetItem::Range(r) if self.query.opts.fold_width && r.start.c >= '｟' && r.end.c <= 'ﾟ' => {
+                // Half-width kana are not in the order of their full-width forms.
+                self.out.push_str(&self.query.text[self.consumed..r.start.span.start.offset]);
+                for c in (r.start.c..=r.end.c).map(fold_width) {
+                    self.out.push(if self.query.opts.fold_kana { fold_kana(c) } else { c });
+                }
+                self.consumed = r.end.span.end.offset;
+                self.previous = None;
+            }
+            ClassSetItem::Range(r) => {
+                self.literal(&r.start, false);
+                self.literal(&r.end, false);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<String, Self::Err> {
+        self.out.push_str(&self.query.text[self.consumed..]);
+        Ok(self.out)
+    }
+}
+
+fn regex_pattern(query: &Query) -> Result<String, QueryError> {
+    let parsed = ast::parse::Parser::new().parse(&query.text).map_err(|e| QueryError::Invalid(e.to_string()))?;
+    let fold = Pattern { query, out: String::with_capacity(query.text.len()), consumed: 0, previous: None };
+    Ok(ast::visit(&parsed, fold).unwrap())
 }
 
 fn width_variant(c: char, match_case: bool) -> Option<char> {
     match c {
         ' ' => Some('　'),
+        '⦅' => Some('｟'),
+        '⦆' => Some('｠'),
         '!'..='~' => char::from_u32(c as u32 - 0x21 + 0xff01),
         'K' if !match_case => Some('Ｋ'),
         'ſ' if !match_case => Some('Ｓ'),
@@ -264,7 +333,9 @@ fn literal_pattern(folded: &str, opts: QueryOptions) -> (String, Folding) {
     for c in folded.chars() {
         let kana = opts.fold_kana && ('\u{3041}'..='\u{3096}').contains(&c);
         let k = if kana { char::from_u32(c as u32 + 0x60).unwrap() } else { c };
-        if opts.fold_width && matches!(k, '\u{3099}' | '\u{309A}' | 'ウ' | 'ヴ' | 'カ'..='ド' | 'ハ'..='ポ') {
+        if opts.fold_width
+            && (is_voiced_composed_kana(k) || matches!(k, 'ウ' | 'カ'..='ド' | 'ハ'..='ポ' | 'ワ'..='ヲ'))
+        {
             folding = Folding::Voicing;
         }
         let other = if opts.fold_width { width_variant(k, opts.match_case) } else { None };
@@ -292,30 +363,18 @@ fn literal_pattern(folded: &str, opts: QueryOptions) -> (String, Folding) {
 struct ThreeByteForms {
     forms: [[u8; 3]; 3],
     len: usize,
-    tails: [u8; 3],
-    tail_len: usize,
 }
 
 impl ThreeByteForms {
     fn from_chars(chars: &[char]) -> Option<Self> {
-        if chars.is_empty() || chars.len() > 3 {
-            return None;
-        }
         let mut forms = [[0u8; 3]; 3];
-        let mut tails = [0u8; 3];
-        let mut tail_len = 0;
         for (i, &c) in chars.iter().enumerate() {
             if c.len_utf8() != 3 {
                 return None;
             }
             c.encode_utf8(&mut forms[i]);
-            let t = forms[i][2];
-            if !tails[..tail_len].contains(&t) {
-                tails[tail_len] = t;
-                tail_len += 1;
-            }
         }
-        Some(ThreeByteForms { forms, len: chars.len(), tails, tail_len })
+        Some(ThreeByteForms { forms, len: chars.len() })
     }
 
     #[inline]
@@ -331,23 +390,13 @@ impl ThreeByteForms {
     fn matches_at(&self, bytes: &[u8]) -> bool {
         bytes.len() >= 3 && self.forms[..self.len].contains(&[bytes[0], bytes[1], bytes[2]])
     }
-
-    #[inline]
-    fn find_tail(&self, bytes: &[u8]) -> Option<usize> {
-        match self.tail_len {
-            1 => memchr::memchr(self.tails[0], bytes),
-            2 => memchr::memchr2(self.tails[0], self.tails[1], bytes),
-            _ => memchr::memchr3(self.tails[0], self.tails[1], self.tails[2], bytes),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
 struct AsciiForms {
     a1: u8,
     a2: u8,
-    fw: [[u8; 3]; 2],
-    fw_len: usize,
+    fw: Option<[[u8; 3]; 2]>,
 }
 
 impl AsciiForms {
@@ -362,21 +411,14 @@ impl AsciiForms {
             return None;
         }
         let (a1, a2) = if opts.match_case { (c as u8, c as u8) } else { (lower as u8, upper as u8) };
-        let mut fw = [[0u8; 3]; 2];
-        let mut fw_len = 0;
-        if opts.fold_width {
-            if let Some(w) = width_variant(a1 as char, opts.match_case) {
-                w.encode_utf8(&mut fw[fw_len]);
-                fw_len += 1;
-            }
-            if a2 != a1
-                && let Some(w) = width_variant(a2 as char, opts.match_case)
-            {
-                w.encode_utf8(&mut fw[fw_len]);
-                fw_len += 1;
-            }
-        }
-        Some(AsciiForms { a1, a2, fw, fw_len })
+        let fw = opts.fold_width.then(|| {
+            [a1, a2].map(|a| {
+                let mut bytes = [0; 3];
+                width_variant(a as char, opts.match_case).unwrap().encode_utf8(&mut bytes);
+                bytes
+            })
+        });
+        Some(AsciiForms { a1, a2, fw })
     }
 
     #[inline]
@@ -387,7 +429,7 @@ impl AsciiForms {
         }
         if b == 0xEF && bytes.len() >= 3 {
             let s = [bytes[0], bytes[1], bytes[2]];
-            if self.fw[..self.fw_len].contains(&s) {
+            if self.fw.is_some_and(|fw| fw.contains(&s)) {
                 return Some(3);
             }
         }
@@ -411,9 +453,6 @@ fn starts_with_notation(rest: &[u8]) -> bool {
 impl FastNext {
     #[inline]
     fn matches_at(&self, rest: &[u8]) -> bool {
-        if rest.is_empty() {
-            return false;
-        }
         if starts_with_notation(rest) {
             return true;
         }
@@ -437,10 +476,10 @@ impl FastScan {
         match self {
             FastScan::ThreeByte { first, next } => {
                 let mut from = 0;
-                while let Some(rel) = first.find_tail(&bytes[from..]) {
+                while let Some(rel) = memchr::memchr(first.forms[0][2], &bytes[from..]) {
                     let pos = from + rel;
                     if first.matches_ending_at(bytes, pos)
-                        && (matches!(next, FastNext::Any) || next.matches_at(&bytes[pos + 1..]))
+                        && next.matches_at(&bytes[pos + 1..])
                     {
                         return Some(pos - 2);
                     }
@@ -452,7 +491,7 @@ impl FastScan {
                 let mut from = 0;
                 loop {
                     let slice = &bytes[from..];
-                    let rel = if first.fw_len > 0 {
+                    let rel = if first.fw.is_some() {
                         if first.a1 == first.a2 {
                             memchr::memchr2(first.a1, 0xEF, slice)
                         } else {
@@ -465,7 +504,7 @@ impl FastScan {
                     }?;
                     let pos = from + rel;
                     if let Some(len) = first.matches_at(&bytes[pos..])
-                        && (matches!(next, FastNext::Any) || next.matches_at(&bytes[pos + len..]))
+                        && next.matches_at(&bytes[pos + len..])
                     {
                         return Some(pos);
                     }
@@ -479,37 +518,7 @@ impl FastScan {
 
 fn is_voiced_composed_kana(c: char) -> bool {
     let k = if ('\u{3041}'..='\u{3096}').contains(&c) { char::from_u32(c as u32 + 0x60).unwrap() } else { c };
-    matches!(
-        k,
-        '\u{3099}'
-            | '\u{309A}'
-            | 'ヴ'
-            | 'ガ'
-            | 'ギ'
-            | 'グ'
-            | 'ゲ'
-            | 'ゴ'
-            | 'ザ'
-            | 'ジ'
-            | 'ズ'
-            | 'ゼ'
-            | 'ゾ'
-            | 'ダ'
-            | 'ヂ'
-            | 'ヅ'
-            | 'デ'
-            | 'ド'
-            | 'バ'
-            | 'ビ'
-            | 'ブ'
-            | 'ベ'
-            | 'ボ'
-            | 'パ'
-            | 'ピ'
-            | 'プ'
-            | 'ペ'
-            | 'ポ'
-    )
+    "\u{3099}\u{309a}ゞヾヴガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポヷヸヹヺ".contains(k)
 }
 
 fn three_byte_forms_for(c: char, opts: QueryOptions) -> Option<ThreeByteForms> {
@@ -520,12 +529,11 @@ fn three_byte_forms_for(c: char, opts: QueryOptions) -> Option<ThreeByteForms> {
     forms.push(c);
     let kana = opts.fold_kana && ('\u{3041}'..='\u{3096}').contains(&c);
     let k = if kana { char::from_u32(c as u32 + 0x60).unwrap() } else { c };
-    if kana && !forms.contains(&k) {
+    if kana {
         forms.push(k);
     }
     if opts.fold_width
         && let Some(other) = width_variant(k, opts.match_case)
-        && !forms.contains(&other)
     {
         forms.push(other);
     }
@@ -540,33 +548,35 @@ struct SavedFilter {
     first: char,
     next: Option<char>,
     opts: QueryOptions,
-    scanner: OnceLock<Option<FastScan>>,
+    scanner: OnceLock<FastScan>,
 }
 
 impl SavedFilter {
     fn new(folded: &str, opts: QueryOptions) -> Option<Self> {
-        let mut chosen: Option<(char, Option<char>)> = None;
         let chars: Vec<char> = folded.chars().collect();
-        if let Some((idx, &c)) = chars.iter().enumerate().find(|&(_, &c)| crate::text::is_kanji(c)) {
-            let next = chars.get(idx + 1).copied().filter(|&n| crate::text::is_kanji(n) || crate::text::is_kana(n));
-            chosen = Some((c, next));
-        } else if let Some((idx, &c)) = chars.iter().enumerate().find(|&(_, &c)| {
-            c.is_ascii_alphanumeric() || (crate::text::is_kana(c) && !(opts.fold_width && is_voiced_composed_kana(c)))
-        }) {
-            let next = chars.get(idx + 1).copied().filter(|&n| {
-                (c.is_ascii_alphanumeric() && n.is_ascii_alphanumeric())
-                    || (crate::text::is_kana(c) && crate::text::is_kana(n))
-            });
-            chosen = Some((c, next));
-        } else if let Some((idx, &c)) = chars.iter().enumerate().find(|&(_, &c)| crate::text::is_kana(c)) {
-            let next = chars.get(idx + 1).copied().filter(|&n| crate::text::is_kana(n));
-            chosen = Some((c, next));
-        }
-        let (first, next) = chosen?;
+        let at = chars
+            .iter()
+            .copied()
+            .position(crate::text::is_kanji)
+            .or_else(|| {
+                chars.iter().copied().position(|c| {
+                    c.is_ascii_alphanumeric()
+                        || (crate::text::is_kana(c) && !(opts.fold_width && is_voiced_composed_kana(c)))
+                })
+            })
+            .or_else(|| chars.iter().copied().position(crate::text::is_kana))?;
+        let first = chars[at];
+        let next = chars.get(at + 1).copied().filter(|&c| {
+            if first.is_ascii_alphanumeric() {
+                c.is_ascii_alphanumeric()
+            } else {
+                crate::text::is_kana(c) || crate::text::is_kanji(c)
+            }
+        });
         Some(Self { first, next, opts, scanner: OnceLock::new() })
     }
 
-    fn scan(&self) -> Option<&FastScan> {
+    fn scan(&self) -> &FastScan {
         self.scanner
             .get_or_init(|| {
                 let next_fast = match self.next {
@@ -577,17 +587,17 @@ impl SavedFilter {
                     None => FastNext::Any,
                 };
                 if let Some(ascii) = AsciiForms::new(self.first, self.opts) {
-                    return Some(FastScan::Ascii { first: ascii, next: next_fast });
+                    return FastScan::Ascii { first: ascii, next: next_fast };
                 }
                 if let Some(three) = three_byte_forms_for(self.first, self.opts)
-                    && three.tail_len == 1
+                    && three.forms[..three.len].iter().all(|f| f[2] == three.forms[0][2])
                 {
-                    return Some(FastScan::ThreeByte { first: three, next: next_fast });
+                    return FastScan::ThreeByte { first: three, next: next_fast };
                 }
                 let (mut pattern, folding) = literal_pattern(self.first.encode_utf8(&mut [0; 4]), self.opts);
                 if matches!(folding, Folding::Voicing) && is_voiced_composed_kana(self.first) {
                     // A composed character can also come from a pair such as ｶﾞ.
-                    pattern.push_str("|[ﾞﾟ]");
+                    pattern.push_str("|[ﾞﾟ\u{3099}\u{309a}]");
                 }
                 // For two kana the second either follows directly or notation
                 // intervenes. A voiced pair may start differently, so skip it.
@@ -597,13 +607,11 @@ impl SavedFilter {
                         pattern = format!("(?:{pattern})(?:{second}|[|｜《》])");
                     }
                 }
-                regex::bytes::RegexBuilder::new(&pattern)
+                FastScan::Regex(regex::bytes::RegexBuilder::new(&pattern)
                     .case_insensitive(!self.opts.match_case)
                     .build()
-                    .ok()
-                    .map(FastScan::Regex)
+                    .expect("a pattern of at most two escaped characters"))
             })
-            .as_ref()
     }
 }
 
@@ -629,19 +637,92 @@ impl Subject<'_> {
             .filter(move |r| r.is_empty() || (bounds.contains(r.start) && bounds.contains(r.end)))
     }
 
-    fn replacement<'t>(&self, range: Range<usize>, template: &'t str) -> Cow<'t, str> {
+    fn replacement<'t>(&self, range: Range<usize>, template: &'t str) -> Expansion<'t> {
+        let mut out = Expansion { text: Cow::Borrowed(template), copies: Vec::new() };
         if !self.matcher.regex || !template.contains('$') {
-            return Cow::Borrowed(template);
+            return out;
         }
         let at = self.shadow.folded_offset(range.start);
-        let Some(caps) = self.matcher.re.captures_at(&self.shadow.text, at) else { return Cow::Borrowed(template) };
-        Cow::Owned(expand_template(template, |name| {
+        let Some(caps) = self.matcher.re.captures_at(&self.shadow.text, at) else { return out };
+        out.text = Cow::Owned(expand_template(template, |name, to| {
             let m = match name.parse::<usize>() {
                 Ok(n) => caps.get(n),
                 Err(_) => caps.name(name),
             };
-            m.map(|m| &self.text[self.shadow.original(m.range())]).unwrap_or_default()
-        }))
+            let Some(m) = m.filter(|m| !m.is_empty()) else { return "" };
+            let original = self.shadow.original(m.range());
+            let from = original.start - range.start..original.end - range.start;
+            if let Some(last) = out.copies.last_mut()
+                && last.in_match.end == from.start
+                && last.replacement_offset + last.in_match.len() == to
+            {
+                last.in_match.end = from.end;
+            } else {
+                out.copies.push(CopyRange { in_match: from, replacement_offset: to });
+            }
+            &self.text[original]
+        }));
+        out
+    }
+}
+
+struct Expansion<'t> {
+    text: Cow<'t, str>,
+    copies: Vec<CopyRange>,
+}
+
+struct CopyRange {
+    in_match: Range<usize>,
+    replacement_offset: usize,
+}
+
+struct BodyEdit {
+    range: Range<Pos>,
+    copies: Vec<CopyRange>,
+}
+
+impl BodyEdit {
+    fn fragment(&self, d: &Document, with: &str) -> Vec<Paragraph> {
+        let mut frag: Vec<_> = with.split('\n').map(Paragraph::new).collect();
+        if self.copies.is_empty() {
+            return frag;
+        }
+        let lines = Lines::new(with);
+        for copy in &self.copies {
+            let mut offset = self.range.start.off;
+            let mut to = lines.pos(copy.replacement_offset);
+            let mut from = copy.in_match.start;
+            let mut len = copy.in_match.len();
+            for i in self.range.start.para..=self.range.end.para {
+                let p = d.para(i);
+                let available = p.len() - offset;
+                if from <= available {
+                    let n = len.min(available - from);
+                    if !p.spans.is_empty() {
+                        for mut span in p.slice(offset + from..offset + from + n).spans {
+                            span.start += to.off;
+                            span.end += to.off;
+                            frag[to.para].spans.push(span);
+                        }
+                    }
+                    if n == len {
+                        break;
+                    }
+                    len -= n + 1;
+                    to = Pos::new(to.para + 1, 0);
+                    from = 0;
+                } else {
+                    from -= available + 1;
+                }
+                offset = 0;
+            }
+        }
+        frag
+    }
+
+    fn apply(&self, d: &mut Document, with: &str) -> edit::Edit {
+        let frag = self.fragment(d, with);
+        edit::replace_at(d, self.range.clone(), &frag, InsertMode::Paste)
     }
 }
 
@@ -686,7 +767,7 @@ impl Matcher {
             RegexBuilder::new(pattern).multi_line(multiline).case_insensitive(!o.match_case).size_limit(1 << 22).build()
         };
         let (re, folding) = if o.regex {
-            (compile(&fold_regex_pattern_escaping_folded_ascii(&q.text, o.fold_width, o.fold_kana)), full)
+            (compile(&regex_pattern(q)?), full)
         } else {
             let folded = Shadow::fold(&text, o.fold_width, o.fold_kana, |_, _| {});
             if !multiline {
@@ -757,26 +838,27 @@ impl Matcher {
         Continue(())
     }
 
-    pub fn replacement_in(&self, d: &Document, range: Range<Pos>, template: &str) -> Vec<Paragraph> {
+    /// The annotated replacement for a match. An identical replacement is not an edit.
+    pub fn replacement_in(&self, d: &Document, range: Range<Pos>, template: &str) -> Option<Vec<Paragraph>> {
         let template = decode_breaks(template);
-        let with = if !self.regex || !template.contains('$') {
-            template
-        } else if self.multiline {
-            let text = d.plain_text();
+        let (text, bytes) = if self.multiline {
             let lines = Lines::of_document(d);
-            self.replacement(&text, lines.offset(range.start)..lines.offset(range.end), &template)
+            (Cow::Owned(d.plain_text()), lines.offset(range.start)..lines.offset(range.end))
         } else {
-            self.replacement(&d.para(range.start.para).text, range.start.off..range.end.off, &template)
+            (Cow::Borrowed(d.para(range.start.para).text.as_str()), range.start.off..range.end.off)
         };
-        with.split('\n').map(Paragraph::new).collect()
+        let with = self.subject(&text).replacement(bytes.clone(), &template);
+        (with.text != text[bytes]).then(|| BodyEdit { range, copies: with.copies }.fragment(d, &with.text))
     }
 
     /// Whether `s` holds a match, an empty one too, as `^$` finds in an empty
     /// field.
     pub fn is_match(&self, s: &str) -> bool {
-        let (width, kana) = self.folding.for_text(s);
-        let folded = Shadow::fold(s, width, kana, |_, _| {});
-        self.re.is_match(&folded) && self.subject(s).whole_matches().next().is_some()
+        if self.regex && !self.multiline && s.contains('\n') {
+            return s.split('\n').any(|line| self.first_in(line).is_some())
+                || self.subject(s).whole_matches().any(|r| r.is_empty());
+        }
+        self.subject(s).whole_matches().next().is_some()
     }
 
     fn subject<'a>(&'a self, text: &'a str) -> Subject<'a> {
@@ -817,10 +899,7 @@ impl Matcher {
     /// regular expression, `$1`, `${name}` and `$$` in `template` stand for
     /// groups of the match, taken from the original text.
     pub fn replacement(&self, s: &str, range: Range<usize>, template: &str) -> String {
-        if !self.regex || !template.contains('$') {
-            return template.to_string();
-        }
-        self.subject(s).replacement(range, template).into_owned()
+        self.subject(s).replacement(range, template).text.into_owned()
     }
 }
 
@@ -876,7 +955,7 @@ impl Lines {
     }
 }
 
-fn expand_template<'s>(template: &str, group: impl Fn(&str) -> &'s str) -> String {
+fn expand_template<'s>(template: &str, mut group: impl FnMut(&str, usize) -> &'s str) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(i) = rest.find('$') {
@@ -888,14 +967,14 @@ fn expand_template<'s>(template: &str, group: impl Fn(&str) -> &'s str) -> Strin
         } else if let Some(r) = rest.strip_prefix('{')
             && let Some(end) = r.find('}')
         {
-            out.push_str(group(&r[..end]));
+            out.push_str(group(&r[..end], out.len()));
             rest = &r[end + 1..];
         } else {
             let n = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
             if n == 0 {
                 out.push('$');
             } else {
-                out.push_str(group(&rest[..n]));
+                out.push_str(group(&rest[..n], out.len()));
                 rest = &rest[n..];
             }
         }
@@ -904,26 +983,37 @@ fn expand_template<'s>(template: &str, group: impl Fn(&str) -> &'s str) -> Strin
     out
 }
 
-/// Replaces every match in `d` and returns the changes, to
-/// record as one undo step. Within `within`, when given, only.
-pub fn replace_all(d: &mut Document, m: &Matcher, template: &str, within: Option<Range<Pos>>) -> Vec<Change> {
+/// Returns the changes and the number of matches replaced. One change can
+/// cover many matches, and confirming a space moves no positions at all.
+pub fn replace_all(
+    d: &mut Document,
+    m: &Matcher,
+    template: &str,
+    within: Option<Range<Pos>>,
+    assists: &AssistState,
+) -> (Vec<Change>, usize) {
     let template = decode_breaks(template);
     let mut edits = Vec::new();
+    let mut replacements = Vec::new();
     let _ = m.scan_document(d, |subject, r, range| {
         if within.as_ref().is_some_and(|w| range.start < w.start || range.end > w.end) {
             return Continue(());
         }
         let with = subject.replacement(r.clone(), &template);
-        if with != &subject.text[r] {
-            edits.push((range, with));
+        if with.text != subject.text[r] {
+            edits.push(BodyEdit { range, copies: with.copies });
+            replacements.push(with.text);
         }
         Continue(())
     });
-    let mut changes = Vec::with_capacity(edits.len());
-    for (range, with) in edits.into_iter().rev() {
-        changes.push(edit::insert_text(d, range, &with).change);
+    if let Some(p) = assists.provisional
+        && let Some(edit) = edits.iter_mut().rev().find(|e| e.range.start <= Pos::new(p, 0))
+    {
+        edit.range = assists.include_joined_indent(d, edit.range.clone());
     }
-    changes
+    let mut changes = Vec::new();
+    replace_body(d, &edits, assists.provisional, |i| &replacements[i], |c| changes.push(c));
+    (changes, edits.len())
 }
 
 /// The match to go to from `from`, in `items` sorted by where they
@@ -1024,46 +1114,36 @@ impl Hit {
 
 #[derive(Clone, Copy)]
 enum Unparsed<'a> {
-    Notation(&'a [u8]),
+    Notation(&'a str),
     Page(&'a str),
 }
 
 fn saved_lines(
-    bytes: &[u8],
+    file: &str,
     required: Option<&SavedFilter>,
     mut visit: impl FnMut(usize, &str) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    let required = required.and_then(SavedFilter::scan);
-    // On ordinary LF files, skip straight to candidate lines before decoding UTF-8.
-    if let Some(needle) = required
-        && memchr::memchr(b'\r', bytes).is_none()
-    {
-        let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let required = required.map(SavedFilter::scan);
+    let text = notation::document_text(file);
+    if let Some(needle) = required {
+        let mut rest = text.as_ref();
         let mut para = 0;
-        while let Some(at) = needle.find(rest) {
-            let before = &rest[..at];
+        while let Some(at) = needle.find(rest.as_bytes()) {
+            let before = &rest.as_bytes()[..at];
             para += memchr::memchr_iter(b'\n', before).count();
             let start = memchr::memrchr(b'\n', before).map_or(0, |i| i + 1);
-            let end = memchr::memchr(b'\n', &rest[at..]).map_or(rest.len(), |i| at + i);
-            let (line, _) = encoding_rs::UTF_8.decode_without_bom_handling(&rest[start..end]);
-            visit(para, &line)?;
+            let end = memchr::memchr(b'\n', &rest.as_bytes()[at..]).map_or(rest.len(), |i| at + i);
+            visit(para, &rest[start..end])?;
             if end == rest.len() {
                 break;
             }
             rest = &rest[end + 1..];
             para += 1;
         }
-        return Continue(());
+        Continue(())
+    } else {
+        text.split('\n').enumerate().try_for_each(|(i, line)| visit(i, line))
     }
-    let (file, _) = encoding_rs::UTF_8.decode_without_bom_handling(bytes);
-    let text = notation::document_text(&file);
-    for (i, line) in text.split('\n').enumerate() {
-        if required.is_some_and(|r| r.find(line.as_bytes()).is_none()) {
-            continue;
-        }
-        visit(i, line)?;
-    }
-    Continue(())
 }
 
 /// Separate documents, memos and keywords are never joined by a search.
@@ -1081,9 +1161,9 @@ fn scan_field(
     }
     if field == Field::Text
         && !m.multiline
-        && let Some(Unparsed::Notation(bytes)) = body
+        && let Some(Unparsed::Notation(file)) = body
     {
-        return saved_lines(bytes, m.required.as_ref(), |i, line| {
+        return saved_lines(file, m.required.as_ref(), |i, line| {
             m.scan_line(i, &notation::base_text(line), &mut visit)
         });
     }
@@ -1118,9 +1198,9 @@ fn scan_field(
         Field::Text => match body {
             None => Continue(()),
             Some(Unparsed::Page(text)) => scan(text),
-            Some(Unparsed::Notation(bytes)) => {
-                let mut text = String::with_capacity(bytes.len());
-                saved_lines(bytes, None, |i, line| {
+            Some(Unparsed::Notation(file)) => {
+                let mut text = String::with_capacity(file.len());
+                saved_lines(file, None, |i, line| {
                     if i > 0 {
                         text.push('\n');
                     }
@@ -1212,8 +1292,8 @@ fn collect_hits(
                 }
                 return paras.try_for_each(|(i, p)| hits.paragraph(m, i, p));
             }
-            if let Some(Unparsed::Notation(bytes)) = body {
-                return saved_lines(bytes, m.required.as_ref(), |i, line| {
+            if let Some(Unparsed::Notation(file)) = body {
+                return saved_lines(file, m.required.as_ref(), |i, line| {
                     if line.contains(crate::text::OPEN_RUBY) {
                         hits.paragraph(m, i, &notation::read_paragraph(line))
                     } else {
@@ -1232,7 +1312,6 @@ fn collect_hits(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplaceLine {
     pub field: Field,
-    pub para: usize,
     pub excerpt: String,
     pub highlight: Range<usize>,
     pub with: String,
@@ -1247,6 +1326,30 @@ pub struct ItemReplace {
     pub synopsis: Option<String>,
     pub notes: Option<String>,
     pub lines: Vec<ReplaceLine>,
+    body_edits: BodyEdits,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BodyEdits {
+    right_to_left: Vec<edit::Replacement>,
+}
+
+impl BodyEdits {
+    fn record(&mut self, change: Change) {
+        for edit in change.replacements() {
+            debug_assert!(self.right_to_left.last().is_none_or(|prev| edit.range.end <= prev.range.start));
+            self.right_to_left.push(edit);
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.right_to_left.is_empty()
+    }
+
+    pub(crate) fn through(&self, end: Pos) -> &[edit::Replacement] {
+        let first = self.right_to_left.partition_point(|r| r.range.start > end);
+        &self.right_to_left[first..]
+    }
 }
 
 /// Describe the changes without constructing edited documents or undo steps.
@@ -1272,13 +1375,12 @@ fn replace_item(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field], template: &str
         let mut ranges = Vec::new();
         let _ = scan_field(m, t, field, None, |line, range, positions| {
             let with = line.replacement(range.clone(), &decoded);
-            if with != &line.text[range.clone()] {
-                let para = positions.start.para;
+            if with.text != line.text[range.clone()] {
                 if apply && field == Field::Text {
-                    ranges.push(positions);
+                    ranges.push(BodyEdit { range: positions, copies: with.copies });
                 }
                 let (excerpt, highlight) = excerpt(line.text, range, CONTEXT);
-                out.lines.push(ReplaceLine { field, para, excerpt, highlight, with: with.into_owned() });
+                out.lines.push(ReplaceLine { field, excerpt, highlight, with: with.text.into_owned() });
             }
             Continue(())
         });
@@ -1290,7 +1392,9 @@ fn replace_item(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field], template: &str
             Field::Text => {
                 if let Some(d) = t.body {
                     let mut d = d.clone();
-                    replace_body(&mut d, &ranges, &out.lines[before..]);
+                    let mut edits = BodyEdits::default();
+                    replace_body(&mut d, &ranges, None, |i| &out.lines[before + i].with, |c| edits.record(c));
+                    out.body_edits = edits;
                     out.body = Some(d);
                 }
             }
@@ -1308,37 +1412,56 @@ fn replace_item(m: &Matcher, t: &ItemTexts<'_>, fields: &[Field], template: &str
     out
 }
 
-// Project undo keeps only the before and after documents. Rewrite a plain
-// paragraph once, not once per match. Leave spans, grapheme clamping and
-// changes to paragraph boundaries to the editor's normal replacement rules.
-fn replace_body(d: &mut Document, ranges: &[Range<Pos>], lines: &[ReplaceLine]) {
-    let mut end = ranges.len();
-    for group in ranges.chunk_by(|a, b| a.start.para == b.start.para).rev() {
-        let start = end - group.len();
-        let changes = &lines[start..end];
-        end = start;
-        let i = group[0].start.para;
-        let p = d.para(i);
-        if group.len() > 1
-            && group.last().unwrap().end.para == i
-            && p.spans.is_empty()
-            && p.text.chars().all(crate::text::is_simple_grapheme)
-            && changes.iter().all(|l| l.with.chars().all(crate::text::is_simple_grapheme))
-        {
-            let mut text = String::with_capacity(p.len());
-            let mut last = 0;
-            for (r, line) in group.iter().zip(changes) {
-                text.push_str(&p.text[last..r.start.off]);
-                text.push_str(&line.with);
-                last = r.end.off;
-            }
-            text.push_str(&p.text[last..]);
-            d.splice(i..i + 1, vec![Paragraph::new(text).into()]);
-        } else {
-            for (r, line) in group.iter().zip(changes).rev() {
-                edit::insert_text(d, r.clone(), &line.with);
-            }
+fn replace_body<'a>(
+    d: &mut Document,
+    ranges: &[BodyEdit],
+    provisional: Option<usize>,
+    with: impl Fn(usize) -> &'a str,
+    mut record: impl FnMut(Change),
+) {
+    let mut first = ranges.len();
+    for group in ranges.chunk_by(|a, b| a.range.start.para == b.range.end.para).rev() {
+        first -= group.len();
+        let replacements = || group.iter().enumerate().map(|(i, r)| (r, with(first + i)));
+        let i = group[0].range.start.para;
+        if let [edit] = group {
+            let mut applied = edit.apply(d, with(first));
+            applied.confirm_indent(provisional);
+            record(applied.change);
+            continue;
         }
+
+        let old = d.para_arc(i).clone();
+        let mut edits = Vec::with_capacity(group.len());
+        let before = d.len();
+        if old.spans.is_empty() {
+            let mut new = Vec::new();
+            let mut text = String::with_capacity(old.len());
+            let mut last = 0;
+            for (edit, replacement) in replacements() {
+                let r = &edit.range;
+                text.push_str(&old.text[last..r.start.off]);
+                last = r.end.off;
+                let mut parts = replacement.split('\n');
+                let head = parts.next().unwrap();
+                text.push_str(head);
+                let mut inserted_end = Pos::new(i, r.start.off + head.len());
+                for tail in parts {
+                    new.push(Paragraph::new(std::mem::take(&mut text)).into());
+                    text.push_str(tail);
+                    inserted_end = Pos::new(inserted_end.para + 1, tail.len());
+                }
+                edits.push(edit::Replacement { range: r.clone(), inserted_end });
+            }
+            edits.reverse();
+            text.push_str(&old.text[last..]);
+            new.push(Paragraph::new(text).into());
+            d.splice(i..i + 1, new);
+        } else {
+            edits.extend(replacements().rev().map(|(edit, text)| edit.apply(d, text).replaced));
+        }
+        let added = d.len() - before;
+        record(Change::batch(i, vec![old], d.paragraphs()[i..=i + added].to_vec(), edits));
     }
 }
 
@@ -1351,7 +1474,7 @@ pub fn replace_plain(s: &str, m: &Matcher, template: &str) -> String {
         let subject = m.subject(line);
         for r in subject.ranges() {
             out.push_str(&line[last..r.start]);
-            out.push_str(&subject.replacement(r.clone(), &template));
+            out.push_str(&subject.replacement(r.clone(), &template).text);
             last = r.end;
         }
         out.push_str(&line[last..]);
@@ -1383,19 +1506,12 @@ enum Body {
 }
 
 impl Body {
-    fn contents(self) -> Result<Option<BodyData>, ReadError> {
+    fn contents(self, keep_notation: bool) -> Result<Option<BodyData>, ReadError> {
         match self {
             Body::None => Ok(None),
             Body::Open(d) => Ok(Some(BodyData::Document(d))),
+            Body::File(f) if keep_notation => f.contents_for_search().map(Some),
             Body::File(f) => f.contents().map(Some),
-        }
-    }
-
-    fn contents_for_search(self) -> Result<Option<BodyData>, ReadError> {
-        match self {
-            Body::None => Ok(None),
-            Body::Open(d) => Ok(Some(BodyData::Document(d))),
-            Body::File(f) => f.contents_for_search().map(Some),
         }
     }
 }
@@ -1424,6 +1540,26 @@ pub struct ItemText {
 }
 
 impl ItemText {
+    pub fn replacement(self, m: &Matcher, fields: &[Field], template: &str) -> Option<(Replacement, usize)> {
+        let plan = plan_replace(m, &self.texts(), fields, template);
+        if plan.lines.is_empty() {
+            return None;
+        }
+        let mut texts = Vec::new();
+        if let (Some(before), Some(after)) = (self.body, plan.body) {
+            texts.push((TextKind::Body, Text::Body(before), Text::Body(after)));
+        }
+        if let Some(after) = plan.synopsis {
+            texts.push((TextKind::Synopsis, Text::Plain(self.synopsis), Text::Plain(after)));
+        }
+        if let Some(after) = plan.notes {
+            texts.push((TextKind::Notes, Text::Plain(self.notes), Text::Plain(after)));
+        }
+        let title = plan.title.map(|after| (self.title, after));
+        let change = Replacement { id: self.id, title, texts, body_edits: plan.body_edits };
+        Some((change, plan.lines.len()))
+    }
+
     pub fn texts(&self) -> ItemTexts<'_> {
         ItemTexts {
             title: &self.title,
@@ -1490,12 +1626,9 @@ impl TextSource {
             if hits.len() == limit { Break(()) } else { Continue(()) }
         };
         if limit > 0 {
-            match self.body.contents_for_search()? {
-                Some(BodyData::Utf8Bytes(bytes)) => {
-                    let _ = saved_lines(&bytes, m.required.as_ref(), |i, line| visit(i, &notation::base_text(line)));
-                }
+            match self.body.contents(true)? {
                 Some(BodyData::Notation { text, .. }) => {
-                    let _ = saved_lines(text.as_bytes(), m.required.as_ref(), |i, line| visit(i, &notation::base_text(line)));
+                    let _ = saved_lines(&text, m.required.as_ref(), |i, line| visit(i, &notation::base_text(line)));
                 }
                 Some(BodyData::Document(d)) => {
                     let _ = d.paragraphs().iter().enumerate().try_for_each(|(i, p)| visit(i, &p.text));
@@ -1504,15 +1637,6 @@ impl TextSource {
             }
         }
         Ok(ItemResult { id: self.id, hits })
-    }
-
-    pub fn search(
-        self,
-        m: &Matcher,
-        fields: &[Field],
-        render_markdown: fn(&str) -> Option<String>,
-    ) -> (ItemResult, bool) {
-        self.search_limited(m, fields, &PageTextCache::new(render_markdown), usize::MAX)
     }
 
     /// Only searches read page bodies. Replace planning never gets an editable
@@ -1545,17 +1669,12 @@ impl TextSource {
         (t, failed)
     }
 
-    fn read_fields(self, keep_notation: bool) -> (ItemText, Option<Vec<u8>>, bool) {
+    fn read_fields(self, keep_notation: bool) -> (ItemText, Option<String>, bool) {
         let mut failed = false;
         let mut saved = None;
-        let data = if keep_notation { self.body.contents_for_search() } else { self.body.contents() };
-        let body = match data {
-            Ok(Some(BodyData::Utf8Bytes(bytes))) if keep_notation => {
-                saved = Some(bytes);
-                None
-            }
+        let body = match self.body.contents(keep_notation) {
             Ok(Some(BodyData::Notation { text, .. })) if keep_notation => {
-                saved = Some(text.into_bytes());
+                saved = Some(text);
                 None
             }
             Ok(Some(data)) => Some(data.parse().doc),
@@ -1585,16 +1704,7 @@ pub struct ItemResult {
     pub hits: Vec<Hit>,
 }
 
-/// Reads and searches a batch of items; also says how many could not be read.
-pub fn search_batch(
-    batch: Vec<TextSource>,
-    m: &Matcher,
-    fields: &[Field],
-    render_markdown: fn(&str) -> Option<String>,
-) -> (Vec<ItemResult>, usize) {
-    search_batch_limited(batch, m, fields, &PageTextCache::new(render_markdown), usize::MAX)
-}
-
+/// Reads and searches a batch, returning hits and the IDs that could not be read.
 /// Stop inside the item that fills the batch, before constructing excerpts
 /// for the rest. Ask for one more than the display limit to detect overflow.
 pub fn search_batch_limited(
@@ -1603,15 +1713,17 @@ pub fn search_batch_limited(
     fields: &[Field],
     pages: &PageTextCache,
     mut remaining: usize,
-) -> (Vec<ItemResult>, usize) {
+) -> (Vec<ItemResult>, Vec<ItemId>) {
     let mut out = Vec::new();
-    let mut failed = 0;
+    let mut failed = Vec::new();
     for s in batch {
         if remaining == 0 {
             break;
         }
         let (result, bad) = s.search_limited(m, fields, pages, remaining);
-        failed += usize::from(bad);
+        if bad {
+            failed.push(result.id.clone());
+        }
         remaining -= result.hits.len();
         if !result.hits.is_empty() {
             out.push(result);
@@ -1628,7 +1740,6 @@ pub fn candidates(p: &Project, skip: &HashSet<ItemId>) -> Vec<ItemId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notation;
 
     fn find(q: Query, s: &str) -> Vec<&str> {
         let m = Matcher::new(&q).unwrap();
@@ -1643,7 +1754,7 @@ mod tests {
         let mut doc = Document::from_plain("一\n\n　二");
         let indent = regex(r"^\s+");
         assert!(!indent.multiline());
-        replace_all(&mut doc, &indent, "", None);
+        replace_all(&mut doc, &indent, "", None, &AssistState::default());
         assert_eq!(doc.plain_text(), "一\n\n二");
         assert_eq!(replace_plain("一　\n\n二", &regex(r"\s+$"), ""), "一\n\n二");
         assert!(regex("「[^」]+」").document_matches(&Document::from_plain("「一\n二」")).is_empty());
@@ -1651,6 +1762,24 @@ mod tests {
         assert_eq!(regex("^二").find_in_lines("一\n二"), [4..7]);
         assert_eq!(regex(r"一\n二").find_in_lines("一\n二"), [0..7]);
         assert_eq!(regex(r"一$\n\n^二").document_matches(&doc), [Pos::new(0, 0)..Pos::new(2, 3)]);
+    }
+
+    #[test]
+    fn replace_all_does_not_consume_an_indent_matched_separately() {
+        let mut assists = AssistState::default();
+        assists.provisional = Some(1);
+        for (pattern, expected) in [(r"\n", "雨--風"), (r"\n|　", "雨---風")] {
+            let mut doc = Document::from_plain("雨\n　\n風");
+            let mut query = Query::new(pattern);
+            query.opts.regex = true;
+            let matcher = Matcher::new(&query).unwrap();
+            let (changes, _) = replace_all(&mut doc, &matcher, "-", None, &assists);
+            assert_eq!(doc.plain_text(), expected);
+            for change in changes.iter().rev() {
+                change.revert(&mut doc);
+            }
+            assert_eq!(doc.plain_text(), "雨\n　\n風");
+        }
     }
 
     #[test]
@@ -1671,7 +1800,7 @@ mod tests {
         let q = Query { text: r"(A)$\n\n^(後)".into(), opts: QueryOptions { regex: true, ..Default::default() } };
         let mut d = d.clone();
         let m = Matcher::new(&q).unwrap();
-        assert_eq!(replace_all(&mut d, &m, "$2$1", Some(hits[0].positions())).len(), 1);
+        assert_eq!(replace_all(&mut d, &m, "$2$1", Some(hits[0].positions()), &AssistState::default()).1, 1);
         assert_eq!(d.plain_text(), "前後Ａろ\nＡ\n\n後");
         assert!(d.check_invariants().is_ok());
     }
@@ -1695,11 +1824,43 @@ mod tests {
         assert_eq!(find(Query { opts: QueryOptions { match_case: true, ..q.opts }, ..q.clone() }, "ＡＢＣ abc"), ["ＡＢＣ"]);
         assert_eq!(find(Query { opts: QueryOptions { fold_width: false, ..q.opts }, ..q }, "ＡＢＣ ABC"), ["ABC"]);
         assert_eq!(find(Query::new("ガッコウ"), "ｶﾞｯｺｳへ"), ["ｶﾞｯｺｳ"]);
+        assert_eq!(find(Query::new("⦅A⦆"), "｟Ａ｠"), ["｟Ａ｠"]);
+        assert_eq!(find(Query::new("｟Ａ｠"), "⦅A⦆"), ["⦅A⦆"]);
         assert_eq!(find(Query::new("パン"), "ﾊﾟﾝ"), ["ﾊﾟﾝ"]);
         assert_eq!(find(Query::new("ベル"), "ﾍﾞﾙ"), ["ﾍﾞﾙ"]);
         assert!(find(Query::new("ねこ"), "ネコ").is_empty());
         let kana = Query { text: "ねこ".into(), opts: QueryOptions { fold_kana: true, ..Default::default() } };
         assert_eq!(find(kana, "ネコとねこ"), ["ネコ", "ねこ"]);
+    }
+
+    #[test]
+    fn composed_kana_match_in_queries_saved_files_and_replacements() {
+        let raw = "ガラス\nｶﾞﾗｽ\nカ\u{3099}ラス";
+        let doc = Document::from_plain(raw);
+        for spelling in raw.lines() {
+            for regex in [false, true] {
+                let mut q = Query::new(spelling);
+                q.opts.regex = regex;
+                let m = Matcher::new(&q).unwrap();
+                assert_eq!(
+                    m.find_in(raw).iter().map(|r| &raw[r.clone()]).collect::<Vec<_>>(),
+                    raw.lines().collect::<Vec<_>>()
+                );
+                let body = Some(Unparsed::Notation(raw));
+                assert_eq!(collect_hits(&m, &ItemTexts::default(), &[Field::Text], body, 10).len(), 3);
+                let mut d = doc.clone();
+                assert_eq!(replace_all(&mut d, &m, "硝子", None, &AssistState::default()).1, 3);
+                assert_eq!(d.plain_text(), "硝子\n硝子\n硝子");
+            }
+        }
+        for (composed, decomposed) in
+            [("が", "か\u{3099}"), ("ぱ", "は\u{309a}"), ("ヴ", "ウ\u{3099}"), ("ヷ", "ワ\u{3099}")]
+        {
+            let m = Matcher::new(&Query::new(composed)).unwrap();
+            assert_eq!(m.find_in(decomposed), [0..decomposed.len()]);
+            let body = Some(Unparsed::Notation(decomposed));
+            assert_eq!(collect_hits(&m, &ItemTexts::default(), &[Field::Text], body, 1).len(), 1);
+        }
     }
 
     #[test]
@@ -1721,7 +1882,7 @@ mod tests {
                     let want: Vec<_> = found.filter(whole).collect();
                     assert_eq!(matcher.find_in(text), want, "{query:?}");
                     assert_eq!(matcher.is_match(text), !want.is_empty(), "{query:?}");
-                    if let Some(needle) = matcher.required.as_ref().and_then(SavedFilter::scan) {
+                    if let Some(needle) = matcher.required.as_ref().map(SavedFilter::scan) {
                         for range in want {
                             assert!(needle.find(&text.as_bytes()[range]).is_some(), "{query:?}");
                         }
@@ -1758,21 +1919,20 @@ mod tests {
         assert_eq!(all.iter().map(|h| h.ruby).collect::<Vec<_>>(), [false, false, true, true, false, true, false]);
         for n in 0..=all.len() {
             assert_eq!(collect_hits(&m, &t, &Field::ALL, None, n), &all[..n]);
-            let body = Some(Unparsed::Notation(raw.as_bytes()));
+            let body = Some(Unparsed::Notation(raw));
             assert_eq!(collect_hits(&m, &saved, &Field::ALL, body, n), &all[..n]);
         }
     }
 
     #[test]
     fn skipped_saved_lines_still_count_and_a_match_can_straddle_markup() {
-        let mut bytes = b"\xef\xbb\xbf\n\n\xff\n".to_vec();
-        bytes.extend_from_slice("東｜京《きょう》東《《京》》\n\n\n東京\n".as_bytes());
-        let doc = notation::read_document(&String::from_utf8_lossy(&bytes));
+        let saved = "\u{feff}\n\n\u{fffd}\n東｜京《きょう》東《《京》》\n\n\n東京\n";
+        let doc = notation::read_document(saved);
         let t = ItemTexts { body: Some(&doc), ..Default::default() };
         let m = Matcher::new(&Query::new("東京")).unwrap();
         let all = search_item(&m, &t, &[Field::Text]);
         assert_eq!(all.iter().map(|h| h.para).collect::<Vec<_>>(), [3, 3, 6]);
-        let body = Some(Unparsed::Notation(&bytes));
+        let body = Some(Unparsed::Notation(saved));
         for n in 0..=all.len() {
             assert_eq!(collect_hits(&m, &ItemTexts::default(), &[Field::Text], body, n), &all[..n]);
         }
@@ -1790,7 +1950,7 @@ mod tests {
             let m = Matcher::new(&q).unwrap();
             let expected = search_item(&m, &t, &[Field::Text]);
             assert_eq!(expected.len(), count, "{text}");
-            let body = Some(Unparsed::Notation(raw.as_bytes()));
+            let body = Some(Unparsed::Notation(raw));
             assert_eq!(collect_hits(&m, &ItemTexts::default(), &[Field::Text], body, 20), expected);
         }
     }
@@ -1798,6 +1958,16 @@ mod tests {
     #[test]
     fn regex_is_linear_and_folds_safely() {
         let regex = |text: &str| Query { text: text.into(), opts: QueryOptions { regex: true, ..Default::default() } };
+        assert_eq!(find(regex("ｶﾞｯｺｳ"), "ｶﾞｯｺｳ ガッコウ"), ["ｶﾞｯｺｳ", "ガッコウ"]);
+        assert_eq!(find(regex("ﾊﾟ+"), "パﾊﾟ"), ["パﾊﾟ"]);
+        assert_eq!(find(regex("[ｦ-ﾟ]+"), "ｱｲｳ"), ["ｱｲｳ"]);
+        assert_eq!(find(regex("[ｦ-ﾝ]+"), "ｱｲｳ"), ["ｱｲｳ"]);
+        for pattern in [r"^\u3000", r"^\x{3000}", r"^\u{3000}", r"(?x)^\u3000"] {
+            assert_eq!(find(regex(pattern), "　二"), ["　"], "{pattern}");
+        }
+        assert_eq!(find(regex(r"\\u3000"), r"\u3000"), [r"\u3000"]);
+        assert_eq!(find(regex(r"[\uFF21-\uFF3A]+"), "ＡBC"), ["ＡBC"]);
+        assert_eq!(find(regex(r"\uFF76\uFF9E"), "ガ"), ["ガ"]);
         assert_eq!(find(regex("（.）"), "(あ)（い）"), ["(あ)", "（い）"]);
         assert!(matches!(Matcher::new(&regex("(")), Err(QueryError::Invalid(_))));
         assert_eq!(Matcher::new(&Query::new("")).unwrap_err(), QueryError::Empty);
@@ -1809,8 +1979,8 @@ mod tests {
     fn replace_all_keeps_spans_and_expands_groups() {
         let mut d = notation::read_document("猫と猫\n｜吾輩《わがはい》は猫");
         let m = Matcher::new(&Query::new("猫")).unwrap();
-        let changes = replace_all(&mut d, &m, "犬", None);
-        assert_eq!(changes.len(), 3);
+        let (changes, _) = replace_all(&mut d, &m, "犬", None, &AssistState::default());
+        assert_eq!(changes.iter().flat_map(Change::replacements).count(), 3);
         assert_eq!(notation::write_document(&d), "犬と犬\n｜吾輩《わがはい》は犬\n");
         let q = Query { text: "(\\d+)年".into(), opts: QueryOptions { regex: true, ..Default::default() } };
         let m = Matcher::new(&q).unwrap();
@@ -1821,7 +1991,7 @@ mod tests {
         assert_eq!(m.replacement(s, m.find_in(s)[0].clone(), "$10"), "$10");
         let mut d = notation::read_document("一年\n二年");
         let within = Pos::new(1, 0)..Pos::new(1, 6);
-        replace_all(&mut d, &Matcher::new(&Query::new("年")).unwrap(), "歳", Some(within));
+        replace_all(&mut d, &Matcher::new(&Query::new("年")).unwrap(), "歳", Some(within), &AssistState::default());
         assert_eq!(d.plain_text(), "一年\n二歳");
     }
 
@@ -1869,6 +2039,32 @@ mod tests {
     }
 
     #[test]
+    fn replace_copies_annotated_captures_in_one_all_and_project() {
+        for (source, pattern, template, expected) in [
+            ("「夜行《やこう》の《《手紙》》だよ」", "「(.+?)」", "『$1』", "『夜行《やこう》の《《手紙》》だよ』"),
+            ("｜夜行《やこう》", "(夜)(行)", "[$1$2]", "[｜夜行《やこう》]"),
+            ("「｜ｶﾞ《が》と《《雨》》」", "「(ガ)と(?<x>雨)」", "＄${x}と$1$1", "＄《《雨》》と｜ｶﾞ《が》｜ｶﾞ《が》"),
+            ("「母《はは》\n《《父》》」", r"「(.+\n.+)」", r"『\n$1』", "『\n母《はは》\n《《父》》』"),
+            ("昨日「母《はは》\nと《《父》》」", r"「(.+)\nと(.+)」", r"$2\n$1", "昨日《《父》》\n母《はは》"),
+        ] {
+            let d = notation::read_document(source);
+            let expected = notation::read_document(expected);
+            let query = Query { text: pattern.into(), opts: QueryOptions { regex: true, ..Default::default() } };
+            let m = Matcher::new(&query).unwrap();
+            let range = m.document_matches(&d).pop().unwrap();
+            let frag = m.replacement_in(&d, range.clone(), template).unwrap();
+            let mut one = d.clone();
+            edit::replace(&mut one, range, &frag, InsertMode::Paste);
+            assert_eq!(one, expected, "{source}: one");
+            let mut all = d.clone();
+            assert_eq!(replace_all(&mut all, &m, template, None, &AssistState::default()).1, 1);
+            assert_eq!(all, expected, "{source}: all");
+            let t = ItemTexts { body: Some(&d), ..Default::default() };
+            assert_eq!(plan_replace(&m, &t, &[Field::Text], template).body, Some(expected), "{source}: project");
+        }
+    }
+
+    #[test]
     fn replacement_follows_the_span_rules() {
         let cases = [
             ("｜東京都《とうきょうと》", "京", "X", "｜東X都《とうきょうと》\n"),
@@ -1877,7 +2073,7 @@ mod tests {
         ];
         for (text, find, with, after) in cases {
             let mut d = notation::read_document(text);
-            replace_all(&mut d, &Matcher::new(&Query::new(find)).unwrap(), with, None);
+            replace_all(&mut d, &Matcher::new(&Query::new(find)).unwrap(), with, None, &AssistState::default());
             assert_eq!(notation::write_document(&d), after, "{text}: {find} → {with}");
         }
     }
@@ -1926,19 +2122,52 @@ mod tests {
         let m = Matcher::new(&q).unwrap();
         for template in ["", "犬", "$1犬", r"$1\n犬", "\u{3099}"] {
             let mut expected = d.clone();
-            let changes = replace_all(&mut expected, &m, template, None);
+            let (changes, count) = replace_all(&mut expected, &m, template, None, &AssistState::default());
+            assert_eq!(expected.plain_text(), replace_plain(&d.plain_text(), &m, template));
             let preview = preview_replace(&m, &t, &Field::ALL, template);
             let plan = plan_replace(&m, &t, &Field::ALL, template);
-            assert_eq!(preview.len(), changes.len());
+            assert_eq!(preview.len(), count);
+            assert_eq!(count, changes.iter().flat_map(Change::replacements).count());
             assert_eq!(plan.lines, preview);
             assert_eq!(plan.body, Some(expected));
         }
     }
 
     #[test]
+    fn adjacent_matches_keep_the_original_boundaries_when_inserting_a_combining_mark() {
+        let m = Matcher::new(&Query::new("雨")).unwrap();
+        let d = Document::from_plain("雨雨");
+        let mark = "\u{3099}";
+        let expected = mark.repeat(2);
+        assert_eq!(replace_plain(&d.plain_text(), &m, mark), expected);
+        let mut edited = d.clone();
+        replace_all(&mut edited, &m, mark, None, &AssistState::default());
+        assert_eq!(edited.plain_text(), expected);
+        let t = ItemTexts { body: Some(&d), ..Default::default() };
+        assert_eq!(plan_replace(&m, &t, &[Field::Text], mark).body.unwrap().plain_text(), expected);
+    }
+
+    #[test]
+    fn replacement_history_does_not_retain_a_paragraph_per_match() {
+        let m = Matcher::new(&Query::new("雨")).unwrap();
+        let mut d = Document::from_plain(&"雨".repeat(500));
+        let (changes, count) = replace_all(&mut d, &m, "風", None, &AssistState::default());
+        assert_eq!(count, 500);
+        assert_eq!(d.plain_text(), "風".repeat(500));
+        let retained: usize = changes.iter().map(|c| c.old.len() + c.new.len()).sum();
+        assert_eq!(retained, 2);
+        assert_eq!(changes.iter().flat_map(Change::replacements).count(), 500);
+        for change in changes.iter().rev() {
+            change.revert(&mut d);
+        }
+        assert_eq!(d.plain_text(), "雨".repeat(500));
+    }
+
+    #[test]
     fn a_match_replaced_by_itself_is_no_change() {
         let m = Matcher::new(&Query::new("cat")).unwrap();
-        let same = notation::read_document("cat");
+        let same = notation::read_document("｜cat《キャット》");
+        assert!(m.replacement_in(&same, Pos::default()..same.end(), "cat").is_none());
         let t = ItemTexts { title: "cat", body: Some(&same), ..Default::default() };
         assert_eq!(plan_replace(&m, &t, &Field::ALL, "cat"), ItemReplace::default());
         let mixed = notation::read_document("｜cat《キャット》 Cat");
@@ -1997,7 +2226,7 @@ mod tests {
                 &m,
                 &ItemTexts::default(),
                 &[Field::Text],
-                Some(Unparsed::Notation(saved.as_bytes())),
+                Some(Unparsed::Notation(saved)),
                 usize::MAX,
             );
             assert_eq!(fast, plain, "query {q:?}");

@@ -6,9 +6,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AppContext, Bounds, ClickEvent, ClipboardItem, Context, Corners, Div, DragMoveEvent, Empty, Entity, EntityId, Hsla,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Role, Styled, Subscription,
-    Window, canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, relative, size,
-    transparent_black,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Role, Styled, Subscription, Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, relative, size, transparent_black,
 };
 use ruqoku_core::settings::AppSettings;
 use ruqoku_core::theme::{BuiltIn, Color, Colors, Oklch, OwnTheme, Theme};
@@ -70,7 +69,6 @@ impl Part {
     }
 
     fn put(self, t: &mut OwnTheme, value: u16) {
-        let value = value.min(self.most());
         match self {
             Part::Hue => t.hue = value,
             Part::Strength => t.strength = value as u8,
@@ -129,37 +127,6 @@ impl Part {
 #[derive(Clone, Copy, PartialEq)]
 struct DragDye(EntityId, Part);
 
-impl Render for DragDye {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
-}
-
-fn fault(code: &str) -> Option<(&'static str, String)> {
-    let parts: Vec<&str> = code.trim().split(['/', '／']).map(str::trim).collect();
-    if parts.len() < 4 || parts.iter().take(5).any(|p| p.is_empty()) {
-        return Some(("look.code_shape", String::new()));
-    }
-    let number = |part: &str| {
-        let digits: String = part.chars().map(half_width).collect();
-        digits.starts_with(|c: char| c.is_ascii_digit()) && digits.parse::<f64>().is_ok()
-    };
-    let numbers = ["look.code_hue", "look.code_strength", "look.code_paper"];
-    for (part, key) in parts[1..4].iter().zip(numbers) {
-        if !number(part) {
-            return Some((key, part.to_string()));
-        }
-    }
-    parts.get(4).filter(|band| **band != "濃").map(|band| ("look.code_band", band.to_string()))
-}
-
-fn half_width(c: char) -> char {
-    match c {
-        '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
-        c => c,
-    }
-}
-
 fn paint_ramp(part: Part, t: &OwnTheme, at: Bounds<Pixels>, window: &mut Window) {
     let n = part.pieces();
     let colours: Vec<Hsla> = (0..=n).map(|i| hsla(part.colour(t, i as f64 / n as f64))).collect();
@@ -184,7 +151,7 @@ fn under(name: String, control: impl IntoElement, c: &Chrome) -> Div {
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(div().ui_small().text_color(widgets::label_ink(c)).child(name))
+        .child(div().ui_small().text_color(c.muted).child(name))
         .child(div().flex().child(control))
 }
 
@@ -252,13 +219,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn name_event(
-        &mut self,
-        input: &Entity<InputState>,
-        ev: &InputEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn name_event(&mut self, input: &Entity<InputState>, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Open::Dye(d)) = &mut self.look.open else { return };
         match ev {
             InputEvent::Change => {
@@ -320,7 +281,7 @@ impl SettingsPage {
                 (Some(OwnTheme { id, ..theme.clone() }), false)
             }
             Some(Open::Dye(d)) => (Some(OwnTheme { id: fresh, ..d.theme.clone() }), true),
-            Some(Open::Load(l)) => (OwnTheme::from_code(&l.field.read(cx).value(), fresh), true),
+            Some(Open::Load(l)) => (OwnTheme::from_code(&l.field.read(cx).value(), fresh).ok(), true),
             None => (None, false),
         };
         let Some(theme) = theme else { return };
@@ -372,7 +333,10 @@ impl SettingsPage {
                 let title = cx.t(if d.was.is_some() { "look.edit" } else { "look.make" });
                 (title, self.dyeing(d, c, cx), Self::dye_footer(d, c, cx))
             }
-            Open::Load(l) => (cx.t("look.load_title"), Self::loading(l, c, cx), Self::load_footer(l, c, cx)),
+            Open::Load(l) => {
+                let (body, footer) = Self::loading(l, c, cx);
+                (cx.t("look.load_title"), body, footer)
+            }
         };
         let wide = matches!(self.look.open, Some(Open::Dye(_)));
         let width = if wide { widgets::DIALOG_WIDE } else { widgets::DIALOG };
@@ -398,7 +362,7 @@ impl SettingsPage {
         let field = div().w(px(180.0)).child(widgets::input(&d.name).aria_label(name.clone()));
         let ends = |lo: &str, hi: &str| Some((lang.t(lo), lang.t(hi)));
         let bands = [(false, lang.t("look.band_pale"), true), (true, lang.t("look.band_bold"), true)];
-        let band = widgets::form_choices("look-band", bands, t.bold, cx, |this: &mut Self, bold, _, cx| {
+        let band = widgets::choices("look-band", bands, t.bold, cx, |this: &mut Self, bold, _, cx| {
             if let Some(Open::Dye(d)) = &mut this.look.open {
                 d.theme.bold = bold;
                 d.copied = false;
@@ -476,10 +440,12 @@ impl SettingsPage {
         let now = part.of(t);
         let room: Rc<Cell<Bounds<Pixels>>> = Rc::default();
         let (probe, theme) = (room.clone(), t.clone());
-        let track = canvas(
-            move |at, _, _| probe.set(at),
-            move |at, _, window, _| paint_ramp(part, &theme, at, window),
-        );
+        let track = canvas(move |at, _, _| probe.set(at), move |at, _, window, _| paint_ramp(part, &theme, at, window));
+        let pressed = move |x: Pixels| {
+            let track = room.get();
+            part.pressed(x.as_f32(), track.left().as_f32(), track.size.width.as_f32())
+        };
+        let down = pressed.clone();
         let shade = gpui_kit::black().opacity(0.3);
         let knob = div()
             .absolute()
@@ -520,19 +486,15 @@ impl SettingsPage {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    let at = room.get();
-                    let to = part.pressed(ev.position.x.as_f32(), at.left().as_f32(), at.size.width.as_f32());
-                    this.turn(part, to, window, cx);
+                    this.turn(part, down(ev.position.x), window, cx);
                 }),
             )
-            .on_drag(DragDye(me, part), |d, _, _, cx| cx.new(|_| *d))
+            .on_drag(DragDye(me, part), |_, _, _, cx| cx.new(|_| Empty))
             .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DragDye>, window, cx| {
                 if *ev.drag(cx) != DragDye(me, part) {
                     return;
                 }
-                let x = ev.event.position.x.as_f32();
-                let to = part.pressed(x, ev.bounds.left().as_f32(), ev.bounds.size.width.as_f32());
-                this.turn(part, to, window, cx);
+                this.turn(part, pressed(ev.event.position.x), window, cx);
             }))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 let held = ev.keystroke.modifiers;
@@ -544,9 +506,8 @@ impl SettingsPage {
                     this.turn(part, to, window, cx);
                 }
             }));
-        let ends = ends.map(|(lo, hi)| {
-            div().flex().justify_between().ui_count().text_color(c.muted).child(lo).child(hi)
-        });
+        let ends =
+            ends.map(|(lo, hi)| div().flex().justify_between().ui_count().text_color(c.muted).child(lo).child(hi));
         div()
             .flex()
             .flex_col()
@@ -556,7 +517,7 @@ impl SettingsPage {
                     .flex()
                     .justify_between()
                     .ui_small()
-                    .child(div().text_color(widgets::label_ink(c)).child(name))
+                    .child(div().text_color(c.muted).child(name))
                     .child(value),
             )
             .child(slider)
@@ -590,40 +551,34 @@ impl SettingsPage {
             .child(keep)
     }
 
-    fn loading(l: &Loading, c: &Chrome, cx: &Context<Self>) -> Div {
+    fn loading(l: &Loading, c: &Chrome, cx: &Context<Self>) -> (Div, Div) {
         let lang = cx.lang();
         let raw = l.field.read(cx).value();
         let theme = OwnTheme::from_code(&raw, String::new());
-        let (says, wrong) = match (&theme, fault(&raw)) {
-            (Some(t), _) => (lang.t_args("look.code_adds", &[("name", &t.name)]), false),
+        let (says, wrong) = match &theme {
+            Ok(t) => (lang.t_args("look.code_adds", &[("name", &t.name)]), false),
             _ if raw.trim().is_empty() => (lang.t("look.code_help"), false),
-            (None, Some((key, part))) => (lang.t_args(key, &[("part", &part)]), true),
-            (None, None) => (lang.t("look.code_shape"), true),
+            Err((key, part)) => (lang.t_args(key, &[("part", part)]), true),
         };
         let name = lang.t("look.code_name");
         let field = div().flex_1().child(widgets::input(&l.field).aria_label(name.clone()));
         let s = cx.global::<EditorConfig>().settings();
-        div()
+        let body = div()
             .flex()
             .flex_col()
             .gap(px(14.0))
             .child(under(name, field, c))
-            .children(theme.map(|t| proofs(&t, s, c, cx)))
-            .child(
-                widgets::readout("look-code-says", says, wrong)
-                    .ui_small()
-                    .text_color(if wrong { c.danger } else { c.muted }),
-            )
-    }
-
-    fn load_footer(l: &Loading, c: &Chrome, cx: &Context<Self>) -> Div {
-        let add = widgets::button("look-keep")
-            .debug_selector(|| "look-keep".into())
-            .primary()
-            .disabled(OwnTheme::from_code(&l.field.read(cx).value(), String::new()).is_none())
-            .named(cx.t("look.add"))
+            .children(theme.as_ref().map(|t| proofs(t, s, c, cx)))
+            .child(widgets::readout("look-code-says", says, wrong).ui_small().text_color(if wrong {
+                c.danger
+            } else {
+                c.muted
+            }));
+        let add = widgets::primary_button("look-keep", cx.t("look.add"))
+            .disabled(theme.is_err())
             .on_click(cx.listener(|this, _, window, cx| this.keep_theme(window, cx)));
-        widgets::footer_bar(c).child(div().flex_1()).child(Self::cancel_button(cx)).child(add)
+        let footer = widgets::footer_bar(c).child(div().flex_1()).child(Self::cancel_button(cx)).child(add);
+        (body, footer)
     }
 }
 
@@ -642,28 +597,6 @@ mod tests {
         assert_eq!(Part::Hue.key(358, "right", true), Some(359));
         assert_eq!(Part::Paper.key(3, "left", true), Some(0));
         assert_eq!(Part::Paper.key(3, "a", false), None);
-    }
-
-    #[test]
-    fn a_written_theme_that_reads_has_no_fault_and_one_that_does_not_says_where() {
-        for good in ["菖蒲/325/60/35", " 菖蒲／３２５／６０／３５ ", "菫/300/72/45/濃", "a/1.5/250/3"] {
-            assert!(OwnTheme::from_code(good, String::new()).is_some(), "{good}");
-            assert_eq!(fault(good), None, "{good}");
-        }
-        let faults = [
-            ("", "look.code_shape", ""),
-            ("菖蒲", "look.code_shape", ""),
-            ("/325/60/35", "look.code_shape", ""),
-            ("菖蒲/325/60/", "look.code_shape", ""),
-            ("菖蒲/赤/60/35", "look.code_hue", "赤"),
-            ("菖蒲/325/-6/35", "look.code_strength", "-6"),
-            ("菖蒲/325/60/35%", "look.code_paper", "35%"),
-            ("菖蒲/325/60/35/太", "look.code_band", "太"),
-        ];
-        for (bad, key, part) in faults {
-            assert!(OwnTheme::from_code(bad, String::new()).is_none(), "{bad}");
-            assert_eq!(fault(bad), Some((key, part.to_string())), "{bad}");
-        }
     }
 
     #[test]

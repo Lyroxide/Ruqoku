@@ -1,49 +1,16 @@
-//! OS system-font discovery and catalogue.
-//!
-//! Discovers installed font directories per platform (fontconfig on Linux,
-//! standard system/user font directories on macOS and Windows), memory-maps
-//! each font file to inspect only its metadata and `cmap` tables, and builds a
-//! lightweight catalogue without loading glyph outlines into memory.
-
 use std::collections::{HashMap, HashSet};
-use std::io::ErrorKind;
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
 use read_fonts::{FileRef, FontRef};
 
 use ruqoku_core::font::FamilyId;
 
-use super::face::{face_info_of, has_outlines, named_instances_of};
+use super::face::{face_info_of, has_outlines};
 use super::jis;
 use super::mmap::MappedFile;
-use super::{FaceSource, Family, FontClass};
+use super::{FaceSource, Family, FontClass, FontError};
 
-/// Why a system font file cannot be selected.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum SystemFontError {
-    #[error("permission denied")]
-    PermissionDenied,
-    #[error("cannot be read ({0})")]
-    Unreadable(ErrorKind),
-    #[error("not a supported font file")]
-    NotAFont,
-    #[error("font has no glyph outlines")]
-    NoOutlines,
-}
-
-impl SystemFontError {
-    /// Localization key for the reason shown beside greyed entries.
-    pub fn key(&self) -> &'static str {
-        match self {
-            SystemFontError::PermissionDenied => "fonts.error.permission_denied",
-            SystemFontError::Unreadable(_) => "fonts.error.unreadable",
-            SystemFontError::NotAFont => "fonts.error.not_a_font",
-            SystemFontError::NoOutlines => "fonts.error.no_outlines",
-        }
-    }
-}
-
-/// One style entry in the OS system-font catalogue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemFontEntry {
     pub family: String,
@@ -55,7 +22,7 @@ pub struct SystemFontEntry {
     /// Named instance index in `fvar` when this style comes from a variable font.
     pub named_instance: Option<u32>,
     pub has_jp_coverage: bool,
-    pub readable: Result<(), SystemFontError>,
+    pub readable: Result<(), FontError>,
 }
 
 impl SystemFontEntry {
@@ -74,11 +41,9 @@ impl SystemFontEntry {
     }
 }
 
-/// A system font family grouped with its discovered styles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemFontFamily {
     pub family: String,
-    pub class: FontClass,
     pub has_jp_coverage: bool,
     pub styles: Vec<SystemFontEntry>,
 }
@@ -107,7 +72,7 @@ impl SystemFontFamily {
     }
 
     /// Why the family can't be used, when none of its styles can be read.
-    pub fn unusable(&self) -> Option<SystemFontError> {
+    pub fn unusable(&self) -> Option<FontError> {
         if self.styles.iter().any(SystemFontEntry::is_readable) {
             return None;
         }
@@ -115,32 +80,66 @@ impl SystemFontFamily {
     }
 }
 
-/// Whether a style's name says it leans.
-fn is_slanted(style: &str) -> bool {
+pub(super) fn is_slanted(style: &str) -> bool {
     let style = style.to_lowercase();
     style.contains("italic") || style.contains("oblique")
 }
 
-/// The discovered system-font catalogue.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemFontCatalogue {
     pub entries: Vec<SystemFontEntry>,
 }
 
-impl SystemFontCatalogue {
-    /// Scans the operating system's installed font locations.
-    pub fn scan() -> Self {
-        let dirs = system_font_dirs();
-        Self::scan_dirs(&dirs)
+/// Cache before deduplicating styles: if one copy is uninstalled, the other
+/// must appear on the next scan.
+#[derive(Default)]
+pub struct SystemFontScanner {
+    files: HashMap<PathBuf, (Metadata, Vec<SystemFontEntry>)>,
+    complete: bool,
+}
+
+impl SystemFontScanner {
+    /// Return a new catalogue on the first scan and when a file changes.
+    /// Re-registering even an identical family evicts its loaded faces.
+    pub fn scan(&mut self) -> Option<SystemFontCatalogue> {
+        self.scan_dirs(&system_font_dirs(), MappedFile::open)
     }
 
-    /// Scans the given directories recursively and builds a catalogue.
-    pub fn scan_dirs(dirs: &[PathBuf]) -> Self {
-        let mut entries = Vec::new();
+    pub(super) fn scan_dirs(
+        &mut self,
+        dirs: &[PathBuf],
+        mut read: impl FnMut(&Path) -> std::io::Result<MappedFile>,
+    ) -> Option<SystemFontCatalogue> {
+        let mut previous = std::mem::take(&mut self.files);
+        let mut changed = !self.complete;
+        let mut probe = |path: PathBuf, meta: Metadata, errors: &mut Vec<SystemFontEntry>| {
+            let faces = if let Some((old, faces)) = previous.remove(&path)
+                && unchanged(&old, &meta)
+            {
+                faces
+            } else {
+                changed = true;
+                match read(&path) {
+                    Ok(bytes) => probe_font_file(&path, &bytes),
+                    Err(e) => {
+                        errors.push(unreadable_entry(path, FontError::Unreadable(e.kind())));
+                        return;
+                    }
+                }
+            };
+            self.files.insert(path, (meta, faces));
+        };
+        let mut read_errors = Vec::new();
         let mut visited = HashSet::new();
         for dir in dirs {
-            scan_dir(dir, &mut visited, &mut entries);
+            scan_dir(dir, &mut visited, &mut read_errors, &mut probe);
         }
+        self.complete = read_errors.is_empty();
+        if self.complete && !changed && previous.is_empty() {
+            return None;
+        }
+        let mut entries = read_errors;
+        entries.extend(self.files.values().flat_map(|(_, faces)| faces.iter().cloned()));
         entries.sort_by(|a, b| {
             a.family
                 .to_lowercase()
@@ -151,42 +150,27 @@ impl SystemFontCatalogue {
                 .then_with(|| a.readable.is_err().cmp(&b.readable.is_err()))
                 .then_with(|| a.path.cmp(&b.path))
         });
-        let mut seen: HashSet<(String, String)> = HashSet::new();
-        let mut seen_unreadable: HashSet<PathBuf> = HashSet::new();
-        entries.retain(|e| {
-            if e.readable.is_err() && e.style.is_empty() {
-                seen_unreadable.insert(e.path.clone())
-            } else {
-                seen.insert((e.family.to_lowercase(), e.style.to_lowercase()))
-            }
-        });
-        SystemFontCatalogue { entries }
+        let mut seen = HashSet::new();
+        entries.retain(|e| seen.insert((e.family.to_lowercase(), e.style.to_lowercase(), e.readable.is_ok())));
+        Some(SystemFontCatalogue { entries })
     }
+}
 
+impl SystemFontCatalogue {
     /// Families grouped with their styles. When `include_all` is false (the
     /// default), only families covering hiragana, katakana, and JIS level-1
     /// kanji are returned.
     pub fn families(&self, include_all: bool) -> Vec<SystemFontFamily> {
-        let mut order: Vec<String> = Vec::new();
-        let mut groups: HashMap<String, SystemFontFamily> = HashMap::new();
-        for e in &self.entries {
-            let key = e.family.to_lowercase();
-            let fam = groups.entry(key.clone()).or_insert_with(|| {
-                order.push(key);
-                SystemFontFamily {
-                    family: e.family.clone(),
-                    class: e.class,
-                    has_jp_coverage: false,
-                    styles: Vec::new(),
-                }
-            });
-            fam.has_jp_coverage |= e.has_jp_coverage;
-            fam.styles.push(e.clone());
-        }
-        order
-            .into_iter()
-            .filter_map(|k| groups.remove(&k))
-            .filter(|f| include_all || f.has_jp_coverage)
+        self.entries
+            .chunk_by(|a, b| a.family.to_lowercase() == b.family.to_lowercase())
+            .filter_map(|styles| {
+                let has_jp_coverage = styles.iter().any(|e| e.has_jp_coverage);
+                (include_all || has_jp_coverage).then(|| SystemFontFamily {
+                    family: styles[0].family.clone(),
+                    has_jp_coverage,
+                    styles: styles.to_vec(),
+                })
+            })
             .collect()
     }
 
@@ -204,7 +188,9 @@ impl SystemFontCatalogue {
         let first = *matches.first()?;
         if let Some(style) = style.map(str::trim).filter(|s| !s.is_empty()) {
             let entry = matches.iter().find(|e| e.style.eq_ignore_ascii_case(style)).or_else(|| {
-                matches.iter().min_by_key(|e| (e.weight.abs_diff(400), !e.style.eq_ignore_ascii_case("Regular")))
+                matches.iter().min_by_key(|e| {
+                    (e.weight.abs_diff(400), is_slanted(&e.style), !e.style.eq_ignore_ascii_case("Regular"))
+                })
             })?;
             return Some(Family {
                 id: id.clone(),
@@ -222,13 +208,30 @@ impl SystemFontCatalogue {
     }
 }
 
-pub(super) fn is_font_extension(path: &Path) -> bool {
+pub fn is_font_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc"))
 }
 
-fn scan_dir(dir: &Path, visited: &mut HashSet<PathBuf>, out: &mut Vec<SystemFontEntry>) {
+fn unchanged(old: &Metadata, new: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let identity = |m: &Metadata| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec());
+        if identity(old) != identity(new) {
+            return false;
+        }
+    }
+    old.len() == new.len() && old.modified().is_ok_and(|time| new.modified().ok() == Some(time))
+}
+
+fn scan_dir(
+    dir: &Path,
+    visited: &mut HashSet<PathBuf>,
+    out: &mut Vec<SystemFontEntry>,
+    probe: &mut impl FnMut(PathBuf, Metadata, &mut Vec<SystemFontEntry>),
+) {
     let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     if !visited.insert(key) {
         return;
@@ -236,26 +239,24 @@ fn scan_dir(dir: &Path, visited: &mut HashSet<PathBuf>, out: &mut Vec<SystemFont
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
         let path = entry.path();
-        let Ok(meta) = std::fs::metadata(&path) else {
-            if is_font_extension(&path) {
-                let err = match std::fs::File::open(&path) {
-                    Err(e) if e.kind() == ErrorKind::PermissionDenied => SystemFontError::PermissionDenied,
-                    Err(e) => SystemFontError::Unreadable(e.kind()),
-                    Ok(_) => SystemFontError::Unreadable(ErrorKind::Other),
-                };
-                out.push(unreadable_entry(path, err));
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) => {
+                if is_font_extension(&path) {
+                    out.push(unreadable_entry(path, FontError::Unreadable(e.kind())));
+                }
+                continue;
             }
-            continue;
         };
         if meta.is_dir() {
-            scan_dir(&path, visited, out);
+            scan_dir(&path, visited, out, probe);
         } else if meta.is_file() && is_font_extension(&path) {
-            probe_font_file(&path, out);
+            probe(path, meta, out);
         }
     }
 }
 
-fn unreadable_entry(path: PathBuf, err: SystemFontError) -> SystemFontEntry {
+fn unreadable_entry(path: PathBuf, err: FontError) -> SystemFontEntry {
     let family = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Unknown").to_string();
     SystemFontEntry {
         family,
@@ -270,36 +271,17 @@ fn unreadable_entry(path: PathBuf, err: SystemFontError) -> SystemFontEntry {
     }
 }
 
-fn probe_font_file(path: &Path, out: &mut Vec<SystemFontEntry>) {
-    let mapped = match MappedFile::open(path) {
-        Ok(m) => m,
-        Err(e) => {
-            let err = if e.kind() == ErrorKind::PermissionDenied {
-                SystemFontError::PermissionDenied
-            } else {
-                SystemFontError::Unreadable(e.kind())
-            };
-            out.push(unreadable_entry(path.to_path_buf(), err));
-            return;
-        }
+fn probe_font_file(path: &Path, bytes: &[u8]) -> Vec<SystemFontEntry> {
+    let Ok(file_ref) = FileRef::new(bytes) else {
+        return vec![unreadable_entry(path.to_path_buf(), FontError::NotAFont)];
     };
-    let file_ref = match FileRef::new(&mapped) {
-        Ok(f) => f,
-        Err(_) => {
-            out.push(unreadable_entry(path.to_path_buf(), SystemFontError::NotAFont));
-            return;
-        }
-    };
-    match file_ref {
-        FileRef::Font(f) => probe_face(path, &f, 0, out),
-        FileRef::Collection(c) => {
-            for idx in 0..c.len() {
-                if let Ok(f) = c.get(idx) {
-                    probe_face(path, &f, idx, out);
-                }
-            }
+    let mut out = Vec::new();
+    for (font, index) in file_ref.fonts().zip(0..) {
+        if let Ok(font) = font {
+            probe_face(path, &font, index, &mut out);
         }
     }
+    out
 }
 
 fn probe_face(path: &Path, fref: &FontRef<'_>, face_index: u32, out: &mut Vec<SystemFontEntry>) {
@@ -317,45 +299,22 @@ fn probe_face(path: &Path, fref: &FontRef<'_>, face_index: u32, out: &mut Vec<Sy
             face_index,
             named_instance: None,
             has_jp_coverage: false,
-            readable: Err(SystemFontError::NoOutlines),
+            readable: Err(FontError::NoOutlines),
         });
         return;
     }
     let has_jp = jis::has_japanese_coverage(fref);
-    let instances = named_instances_of(fref);
-    if !instances.is_empty() {
-        for inst in instances {
-            let style = if inst.style.is_empty() {
-                if info.style.is_empty() { "Regular".to_string() } else { info.style.clone() }
-            } else {
-                inst.style
-            };
-            out.push(SystemFontEntry {
-                family: info.family.clone(),
-                style,
-                weight: inst.weight,
-                class: info.class,
-                path: path.to_path_buf(),
-                face_index,
-                named_instance: Some(inst.index),
-                has_jp_coverage: has_jp,
-                readable: Ok(()),
-            });
-        }
-    } else {
-        let style = if info.style.is_empty() { "Regular".to_string() } else { info.style };
-        out.push(SystemFontEntry {
-            family: info.family,
-            style,
-            weight: info.weight,
-            class: info.class,
-            path: path.to_path_buf(),
-            face_index,
-            named_instance: None,
-            has_jp_coverage: has_jp,
-            readable: Ok(()),
-        });
-    }
+    out.extend(info.sources(path, fref).map(|source| SystemFontEntry {
+        family: info.family.clone(),
+        style: source.style,
+        weight: source.weight,
+        class: info.class,
+        path: source.path,
+        face_index,
+        named_instance: source.named_instance,
+        has_jp_coverage: has_jp,
+        readable: Ok(()),
+    }));
 }
 
 fn system_font_dirs() -> Vec<PathBuf> {
@@ -415,16 +374,7 @@ fn fontconfig_dirs() -> Vec<PathBuf> {
         }
         let _ = fc.merge_config(Path::new("/etc/fonts/fonts.conf"));
     }
-    let mut out = Vec::new();
-    for dir in fc.dirs {
-        if let Ok(rest) = dir.path.strip_prefix("~") {
-            if let Some(h) = &home {
-                out.push(h.join(rest));
-            }
-        } else {
-            out.push(dir.path);
-        }
-    }
+    let mut out: Vec<PathBuf> = fc.dirs.into_iter().map(|d| d.path).collect();
     if out.is_empty() {
         out.push(PathBuf::from("/usr/share/fonts"));
         out.push(PathBuf::from("/usr/local/share/fonts"));
@@ -439,8 +389,9 @@ fn fontconfig_dirs() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::ErrorKind;
 
-    fn entry(style: &str, weight: u16, readable: Result<(), SystemFontError>) -> SystemFontEntry {
+    fn entry(style: &str, weight: u16, readable: Result<(), FontError>) -> SystemFontEntry {
         SystemFontEntry {
             family: "Test Sans".into(),
             style: style.into(),
@@ -455,7 +406,7 @@ mod tests {
     }
 
     fn family(styles: Vec<SystemFontEntry>) -> SystemFontFamily {
-        SystemFontFamily { family: "Test Sans".into(), class: FontClass::Sans, has_jp_coverage: true, styles }
+        SystemFontFamily { family: "Test Sans".into(), has_jp_coverage: true, styles }
     }
 
     #[test]
@@ -463,7 +414,7 @@ mod tests {
         let fam = family(vec![
             entry("Thin", 100, Ok(())),
             entry("Italic", 400, Ok(())),
-            entry("Regular", 400, Err(SystemFontError::NotAFont)),
+            entry("Regular", 400, Err(FontError::NotAFont)),
             entry("Medium", 500, Ok(())),
             entry("Light", 300, Ok(())),
             entry("Bold Oblique", 700, Ok(())),
@@ -485,10 +436,10 @@ mod tests {
 
     #[test]
     fn a_family_none_of_whose_styles_can_be_read_says_why() {
-        let fam = family(vec![entry("", 400, Err(SystemFontError::PermissionDenied))]);
+        let fam = family(vec![entry("", 400, Err(FontError::Unreadable(ErrorKind::PermissionDenied)))]);
         assert_eq!(fam.regular(), None);
         assert!(fam.weights().is_empty());
-        assert_eq!(fam.unusable(), Some(SystemFontError::PermissionDenied));
+        assert_eq!(fam.unusable(), Some(FontError::Unreadable(ErrorKind::PermissionDenied)));
         assert_eq!(family(vec![entry("Regular", 400, Ok(()))]).unusable(), None);
     }
 }

@@ -1,9 +1,7 @@
 //! Notes anchored to phrases or lines in a document: revision notes,
 //! foreshadowing, links to another document or note, and illustration placements.
 //!
-//! Comments live in `comments.toml` beside `text.txt`, keeping the prose
-//! completely clean while tracking edits through [`Delta`] and supporting
-//! self-proofreading export.
+//! The item's attachments folder holds `comments.toml`. Anchors follow edits through [`Delta`].
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -12,12 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::buffer::{Cause, Delta};
 use crate::doc::{Document, Pos};
-use crate::edit::{Change, Replacement};
+use crate::edit::Replacement;
 use crate::project::ItemId;
 use crate::text;
 use crate::timestamp::Timestamp;
 
-/// Maximum number of characters kept in a comment's quoted snippet.
 const MAX_QUOTE_CHARS: usize = 80;
 
 /// What a note is for, each kind with only the states that make sense for it.
@@ -36,6 +33,15 @@ pub enum Kind {
 impl Kind {
     pub const REVISION: Kind = Kind::Revision { resolved: false };
     pub const FORESHADOWING: Kind = Kind::Foreshadowing { paid_off: false };
+
+    pub fn label_key(&self) -> &'static str {
+        match self {
+            Kind::Revision { .. } => "comment.kind_revision",
+            Kind::Foreshadowing { .. } => "comment.kind_foreshadowing",
+            Kind::Link(_) => "inspector.link",
+            Kind::Illustration(_) => "comment.kind_illustration",
+        }
+    }
 
     /// Whether a revision note is resolved or a foreshadowing note paid
     /// off; `None` for a link or illustration.
@@ -104,7 +110,6 @@ impl Comment {
         Comment { id: new_note_id(), start, end, quote, body, created, kind, unknown: toml::Table::new() }
     }
 
-    /// Whether the note is resolved or paid off; `None` for a link.
     pub fn done(&self) -> Option<bool> {
         self.kind.done()
     }
@@ -153,17 +158,58 @@ impl Comment {
     }
 
     pub fn contains_pos(&self, pos: Pos) -> bool {
-        if self.start == self.end {
-            pos == self.start
+        (self.start..=self.end).contains(&pos)
+    }
+
+    fn touches_anchor(&self, rep: &Replacement) -> bool {
+        let (a, b) = (rep.range.start, rep.range.end);
+        if !self.is_point() {
+            a < self.end && self.start < b
+        } else if matches!(self.kind, Kind::Illustration(_)) {
+            a.para < b.para && (a.para..=b.para).contains(&self.start.para)
         } else {
-            pos >= self.start && pos <= self.end
+            a < self.start && self.start <= b
         }
+    }
+
+    fn map_replacement(&mut self, rep: &Replacement) {
+        let (a, b) = (rep.range.start, rep.range.end);
+        if self.is_point() {
+            self.start = rep.map(self.start, false);
+            self.end = self.start;
+        } else if a <= self.start && self.end <= b && (a, b) != (self.start, self.end) {
+            self.start = a;
+            self.end = a;
+        } else {
+            self.start = rep.map(self.start, a == b || self.start != a);
+            self.end = rep.map(self.end, false);
+        }
+    }
+
+    fn finish_edit(&mut self, doc: &Document, touched: bool) -> bool {
+        if matches!(self.kind, Kind::Illustration(_)) {
+            return self.place_illustration(doc, self.start.para);
+        }
+        let mut range = doc.clamp(self.start)..doc.clamp(self.end);
+        // A typed combining mark joins the last character of the phrase.
+        if !self.is_point() && range.end < self.end {
+            range.end.off = text::next_boundary(&doc.para(range.end.para).text, range.end.off);
+        }
+        let moved = self.range() != range;
+        (self.start, self.end) = (range.start, range.end);
+        if (touched || moved) && !self.is_point() {
+            let fresh = extract_quote(doc, self.range());
+            if !fresh.is_empty() && fresh != self.quote {
+                self.quote = fresh;
+                return true;
+            }
+        }
+        moved
     }
 }
 
 #[derive(Serialize, Deserialize)]
 struct File {
-    #[serde(default)]
     comments: Vec<StoredComment>,
 }
 
@@ -174,34 +220,34 @@ struct StoredComment {
     start_off: usize,
     end_para: usize,
     end_off: usize,
-    #[serde(default)]
     quote: String,
-    #[serde(default)]
     body: String,
     created: Timestamp,
-    #[serde(rename = "resolved", default, skip_serializing_if = "is_false")]
-    done: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    target: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: StoredKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    resolved: bool,
+    target: Option<ItemId>,
     target_note: Option<String>,
     #[serde(flatten)]
     unknown: toml::Table,
 }
 
-const FORESHADOWING: &str = "foreshadowing";
-const LINK: &str = "link";
-const ILLUSTRATION: &str = "illustration";
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredKind {
+    Revision,
+    Foreshadowing,
+    Link,
+    Illustration,
+}
 
 impl StoredComment {
     fn of(c: &Comment) -> StoredComment {
-        let (done, kind, target, target_note) = match &c.kind {
-            Kind::Revision { resolved } => (*resolved, None, None, None),
-            Kind::Foreshadowing { paid_off } => (*paid_off, Some(FORESHADOWING), None, None),
-            Kind::Link(t) => (false, Some(LINK), Some(t.doc().to_string()), t.note().map(str::to_string)),
-            Kind::Illustration(id) => (false, Some(ILLUSTRATION), Some(id.to_string()), None),
+        let (kind, target, target_note) = match &c.kind {
+            Kind::Revision { .. } => (StoredKind::Revision, None, None),
+            Kind::Foreshadowing { .. } => (StoredKind::Foreshadowing, None, None),
+            Kind::Link(t) => (StoredKind::Link, Some(t.doc().clone()), t.note().map(str::to_owned)),
+            Kind::Illustration(id) => (StoredKind::Illustration, Some(id.clone()), None),
         };
         StoredComment {
             id: c.id.clone(),
@@ -212,38 +258,42 @@ impl StoredComment {
             quote: c.quote.clone(),
             body: c.body.clone(),
             created: c.created,
-            done,
-            kind: kind.map(str::to_string),
+            kind,
+            resolved: c.done().unwrap_or(false),
             target,
             target_note,
             unknown: c.unknown.clone(),
         }
     }
 
-    fn kind(&self) -> Kind {
-        let target = || {
-            let doc = ItemId::parse(self.target.as_deref()?)?;
-            Some(match self.target_note.as_deref().filter(|n| !n.is_empty()) {
-                Some(note) => Target::Note { doc, note: note.to_string() },
+    fn into_comment(self) -> Result<Comment, toml::de::Error> {
+        let kind = match (self.kind, self.target) {
+            (StoredKind::Revision, _) => Kind::Revision { resolved: self.resolved },
+            (StoredKind::Foreshadowing, _) => Kind::Foreshadowing { paid_off: self.resolved },
+            (StoredKind::Link, Some(doc)) => Kind::Link(match self.target_note {
+                Some(note) => Target::Note { doc, note },
                 None => Target::Document(doc),
-            })
+            }),
+            (StoredKind::Illustration, Some(id)) => Kind::Illustration(id),
+            _ => return Err(serde::de::Error::missing_field("target")),
         };
-        let revision = Kind::Revision { resolved: self.done };
-        match self.kind.as_deref() {
-            Some(FORESHADOWING) => Kind::Foreshadowing { paid_off: self.done },
-            Some(LINK) => target().map_or(revision, Kind::Link),
-            Some(ILLUSTRATION) => self.target.as_deref().and_then(ItemId::parse).map_or(revision, Kind::Illustration),
-            _ => revision,
-        }
+        let a = Pos::new(self.start_para, self.start_off);
+        let b = Pos::new(self.end_para, self.end_off);
+        Ok(Comment {
+            id: if self.id.is_empty() { new_note_id() } else { self.id },
+            start: a.min(b),
+            end: a.max(b),
+            quote: self.quote,
+            body: self.body,
+            created: self.created,
+            kind,
+            unknown: self.unknown,
+        })
     }
 }
 
-fn new_note_id() -> String {
+pub(crate) fn new_note_id() -> String {
     format!("note-{}", crate::timestamp::file_stamp())
-}
-
-fn is_false(b: &bool) -> bool {
-    !b
 }
 
 /// Serializes comments to TOML. An empty slice produces an empty string so the
@@ -256,45 +306,24 @@ pub fn to_toml(comments: &[Comment]) -> String {
     toml::to_string_pretty(&file).expect("comments serialize to TOML")
 }
 
+pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Vec<Comment>, toml::de::Error> {
+    std::str::from_utf8(bytes).map_err(serde::de::Error::custom).and_then(from_toml)
+}
+
 /// Parses `comments.toml`. Empty or whitespace-only text yields an empty list.
 pub fn from_toml(src: &str) -> Result<Vec<Comment>, toml::de::Error> {
     if src.trim().is_empty() {
         return Ok(Vec::new());
     }
     let file: File = toml::from_str(src)?;
-    let mut out: Vec<Comment> = file
-        .comments
-        .into_iter()
-        .map(|s| {
-            let a = Pos::new(s.start_para, s.start_off);
-            let b = Pos::new(s.end_para, s.end_off);
-            let (start, end) = if a <= b { (a, b) } else { (b, a) };
-            let kind = s.kind();
-            Comment {
-                id: if s.id.is_empty() { new_note_id() } else { s.id },
-                start,
-                end,
-                quote: s.quote,
-                body: s.body,
-                created: s.created,
-                kind,
-                unknown: s.unknown,
-            }
-        })
-        .collect();
+    let mut out = file.comments.into_iter().map(StoredComment::into_comment).collect::<Result<Vec<_>, _>>()?;
     sort_comments(&mut out);
     Ok(out)
 }
 
 /// Sorts comments in reading order from start to end of the document.
 pub fn sort_comments(comments: &mut [Comment]) {
-    comments.sort_by(|a, b| {
-        a.start
-            .cmp(&b.start)
-            .then_with(|| a.end.cmp(&b.end))
-            .then_with(|| a.created.cmp(&b.created))
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    comments.sort_by(|a, b| (a.start, a.end, a.created, &a.id).cmp(&(b.start, b.end, b.created, &b.id)));
 }
 
 fn normalized_range(doc: &Document, range: Range<Pos>) -> (Pos, Pos) {
@@ -318,17 +347,9 @@ pub fn anchor_range(doc: &Document, selection: Range<Pos>) -> Range<Pos> {
         return start..end;
     }
     let para_text = &doc.para(start.para).text;
-    if para_text.trim().is_empty() {
-        return start..start;
-    }
-    let sent = text::sentence_at(para_text, start.off);
-    if let Some(trimmed) = trim_byte_range(para_text, sent) {
-        return Pos::new(start.para, trimmed.start)..Pos::new(start.para, trimmed.end);
-    }
-    if let Some(trimmed) = trim_byte_range(para_text, 0..para_text.len()) {
-        return Pos::new(start.para, trimmed.start)..Pos::new(start.para, trimmed.end);
-    }
-    start..start
+    trim_byte_range(para_text, text::sentence_at(para_text, start.off))
+        .or_else(|| trim_byte_range(para_text, 0..para_text.len()))
+        .map_or(start..start, |r| Pos::new(start.para, r.start)..Pos::new(start.para, r.end))
 }
 
 fn trim_byte_range(s: &str, range: Range<usize>) -> Option<Range<usize>> {
@@ -344,120 +365,60 @@ fn trim_byte_range(s: &str, range: Range<usize>) -> Option<Range<usize>> {
     Some(start..end)
 }
 
-/// Extracts a concise plain-text quote for `range` in `doc`.
 pub fn extract_quote(doc: &Document, range: Range<Pos>) -> String {
     let (start, end) = normalized_range(doc, range);
-    if start == end {
-        return truncate_quote(doc.para(start.para).text.trim(), MAX_QUOTE_CHARS);
+    if start.para == end.para {
+        let line = &doc.para(start.para).text;
+        let s = if start == end { line } else { &line[start.off..end.off] };
+        return text::ellipsize(s.trim(), MAX_QUOTE_CHARS);
     }
-    let mut raw = String::new();
-    for p in start.para..=end.para {
-        if p > start.para {
-            raw.push(' ');
-        }
+    let chars = (start.para..=end.para).flat_map(|p| {
         let text = &doc.para(p).text;
-        let a = if p == start.para { start.off.min(text.len()) } else { 0 };
-        let b = if p == end.para { end.off.min(text.len()) } else { text.len() };
-        if a < b {
-            raw.push_str(&text[a..b]);
+        let a = if p == start.para { start.off } else { 0 };
+        let b = if p == end.para { end.off } else { text.len() };
+        text[a..b].chars().chain((p < end.para).then_some(' '))
+    });
+    let mut chars = chars.skip_while(|c| c.is_whitespace());
+    let mut quote: String = chars.by_ref().take(MAX_QUOTE_CHARS).collect();
+    if chars.any(|c| !c.is_whitespace()) {
+        quote.push('…');
+    } else {
+        quote.truncate(quote.trim_end().len());
+    }
+    quote
+}
+
+pub(crate) fn replace_in_project(
+    notes: &mut [Comment],
+    before: &Document,
+    edits: &crate::search::BodyEdits,
+    after: &Document,
+) {
+    reanchor_comments(notes, before);
+    for c in notes.iter_mut() {
+        for rep in edits.through(c.end) {
+            c.map_replacement(rep);
         }
+        c.finish_edit(after, true);
     }
-    truncate_quote(raw.trim(), MAX_QUOTE_CHARS)
+    sort_comments(notes);
 }
 
-fn truncate_quote(s: &str, max_chars: usize) -> String {
-    let mut chars = s.chars();
-    let mut out = String::new();
-    for _ in 0..max_chars {
-        let Some(c) = chars.next() else {
-            return out;
-        };
-        out.push(c);
-    }
-    if chars.next().is_some() {
-        out.push('…');
-    }
-    out
-}
+type Anchors = HashMap<u64, HashMap<String, (Range<Pos>, String)>>;
 
-/// Maps a comment range through a single replacement, preserving `start <= end`
-/// and keeping insertions right before/after the phrase outside the highlight.
-fn map_range(start: Pos, end: Pos, rep: &Replacement) -> (Pos, Pos) {
-    if start == end {
-        let p = rep.map(start, false);
-        return (p, p);
-    }
-    let a = rep.range.start;
-    let b = rep.range.end;
-    let ins = rep.inserted_end;
-
-    // Pure insertion.
-    if a == b {
-        let ns = rep.map(start, true);
-        let ne = rep.map(end, false);
-        return if ns <= ne { (ns, ne) } else { (ns, ns) };
-    }
-
-    // Edit strictly after anchor.
-    if end <= a {
-        return (start, end);
-    }
-    // Edit strictly before anchor.
-    if b <= start {
-        return (rep.map(start, true), rep.map(end, false));
-    }
-    // Edit replaces the exact anchored phrase.
-    if a == start && b == end {
-        return (a, ins);
-    }
-    // Edit covers the entire anchor (or more): collapse to deletion/replacement start.
-    if a <= start && end <= b {
-        return (a, a);
-    }
-    // Edit strictly inside anchor.
-    if start <= a && b <= end {
-        let ns = start;
-        let ne = rep.map(end, false);
-        return if ns <= ne { (ns, ne) } else { (ns, ns) };
-    }
-    // Edit overlaps the start of the anchor.
-    if a < start && start < b && b < end {
-        let ns = ins;
-        let ne = rep.map(end, false);
-        return if ns <= ne { (ns, ne) } else { (ns, ns) };
-    }
-    // Edit overlaps the end of the anchor.
-    if start < a && a < end && end < b {
-        return (start, a);
-    }
-    // Fallback (unreachable given cases above).
-    let ns = rep.map(start, false);
-    let ne = rep.map(end, false);
-    if ns <= ne { (ns, ne) } else { (ns, ns) }
-}
-
-/// Joining paragraphs leaves all their illustrations at the same end.
-/// Only those lost distinctions need saving, by text step and placement ID.
 #[derive(Default)]
 pub struct CommentHistory {
-    undo: HashMap<u64, HashMap<String, Pos>>,
-    redo: HashMap<u64, HashMap<String, Pos>>,
+    undo: Anchors,
+    redo: Anchors,
 }
 
 impl CommentHistory {
-    /// Updates anchored positions and quotes across an edit [`Delta`].
-    /// Returns `true` if any comment changed.
     pub fn map_through_delta(&mut self, comments: &mut [Comment], delta: &Delta, doc: &Document) -> bool {
         if comments.is_empty() {
             return false;
         }
-        let reps: Vec<Replacement> = delta.changes().map(Change::replacement).collect();
-        let mut illustrations: Vec<_> = comments
-            .iter_mut()
-            .filter(|c| matches!(c.kind, Kind::Illustration(_)))
-            .map(|c| (c.start, c))
-            .collect();
-        let mut rest = reps.as_slice();
+        let mut changed = false;
+        let mut touched = vec![false; comments.len()];
         for applied in &delta.applied {
             let (seq, restore, save) = match applied.cause {
                 Cause::Edit { seq, .. } => {
@@ -471,32 +432,41 @@ impl CommentHistory {
                     return reanchor_comments(comments, doc);
                 }
             };
-            let (step, next) = rest.split_at(applied.changes.len());
-            rest = next;
-            for (at, c) in &mut illustrations {
-                let before = *at;
-                for (rep, change) in step.iter().zip(&applied.changes) {
-                    let a = rep.range.start.para;
-                    let b = rep.range.end.para;
-                    if a < b && (a..=b).contains(&at.para) {
-                        save.entry(seq).or_default().entry(c.id.clone()).or_insert(before);
+            for (c, touched) in comments.iter_mut().zip(&mut touched) {
+                let before = c.range();
+                let saved = restore.as_ref().and_then(|anchors| anchors.get(&c.id));
+                let mut affected = saved.is_some();
+                for change in &applied.changes {
+                    for rep in change.replacements() {
+                        affected |= c.touches_anchor(&rep);
+                        c.map_replacement(&rep);
                     }
-                    // Enter at the end starts a paragraph after the illustration.
-                    *at = rep.map(*at, false);
-                    if let Some(p) = at.para.checked_sub(change.start).and_then(|i| change.new.get(i)) {
-                        at.off = p.len();
+                    if matches!(c.kind, Kind::Illustration(_))
+                        && let Some(p) = c.start.para.checked_sub(change.start).and_then(|i| change.new.get(i))
+                    {
+                        c.start.off = p.len();
+                        c.end = c.start;
                     }
                 }
-                if let Some(saved) = restore.as_ref().and_then(|positions| positions.get(&c.id)) {
-                    *at = *saved;
+                if affected {
+                    *touched = true;
+                    save.entry(seq)
+                        .or_default()
+                        .entry(c.id.clone())
+                        .or_insert_with(|| (before.clone(), c.quote.clone()));
                 }
+                if let Some((range, quote)) = saved {
+                    c.start = range.start;
+                    c.end = range.end;
+                    changed |= c.quote != *quote;
+                    c.quote.clone_from(quote);
+                }
+                changed |= c.range() != before;
             }
         }
-        let mut changed = false;
-        for (at, c) in illustrations {
-            changed |= c.place_illustration(doc, at.para);
+        for (c, touched) in comments.iter_mut().zip(touched) {
+            changed |= c.finish_edit(doc, touched);
         }
-        changed |= map_notes(comments, &reps, doc);
         if changed {
             sort_comments(comments);
         }
@@ -504,106 +474,59 @@ impl CommentHistory {
     }
 }
 
-fn map_notes(comments: &mut [Comment], reps: &[Replacement], doc: &Document) -> bool {
-    let mut changed = false;
-    for c in comments.iter_mut() {
-        if matches!(c.kind, Kind::Illustration(_)) {
-            continue;
-        }
-        let (orig_s, orig_e) = (c.start, c.end);
-        let (mut s, mut e) = (c.start, c.end);
-        // From a collapsed note to the end of text inserted at it, or within
-        // its phrase's length after it, as that stands after the edit:
-        // undoing the deletion of the phrase brings it back there. The
-        // narrowed replacement may put the insertion a little after the note.
-        let mut inserted: Option<(Pos, Pos)> = None;
-        let mut text_touched = false;
-        for rep in reps {
-            if let Some((a, b)) = inserted {
-                inserted = Some(map_range(a, b, rep));
-            }
-            let at = rep.range.start;
-            if s == e
-                && at == rep.range.end
-                && at.para == s.para
-                && (s.off..=s.off + c.quote.len()).contains(&at.off)
-            {
-                inserted = Some((s, rep.inserted_end));
-            }
-            if rep.range.start < rep.range.end {
-                if rep.range.start < e && s < rep.range.end {
-                    text_touched = true;
-                }
-            } else if s < rep.range.start && rep.range.start < e {
-                text_touched = true;
-            }
-            (s, e) = map_range(s, e, rep);
-        }
-        let clamped_s = doc.clamp(s);
-        let clamped_e = doc.clamp(e).max(clamped_s);
-        if clamped_s != s || clamped_e != e {
-            text_touched = true;
-        }
-        (s, e) = (clamped_s, clamped_e);
-        if s == e
-            && let Some((a, b)) = inserted
-            && let Some((qs, qe)) = quote_within(doc, &c.quote, a..b)
-        {
-            (s, e) = (qs, qe);
-            text_touched = true;
-        }
-        if s != orig_s || e != orig_e {
-            c.start = s;
-            c.end = e;
-            changed = true;
-        }
-        // Keep the live quote synced while the anchor still spans text; if the
-        // anchored text was deleted, retain the last quote so the writer knows
-        // what the revision note referred to.
-        if (text_touched || c.quote.is_empty()) && c.start < c.end {
-            let fresh = extract_quote(doc, c.start..c.end);
-            if !fresh.is_empty() && fresh != c.quote {
-                c.quote = fresh;
-                changed = true;
-            }
-        }
-    }
-    changed
+/// Relocating a note after an external text edit changes its display position,
+/// not the file that tree Undo must check and restore.
+#[derive(Clone, Debug, Default)]
+pub struct AnchoredComments {
+    pub current: Vec<Comment>,
+    stored: Option<Vec<Comment>>,
 }
 
-/// Re-anchors comments after a full document replacement (external reload or
-/// snapshot restore). If an anchor's text no longer matches its saved quote,
-/// searches outward from its previous paragraph for the quote before clamping.
-pub fn reanchor_comments(comments: &mut [Comment], doc: &Document) -> bool {
-    if comments.is_empty() {
-        return false;
+impl AnchoredComments {
+    pub fn load(list: Vec<Comment>, doc: &Document) -> Self {
+        let mut notes = Self { current: list, stored: None };
+        notes.reanchor(doc);
+        notes
     }
+
+    pub fn reanchor(&mut self, doc: &Document) -> bool {
+        let original = self.stored.is_none().then(|| self.current.clone());
+        let moved = reanchor_comments(&mut self.current, doc);
+        if moved && self.stored.is_none() {
+            self.stored = original;
+        }
+        moved
+    }
+
+    /// A local edit queues the whole current list, including any relocated anchors.
+    pub fn queued(&mut self) {
+        self.stored = None;
+    }
+
+    pub(crate) fn into_stored(self) -> Vec<Comment> {
+        self.stored.unwrap_or(self.current)
+    }
+}
+
+/// On reload, prefer the old range. A deleted passage is a point, not an
+/// invitation to attach the note to another occurrence of the same words.
+pub fn reanchor_comments(comments: &mut [Comment], doc: &Document) -> bool {
     let mut changed = false;
     for c in comments.iter_mut() {
+        let start = doc.clamp(c.start);
+        let end = doc.clamp(c.end).max(start);
         if matches!(c.kind, Kind::Illustration(_)) {
-            let para = find_quote_near(doc, &c.quote, c.start.para).map_or(c.start.para, |(p, _)| p.para);
+            let para = find_quote_near(doc, c).map_or(start.para, |r| r.start.para);
             changed |= c.place_illustration(doc, para);
             continue;
         }
-        let (orig_s, orig_e) = (c.start, c.end);
-        let clamped_s = doc.clamp(c.start);
-        let clamped_e = doc.clamp(c.end);
-        let valid_match = clamped_s < clamped_e
-            && !c.quote.is_empty()
-            && extract_quote(doc, clamped_s..clamped_e) == c.quote;
-        if valid_match {
-            c.start = clamped_s;
-            c.end = clamped_e;
-        } else if let Some((ns, ne)) = find_quote_near(doc, &c.quote, c.start.para) {
-            c.start = ns;
-            c.end = ne;
+        let range = if start < end && extract_quote(doc, start..end) == c.quote {
+            start..end
         } else {
-            c.start = clamped_s;
-            c.end = clamped_e.max(clamped_s);
-        }
-        if c.start != orig_s || c.end != orig_e {
-            changed = true;
-        }
+            find_quote_near(doc, c).unwrap_or(start..start)
+        };
+        changed |= c.range() != range;
+        (c.start, c.end) = (range.start, range.end);
     }
     if changed {
         sort_comments(comments);
@@ -611,45 +534,58 @@ pub fn reanchor_comments(comments: &mut [Comment], doc: &Document) -> bool {
     changed
 }
 
-/// Where `quote`, or the start a shortened quote keeps, first stands inside
-/// `range` of `doc`.
-fn quote_within(doc: &Document, quote: &str, range: Range<Pos>) -> Option<(Pos, Pos)> {
-    let (start, end) = normalized_range(doc, range);
-    let needles = [quote, quote.strip_suffix('…').unwrap_or(quote)];
-    for needle in needles.into_iter().filter(|n| !n.is_empty()) {
-        for p in start.para..=end.para {
-            let text = &doc.para(p).text;
-            let a = if p == start.para { start.off } else { 0 };
-            let b = if p == end.para { end.off } else { text.len() };
-            if let Some(off) = text.get(a..b).and_then(|t| t.find(needle)) {
-                return Some((Pos::new(p, a + off), Pos::new(p, a + off + needle.len())));
-            }
-        }
-    }
-    None
-}
-
-fn find_quote_near(doc: &Document, quote: &str, hint_para: usize) -> Option<(Pos, Pos)> {
-    let needle = quote.strip_suffix('…').unwrap_or(quote);
+fn find_quote_near(doc: &Document, c: &Comment) -> Option<Range<Pos>> {
+    let truncated = c.quote.ends_with('…') && c.quote.chars().count() == MAX_QUOTE_CHARS + 1;
+    let needle = if truncated { c.quote.strip_suffix('…')? } else { &c.quote };
     if needle.is_empty() {
         return None;
     }
-    let n = doc.len();
-    if n == 0 {
-        return None;
+    let at = doc.clamp(c.start);
+    if c.is_point() && !matches!(c.kind, Kind::Illustration(_)) {
+        let line = &doc.para(at.para).text;
+        let end = Pos::new(at.para, at.off + needle.len());
+        return (!truncated && line[at.off..].starts_with(needle) && doc.clamp(end) == end).then_some(at..end);
     }
-    let center = hint_para.min(n - 1);
-    for dist in 0..n {
-        let candidates = if dist == 0 {
-            [Some(center), None]
-        } else {
-            [center.checked_sub(dist), (center + dist < n).then_some(center + dist)]
-        };
-        for para in candidates.into_iter().flatten() {
-            let text = &doc.para(para).text;
-            if let Some(off) = text.find(needle) {
-                let end = off + needle.len();
-                return Some((Pos::new(para, off), Pos::new(para, end)));
+    let height = c.end.para - c.start.para;
+    let prefix = if height == 0 { needle } else { needle.split(' ').next()? };
+    let first = prefix.chars().next()?;
+    for dist in 0..doc.len() {
+        let right = (dist != 0 && at.para + dist < doc.len()).then_some(at.para + dist);
+        for para in [at.para.checked_sub(dist), right].into_iter().flatten() {
+            let end_para = para.saturating_add(height);
+            if end_para >= doc.len() {
+                continue;
+            }
+            if height != 0 {
+                let moved = Pos::new(para, c.start.off)..Pos::new(end_para, c.end.off);
+                if doc.clamp(moved.start) == moved.start
+                    && doc.clamp(moved.end) == moved.end
+                    && extract_quote(doc, moved.clone()) == c.quote
+                {
+                    return Some(moved);
+                }
+            }
+            let line = &doc.para(para).text;
+            let overlapping_matches = line.match_indices(first).filter_map(|(off, _)| {
+                let start = Pos::new(para, off);
+                if !line[off..].starts_with(prefix) || doc.clamp(start) != start {
+                    return None;
+                }
+                let end = if height == 0 {
+                    let len = if truncated && !c.is_point() { c.end.off - c.start.off } else { needle.len() };
+                    Pos::new(para, off.saturating_add(len))
+                } else {
+                    Pos::new(end_para, c.end.off)
+                };
+                let range = start..doc.clamp(end);
+                if height == 0 {
+                    (range.end == end || truncated).then_some(range)
+                } else {
+                    (extract_quote(doc, range.clone()) == c.quote).then_some(range)
+                }
+            });
+            if let Some(range) = overlapping_matches.min_by_key(|r| r.start.off.abs_diff(at.off)) {
+                return Some(range);
             }
         }
     }
@@ -689,7 +625,7 @@ mod tests {
             t,
         );
         let serialized = to_toml(&[c1.clone(), c0.clone()]);
-        assert!(serialized.contains("[[comments]]"));
+        assert!(serialized.contains("kind = \"revision\""));
         let parsed = from_toml(&serialized).unwrap();
         assert_eq!(parsed, vec![c0, c1], "parsed comments are sorted in reading order");
     }
@@ -697,18 +633,19 @@ mod tests {
     #[test]
     fn anchor_range_uses_selection_or_sentence_at_caret() {
         let doc = read_document("　雨が降ってきた。傘はない。\n\n次の段落。");
-        // Non-empty selection kept verbatim.
         let r = Pos::new(0, "　".len())..Pos::new(0, "　雨が".len());
         assert_eq!(anchor_range(&doc, r.clone()), r);
 
-        // Collapsed caret in second sentence anchors to that sentence.
         let caret = Pos::new(0, "　雨が降ってきた。傘".len());
         let anchored = anchor_range(&doc, caret..caret);
         assert_eq!(extract_quote(&doc, anchored), "傘はない。");
 
-        // Collapsed caret in empty paragraph stays a point anchor.
         let blank = Pos::new(1, 0);
         assert_eq!(anchor_range(&doc, blank..blank), blank..blank);
+
+        let doc = read_document("　朝。夜。　 ");
+        let end = Pos::new(0, doc.para(0).text.len());
+        assert_eq!(extract_quote(&doc, anchor_range(&doc, end..end)), "朝。夜。");
     }
 
     #[test]
@@ -747,14 +684,6 @@ mod tests {
         let d = buf.take_delta().unwrap();
         assert!(history.map_through_delta(&mut comments, &d, buf.doc()));
         assert_eq!(comments[0].quote, "いう");
-
-        // Deleting the anchored phrase collapses to a point while keeping the last quote.
-        let del = Selection::new(comments[0].start, comments[0].end);
-        buf.replace(StepKind::Delete, del.range(), &[Paragraph::default()], InsertMode::Typed, del);
-        let d = buf.take_delta().unwrap();
-        assert!(history.map_through_delta(&mut comments, &d, buf.doc()));
-        assert!(comments[0].is_point());
-        assert_eq!(comments[0].quote, "いう");
     }
 
     #[test]
@@ -774,6 +703,76 @@ mod tests {
     }
 
     #[test]
+    fn multiline_quotes_omit_only_outer_whitespace_before_shortening() {
+        for n in [0, 1, 79, 80, 81] {
+            for tail in ["　 ", " 終"] {
+                let doc = read_document(&format!("　\n {}\n\n{tail}", "あ".repeat(n)));
+                let full = doc.plain_text().replace('\n', " ");
+                assert_eq!(extract_quote(&doc, doc.start()..doc.end()), text::ellipsize(full.trim(), MAX_QUOTE_CHARS));
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_quote_keeps_its_note_without_marking_the_new_words() {
+        let doc = read_document("雨だ。");
+        let mut notes = [Comment::new(&doc, doc.start()..Pos::new(0, "雨".len()), Kind::REVISION, "直す".into())];
+        let before = notes.clone();
+        let other = read_document("書き直し。");
+        assert!(reanchor_comments(&mut notes, &other));
+        assert_eq!(notes[0].range(), other.start()..other.start());
+        assert_eq!(notes[0].quote, "雨");
+        assert!(reanchor_comments(&mut notes, &doc));
+        assert_eq!(notes, before);
+    }
+
+    #[test]
+    fn an_empty_quote_does_not_mark_words_that_replaced_whitespace() {
+        let doc = read_document("　");
+        let note = Comment::new(&doc, doc.start()..doc.end(), Kind::REVISION, String::new());
+        let mut notes = from_toml(&to_toml(&[note])).unwrap();
+        assert!(!reanchor_comments(&mut notes, &doc));
+        assert!(reanchor_comments(&mut notes, &read_document("雨")));
+        assert!(notes[0].is_point());
+    }
+
+    #[test]
+    fn a_moved_quote_keeps_the_nearby_occurrence_in_its_paragraph() {
+        let doc = read_document("雨のち晴れ、雨");
+        let mut notes =
+            [Comment::new(&doc, Pos::new(0, "雨のち晴れ、".len())..doc.end(), Kind::REVISION, String::new())];
+        let after = read_document("雨のち晴れ、また雨");
+        assert!(reanchor_comments(&mut notes, &after));
+        assert_eq!(notes[0].end, after.end());
+    }
+
+    #[test]
+    fn reloaded_quotes_must_cover_whole_characters() {
+        for (quote, after, expected) in [("か", "か\u{3099}か", 6..9), ("\u{3099}", "か\u{3099}", 0..0)] {
+            let doc = Document::from_plain(quote);
+            let mut notes = [Comment::new(&doc, doc.start()..doc.end(), Kind::REVISION, String::new())];
+            let updated = Document::from_plain(after);
+            reanchor_comments(&mut notes, &updated);
+            assert_eq!(notes[0].range(), Pos::new(0, expected.start)..Pos::new(0, expected.end));
+            notes[0].start = doc.start();
+            notes[0].end = doc.start();
+            reanchor_comments(&mut notes, &updated);
+            assert!(notes[0].is_point());
+        }
+    }
+
+    #[test]
+    fn moving_a_paragraph_keeps_the_original_part_of_a_repeat_or_line_break() {
+        for (text, end) in [("雨雨雨", Pos::new(0, 9)), ("雨\n風", Pos::new(1, 3))] {
+            let doc = Document::from_plain(text);
+            let mut notes = [Comment::new(&doc, Pos::new(0, 3)..end, Kind::REVISION, String::new())];
+            let updated = Document::from_plain(&format!("序\n{text}"));
+            assert!(reanchor_comments(&mut notes, &updated));
+            assert_eq!(notes[0].range(), Pos::new(1, 3)..updated.end());
+        }
+    }
+
+    #[test]
     fn undoing_the_deletion_of_a_noted_phrase_brings_the_note_back() {
         let mut buf = Buffer::new(read_document("あいうえお"), false, Sequence::new());
         let mut history = CommentHistory::default();
@@ -783,6 +782,14 @@ mod tests {
         buf.replace(StepKind::Delete, del.range(), &[Paragraph::default()], InsertMode::Typed, del);
         let d = buf.take_delta().unwrap();
         history.map_through_delta(&mut comments, &d, buf.doc());
+        assert_eq!(comments[0].range(), start..start);
+
+        let up_to_point = Selection::new(buf.doc().start(), start);
+        buf.replace(StepKind::Delete, up_to_point.range(), &[Paragraph::default()], InsertMode::Typed, up_to_point);
+        history.map_through_delta(&mut comments, &buf.take_delta().unwrap(), buf.doc());
+        assert_eq!(comments[0].start, buf.doc().start());
+        buf.undo().unwrap();
+        history.map_through_delta(&mut comments, &buf.take_delta().unwrap(), buf.doc());
         assert_eq!(comments[0].range(), start..start);
 
         buf.undo();
@@ -826,7 +833,7 @@ created = "2026-12-15T15:00:00Z"
 
     #[test]
     fn keys_this_version_does_not_know_survive_a_rewrite() {
-        let src = format!("{NOTE}colour = \"red\"\npriority = 2");
+        let src = format!("{NOTE}kind = \"revision\"\ncolour = \"red\"\npriority = 2");
         let mut notes = from_toml(&src).unwrap();
         notes[0].body = "語尾を直す".into();
         let written = to_toml(&notes);
@@ -835,11 +842,12 @@ created = "2026-12-15T15:00:00Z"
     }
 
     #[test]
-    fn a_link_that_names_no_document_reads_as_a_revision_note() {
-        for kind in ["link", "bookmark"] {
-            let src = format!("{NOTE}kind = \"{kind}\"");
-            assert_eq!(from_toml(&src).unwrap()[0].kind, Kind::REVISION);
+    fn incomplete_notes_are_not_reinterpreted_as_revisions() {
+        for suffix in ["", "kind = \"bookmark\"", "kind = \"link\"", "kind = \"illustration\""] {
+            assert!(from_toml(&format!("{NOTE}{suffix}")).is_err(), "{suffix}");
         }
+        let without_quote = NOTE.replace("quote = \"「まだ間に合う」\"\n", "");
+        assert!(from_toml(&format!("{without_quote}kind = \"revision\"")).is_err());
     }
 
     #[test]
@@ -941,20 +949,137 @@ created = "2026-12-15T15:00:00Z"
         assert_eq!(notes[0].start, at.head);
     }
 
-    #[test]
-    fn a_link_follows_an_edit_of_its_phrase() {
-        let mut buf = Buffer::new(read_document("鷺坂町に降りた。"), false, Sequence::new());
+    fn check_note_and_undo(b: &mut Buffer, before: Comment, after: Range<Pos>, quote: &str) {
         let mut history = CommentHistory::default();
-        let target = Kind::Link(Target::Note { doc: ItemId::parse("scene-1").unwrap(), note: "note-1".into() });
-        let phrase = Pos::new(0, 0)..Pos::new(0, "鷺坂町".len());
-        let mut notes = vec![Comment::new(buf.doc(), phrase, target.clone(), String::new())];
-        let at = Selection::caret(Pos::new(0, 0));
-        buf.replace(StepKind::Paste, at.range(), &[Paragraph::new("夜、")], InsertMode::Typed, at);
-        assert!(history.map_through_delta(&mut notes, &buf.take_delta().unwrap(), buf.doc()));
-        let mid = Selection::caret(Pos::new(0, "夜、鷺坂".len()));
-        buf.replace(StepKind::Paste, mid.range(), &[Paragraph::new("の")], InsertMode::Typed, mid);
-        assert!(history.map_through_delta(&mut notes, &buf.take_delta().unwrap(), buf.doc()));
-        assert_eq!(extract_quote(buf.doc(), notes[0].range()), "鷺坂の町");
-        assert_eq!((notes[0].quote.as_str(), &notes[0].kind), ("鷺坂の町", &target));
+        let mut notes = [before.clone()];
+        let mut check = |b: &mut Buffer, range, quote: &str| {
+            history.map_through_delta(&mut notes, &b.take_delta().unwrap(), b.doc());
+            assert_eq!(notes[0].range(), range, "in {:?}", b.doc().plain_text());
+            assert_eq!(notes[0].quote, quote);
+        };
+        check(b, after.clone(), quote);
+        b.undo().unwrap();
+        check(b, before.range(), &before.quote);
+        b.redo().unwrap();
+        check(b, after, quote);
+    }
+
+    #[test]
+    fn the_note_follows_the_selected_copy_of_a_repeated_word() {
+        let p = |n: usize| Pos::new(0, n * "雨".len());
+        for (cut, inserted, expected) in [(1, "", 0..1), (0, "雨", 2..3)] {
+            let mut b = Buffer::new(read_document("雨雨"), false, Sequence::new());
+            let note = Comment::new(b.doc(), p(1)..p(2), Kind::REVISION, "second".into());
+            let sel = Selection::new(p(0), p(cut));
+            b.replace(StepKind::Paste, sel.range(), &[Paragraph::new(inserted)], InsertMode::Typed, sel);
+            check_note_and_undo(&mut b, note, p(expected.start)..p(expected.end), "雨");
+        }
+    }
+
+    #[test]
+    fn replacing_many_occurrences_and_undoing_keeps_the_second_note() {
+        use crate::search::{Matcher, Query, replace_all};
+
+        let m = Matcher::new(&Query::new("雨")).unwrap();
+        let p = Pos::new;
+        for text in ["雨と雨と雨", "｜雨《あめ》と雨と雨"] {
+            for (with, after, quote) in [("雨粒", p(0, 9)..p(0, 15), "雨粒"), (r"雪\n雷", p(1, 6)..p(2, 3), "雪 雷")]
+            {
+                let mut b = Buffer::new(read_document(text), false, Sequence::new());
+                let note = Comment::new(b.doc(), p(0, 6)..p(0, 9), Kind::REVISION, "second".into());
+                let sel = Selection::default();
+                b.command(StepKind::Command, sel, |doc| {
+                    let (changes, _) = replace_all(doc, &m, with, None, &Default::default());
+                    (changes, sel, ())
+                })
+                .unwrap();
+                check_note_and_undo(&mut b, note, after, quote);
+            }
+        }
+    }
+
+    #[test]
+    fn typing_a_voicing_mark_keeps_the_note_on_the_whole_character() {
+        let mut b = Buffer::new(read_document("か"), false, Sequence::new());
+        let note = Comment::new(b.doc(), b.doc().start()..b.doc().end(), Kind::REVISION, "kana".into());
+        let sel = Selection::caret(b.doc().end());
+        b.replace(StepKind::Typing, sel.range(), &[Paragraph::new("\u{3099}")], InsertMode::Typed, sel);
+        let range = b.doc().start()..b.doc().end();
+        check_note_and_undo(&mut b, note, range, "か\u{3099}");
+    }
+
+    #[test]
+    fn a_paste_changing_only_spans_does_not_replace_the_noted_text() {
+        let mut b = Buffer::new(read_document("春の雨"), false, Sequence::new());
+        let original = Pos::new(0, 6)..b.doc().end();
+        let note = Comment::new(b.doc(), original.clone(), Kind::REVISION, "rain".into());
+        let sel = Selection::new(b.doc().start(), b.doc().end());
+        let frag = crate::notation::read_paragraph("春の｜雨《あめ》");
+        b.replace(StepKind::Paste, sel.range(), &[frag], InsertMode::Paste, sel);
+        check_note_and_undo(&mut b, note, original, "雨");
+    }
+
+    #[test]
+    fn converting_typed_notation_preserves_notes_on_the_base() {
+        use crate::assists::{AssistConfig, on_insert};
+
+        for (prefix, suffix) in [("", "《あめ》"), ("｜", "《あめ》"), ("|", "《あめ》"), ("《《", "》》")]
+        {
+            let doc = Document::from_plain(&format!("朝\n{prefix}大雨"));
+            let before = Pos::new(1, prefix.len() + "大".len())..doc.end();
+            let note = Comment::new(&doc, before, Kind::REVISION, "rain".into());
+            let mut b = Buffer::new(doc, false, Sequence::new());
+            let sel = Selection::caret(b.doc().end());
+            let plan = on_insert(b.doc(), sel, suffix, true, b.assist_state(), &AssistConfig::default());
+            b.run(plan, sel);
+            assert_eq!(b.doc().plain_text(), "朝\n大雨");
+            let after = Pos::new(1, 3)..b.doc().end();
+            check_note_and_undo(&mut b, note, after, "雨");
+        }
+    }
+
+    #[test]
+    fn undo_restores_exact_note_boundaries_not_just_the_first_matching_excerpt() {
+        let text = format!("ab ab\n{}", "雪".repeat(95));
+        for (start, end, replacement) in [
+            (Pos::new(0, 3), Pos::new(0, 4), ""),
+            (Pos::new(0, 4), Pos::new(0, 5), ""),
+            (Pos::new(0, 0), Pos::new(1, 285), "new"),
+            (Pos::new(0, 0), Pos::new(1, 285), ""),
+        ] {
+            let mut buf = Buffer::new(read_document(&text), false, Sequence::new());
+            let mut history = CommentHistory::default();
+            let mut notes = vec![
+                Comment::new(buf.doc(), Pos::new(0, 3)..Pos::new(0, 5), Kind::REVISION, "second".into()),
+                Comment::new(buf.doc(), Pos::new(0, 3)..buf.doc().end(), Kind::FORESHADOWING, "long".into()),
+            ];
+            let original = notes.clone();
+            let sel = Selection::new(start, end);
+            buf.replace(StepKind::Paste, sel.range(), &[Paragraph::new(replacement)], InsertMode::Typed, sel);
+            history.map_through_delta(&mut notes, &buf.take_delta().unwrap(), buf.doc());
+            let after = notes.clone();
+            buf.undo().unwrap();
+            history.map_through_delta(&mut notes, &buf.take_delta().unwrap(), buf.doc());
+            assert_eq!(notes, original);
+            buf.redo().unwrap();
+            history.map_through_delta(&mut notes, &buf.take_delta().unwrap(), buf.doc());
+            assert_eq!(notes, after);
+        }
+    }
+
+    #[test]
+    fn reload_moves_long_and_multiline_notes_but_not_deleted_ones() {
+        let text = format!("first\n{}", "花".repeat(96));
+        let doc = read_document(&text);
+        let mut notes = [doc.start(), Pos::new(1, 0)]
+            .map(|start| Comment::new(&doc, start..doc.end(), Kind::REVISION, String::new()));
+        let moved = read_document(&format!("new\n{text}"));
+        reanchor_comments(&mut notes, &moved);
+        assert_eq!(notes[0].range(), Pos::new(1, 0)..moved.end());
+        assert_eq!(notes[1].range(), Pos::new(2, 0)..moved.end());
+        notes[0].start = moved.start();
+        notes[0].end = moved.start();
+        notes[0].quote = "first".into();
+        assert!(!reanchor_comments(&mut notes, &moved));
     }
 }

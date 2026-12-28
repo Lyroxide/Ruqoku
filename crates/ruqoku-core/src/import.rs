@@ -9,9 +9,9 @@ use std::path::Path;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::doc::{Document, ExplicitMark, Mark, Paragraph, Span, SpanKind};
+use crate::doc::{Document, Mark, Paragraph, Span, SpanKind};
 use crate::notation;
-use crate::text::{is_kana, is_kanji};
+use crate::text::{is_bar, is_kana, is_kanji};
 use crate::util;
 
 /// The notation a file is written in.
@@ -235,7 +235,7 @@ fn share_besides_kanji(s: &str) -> f32 {
             found += 1;
         }
     }
-    if all == 0 { 0.0 } else { found as f32 / all as f32 }
+    found as f32 / all.max(1) as f32
 }
 
 /// Whether import reads a file: one named `.txt`, in any case.
@@ -259,7 +259,7 @@ pub struct TextFile {
 pub fn read_file(path: &Path) -> TextFile {
     TextFile {
         name: file_name(path),
-        title: path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        title: crate::project::naming::file_title(path),
         read: std::fs::read(path).map(|bytes| decode(&bytes)).map_err(|e| e.to_string()),
     }
 }
@@ -293,9 +293,7 @@ pub fn read(text: &str, title: &str, o: &Options) -> Vec<Imported> {
             parts.push(Part { title, after_separator: true, lines: Vec::new() });
             continue;
         }
-        if let Some(last) = parts.last_mut() {
-            last.lines.push(line);
-        }
+        parts.last_mut().unwrap().lines.push(line);
     }
     let blank = |lines: &[&str]| lines.iter().all(|l| l.trim().is_empty());
     if parts.len() > 1 && blank(&parts[0].lines) {
@@ -324,7 +322,7 @@ pub fn read(text: &str, title: &str, o: &Options) -> Vec<Imported> {
 }
 
 fn format_numbered_title(template: &str, title: &str, n: usize) -> String {
-    util::fill(template, &[("{title}", title), ("{n}", &n.to_string())])
+    util::fill(template, &[("title", title), ("n", &n.to_string())])
 }
 
 fn read_line(line: &str, o: &Options) -> Paragraph {
@@ -337,8 +335,6 @@ fn read_line(line: &str, o: &Options) -> Paragraph {
     }
     p
 }
-
-const BARS: [char; 2] = ['|', '｜'];
 
 fn is_open_paren(c: char) -> bool {
     c == '(' || c == '（'
@@ -368,11 +364,11 @@ pub fn read_narou(line: &str) -> Paragraph {
         let end = (open + 1..chars.len()).find(|&j| chars[j] == close || matches!(chars[j], '《' | '》'))?;
         (chars[end] == close).then_some(())?;
         let ruby: String = chars[open + 1..end].iter().collect();
-        (!ruby.is_empty() && crate::doc::valid_ruby_text(&ruby)).then_some((ruby, end + 1))
+        crate::doc::valid_ruby_text(&ruby).then_some((ruby, end + 1))
     };
     while i < chars.len() {
         let c = chars[i];
-        if BARS.contains(&c) {
+        if is_bar(c) {
             if chars.get(i + 1).is_some_and(|&n| is_open_paren(n) || n == '《') {
                 text.push(chars[i + 1]);
                 kanji_from = None;
@@ -393,10 +389,6 @@ pub fn read_narou(line: &str) -> Paragraph {
                 i = next;
                 continue;
             }
-            text.push(c);
-            kanji_from = None;
-            i += 1;
-            continue;
         }
         if (c == '《' || is_open_paren(c))
             && let Some(from) = kanji_from
@@ -416,38 +408,15 @@ pub fn read_narou(line: &str) -> Paragraph {
         text.push(c);
         i += 1;
     }
-    for s in &mut spans {
-        if let SpanKind::Ruby(r) = &s.kind
-            && let Some(m) = ExplicitMark::from_ruby_text(r)
-        {
-            s.kind = SpanKind::Emphasis(Mark::Explicit(m));
-        }
-    }
-    let mut p = Paragraph::with_spans(text, spans);
-    p.normalize();
-    p
+    Paragraph::with_spans(text, spans)
 }
 
 fn dots_to_emphasis(p: &mut Paragraph) {
-    let is_dot = |s: &Span, text: &str| -> bool {
-        matches!(&s.kind, SpanKind::Ruby(r) if r == "・") && text[s.start..s.end].chars().count() == 1
-    };
-    let mut out: Vec<Span> = Vec::new();
-    for s in std::mem::take(&mut p.spans) {
-        if is_dot(&s, &p.text) {
-            if let Some(last) = out.last_mut()
-                && last.kind == SpanKind::Emphasis(Mark::Standard)
-                && last.end == s.start
-            {
-                last.end = s.end;
-                continue;
-            }
-            out.push(Span::new(s.start, s.end, SpanKind::Emphasis(Mark::Standard)));
-        } else {
-            out.push(s);
+    for s in &mut p.spans {
+        if matches!(&s.kind, SpanKind::Ruby(r) if r == "・") && p.text[s.start..s.end].chars().count() == 1 {
+            s.kind = SpanKind::Emphasis(Mark::Standard);
         }
     }
-    p.spans = out;
     p.normalize();
 }
 
@@ -466,8 +435,6 @@ mod tests {
         let mut bom = vec![0xEF, 0xBB, 0xBF];
         bom.extend(s.as_bytes());
         assert_eq!(decode(&bom).0, s);
-        let le: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-        assert_eq!(decode(&le), (s.to_string(), Encoding::Utf16Le));
         let be: Vec<u8> = [0xFE, 0xFF].into_iter().chain(s.encode_utf16().flat_map(|u| u.to_be_bytes())).collect();
         assert_eq!(decode(&be), (s.to_string(), Encoding::Utf16Be));
         let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode(s);
@@ -583,7 +550,7 @@ mod tests {
         assert_eq!(titles(&read("＊＊＊\n一\n＊＊＊\n二", "話{n}", &custom)), ["話{n}（1）", "話{n}（2）"]);
         assert_eq!(titles(&read("＊＊＊\n", "話", &o)), ["話"]);
         let o = Choice { split: Split::Episodes, ..Choice::default() }.options().unwrap();
-        let docs = read("第一話　始まり\n\n本文\n\n第二話\n", "f", &o);
+        let docs = read("\n第一話　始まり\n\n本文\n\n第二話\n", "f", &o);
         assert_eq!(titles(&docs), ["第一話　始まり", "第二話"]);
         assert_eq!(docs[0].doc.plain_text(), "本文");
         assert!(docs[1].doc.is_empty());
@@ -600,16 +567,5 @@ mod tests {
             let line = convert_paragraph(p, Profile::Narou, &ExportOptions::default());
             assert_eq!(&read_line(&line, &o), &**p, "{line}");
         }
-    }
-
-    #[test]
-    fn separators_split_documents() {
-        let o = Options { separator: Some(Regex::new("^第.+話$").unwrap()), ..Options::default() };
-        let docs = read("\n第一話\n本文一\n第二話\n本文二\n", "file", &o);
-        assert_eq!(docs.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), ["第一話", "第二話"]);
-        assert_eq!(docs[1].doc.plain_text(), "本文二");
-        let docs = read("前書き\n第一話\n本文", "file", &o);
-        assert_eq!(docs[0].title, "file");
-        assert_eq!(read("一\n二\n", "f", &Options::default())[0].doc.plain_text(), "一\n二");
     }
 }

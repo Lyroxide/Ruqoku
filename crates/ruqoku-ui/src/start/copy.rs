@@ -111,9 +111,9 @@ fn invitation(s: &StartScreen, room: &Room, j: &Jacket, shown: f32, cx: &mut Con
     let left = free - 3.0 * TITLE.leading * size - room.gap();
     let invite = INVITATION.map(str::to_owned);
     let new = main_button("start-new", room, j, cx)
-        .accessibility_label(lang.t("start.new"))
+        .accessibility_label(lang.t("cmd.new_project"))
         .child(cover::icon(IconName::Plus, room))
-        .child(cover::word(lang.t("start.new"), 17.0, room))
+        .child(cover::word(lang.t("cmd.new_project"), 17.0, room))
         .on_click(cx.listener(|s, _, window, cx| s.show_new_form(window, cx)));
     let acts = acts(room).child(new);
     let acts = if room.front_only() {
@@ -122,9 +122,9 @@ fn invitation(s: &StartScreen, room: &Room, j: &Jacket, shown: f32, cx: &mut Con
         acts.child(
             tool("start-open", Rank::Other, room, j, cx)
                 .debug_selector(|| "start-open".into())
-                .accessibility_label(lang.t("start.open"))
+                .accessibility_label(lang.t("cmd.open_project"))
                 .child(cover::icon(IconName::FolderOpen, room))
-                .child(cover::word(lang.t("start.open"), 16.0, room))
+                .child(cover::word(lang.t("cmd.open_project"), 16.0, room))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenDialog))),
         )
     };
@@ -189,9 +189,9 @@ fn more(s: &StartScreen, room: &Room, j: &Jacket, cx: &mut Context<StartScreen>)
                 })
             };
             let menu = shelf::listing(menu, &others, &start, window, cx).separator();
-            let menu = if begun { menu.item(act("start.new", StartScreen::show_new_form)) } else { menu };
+            let menu = if begun { menu.item(act("cmd.new_project", StartScreen::show_new_form)) } else { menu };
             let menu = menu
-                .item(act("start.open", |_, _, cx| cx.emit(StartEvent::OpenDialog)))
+                .item(act("cmd.open_project", |_, _, cx| cx.emit(StartEvent::OpenDialog)))
                 .item(act("start.sample", StartScreen::show_sample))
                 .separator();
             match &label {
@@ -267,7 +267,7 @@ impl Headline {
     }
 }
 
-fn quotation(book: &Book, free: f32, room: &Room, c: &Chrome, cx: &mut App) -> Option<AnyElement> {
+fn quotation(book: &Book, free: f32, room: &Room, c: &Chrome, cx: &mut App) -> Option<Div> {
     let line = &book.details.last_line;
     if !room.shows_quotation() || line.is_empty() {
         return None;
@@ -279,8 +279,7 @@ fn quotation(book: &Book, free: f32, room: &Room, c: &Chrome, cx: &mut App) -> O
     if most < 1.0 {
         return None;
     }
-    let whole = grapheme_count(line);
-    let mut keep = whole;
+    let mut keep = grapheme_count(line);
     let (said, columns) = loop {
         let said = format!("「{}」", blurb::shortened(line, keep));
         if let Some(columns) = QUOTE.columns(&said, QUOTE_SIZE, most as usize, tall, cx) {
@@ -307,7 +306,6 @@ fn quotation(book: &Book, free: f32, room: &Room, c: &Chrome, cx: &mut App) -> O
             .flex_row_reverse()
             .gap(room.px(CITE_GAP))
             .child(quoted.id("cover-quotation").role(Role::Label).aria_value(said))
-            .children(cite)
-            .into_any_element(),
+            .children(cite),
     )
 }

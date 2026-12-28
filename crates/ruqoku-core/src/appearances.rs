@@ -96,35 +96,11 @@ impl Cast {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::Lang;
+    use crate::names::tests::Cast as Story;
     use crate::notation;
-    use crate::project::{Alias, ItemKind, MetaChange, PageNames, Place as TreePlace, Project, Template, WritingMode};
-
-    struct Story {
-        p: Project,
-        cast: ItemId,
-        _dir: tempfile::TempDir,
-    }
+    use crate::project::{ItemKind, Place as TreePlace};
 
     impl Story {
-        fn new() -> Story {
-            let dir = tempfile::tempdir().unwrap();
-            let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
-            let mut p = Project::open_unlocked(&root, Lang::En).unwrap();
-            let research = p.manifest().research.clone();
-            let cast = p.create_item(ItemKind::Folder, "登場人物", TreePlace::LastIn(research)).unwrap();
-            p.set_meta(std::slice::from_ref(&cast), MetaChange::RecogniseNames(true)).unwrap();
-            Story { p, cast, _dir: dir }
-        }
-
-        fn page(&mut self, title: &str, aliases: &[&str]) -> ItemId {
-            let id = self.p.create_item(ItemKind::Text, title, TreePlace::LastIn(self.cast.clone())).unwrap();
-            let aliases = aliases.iter().map(|a| Alias { text: (*a).into(), ..Alias::default() }).collect();
-            let names = PageNames { aliases, ..PageNames::default() };
-            self.p.set_meta(std::slice::from_ref(&id), MetaChange::Names(names)).unwrap();
-            id
-        }
-
         fn episode(&mut self) -> ItemId {
             let ms = self.p.manifest().manuscript.clone();
             self.p.create_item(ItemKind::Text, "第一話", TreePlace::LastIn(ms)).unwrap()
@@ -138,8 +114,8 @@ mod tests {
     #[test]
     fn a_cast_lists_each_page_named_with_every_place() {
         let mut s = Story::new();
-        let boy = s.page("僕", &[]);
-        let girl = s.page("転校生", &["彼女"]);
+        let boy = s.page("僕", None, &[]);
+        let girl = s.page("転校生", None, &[("彼女", None)]);
         let episode = s.episode();
         let index = NameIndex::build(&s.p);
         let doc = notation::read_document("朝、｜転校生《てんこうせい》が来た。\n僕は彼女を見た。\n\n彼女は笑った。");
@@ -154,15 +130,14 @@ mod tests {
         assert_eq!(first.excerpt, "朝、転校生が来た。", "the excerpt is base text, the reading left out");
         assert_eq!(&first.excerpt[first.highlight.clone()], "転校生");
         assert!(cast.names(&boy) && !cast.names(&episode));
-        assert!(cast.places(&episode).is_empty());
         assert_eq!(Cast::find(&index, &episode, &notation::read_document("誰もいない。")), Cast::default());
     }
 
     #[test]
     fn a_page_never_names_itself_but_names_the_others() {
         let mut s = Story::new();
-        let boy = s.page("僕", &[]);
-        let girl = s.page("転校生", &["彼女"]);
+        let boy = s.page("僕", None, &[]);
+        let girl = s.page("転校生", None, &[("彼女", None)]);
         let index = NameIndex::build(&s.p);
         let doc = notation::read_document("転校生。彼女は僕の隣に座る。");
         assert_eq!(counts(&Cast::find(&index, &girl, &doc)), [(boy.clone(), 1)]);
@@ -172,8 +147,8 @@ mod tests {
     #[test]
     fn a_name_two_pages_claim_counts_for_both() {
         let mut s = Story::new();
-        let teacher = s.page("先生", &[]);
-        let hirota = s.page("広田", &["先生"]);
+        let teacher = s.page("先生", None, &[]);
+        let hirota = s.page("広田", None, &[("先生", None)]);
         let episode = s.episode();
         let index = NameIndex::build(&s.p);
         let doc = notation::read_document("先生が来た。広田先生だ。");

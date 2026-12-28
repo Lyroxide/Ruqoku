@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{Disableable, IconName};
 use gpui_kit::{
-    App, AppContext, Bounds, BoxShadow, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    App, AppContext, Bounds, BoxShadow, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions,
     PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollEvent, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, black, canvas, div, img, point, prelude::*, px, relative,
@@ -36,8 +36,6 @@ const ROOMY: f32 = 1180.0;
 enum Load {
     Loading,
     Shown(Shown),
-    /// The picture cannot be shown. Only a linked file that is missing can
-    /// be located again.
     Failed { error: ImageError, linked: bool },
 }
 
@@ -122,8 +120,6 @@ impl Focusable for ImageView {
     }
 }
 
-impl EventEmitter<()> for ImageView {}
-
 impl ImageView {
     pub fn new(project: Entity<ProjectModel>, notices: Entity<Notices>, item: ItemId, cx: &mut Context<Self>) -> Self {
         let subs = vec![
@@ -184,19 +180,12 @@ impl ImageView {
         &self.description
     }
 
-    pub fn item(&self) -> &ItemId {
-        &self.item
-    }
-
-    /// Whether the picture is on screen, rather than on its way or refused.
-    pub fn is_shown(&self) -> bool {
-        matches!(self.load, Load::Shown(_))
-    }
-
     /// Why the picture cannot be shown, and whether "Locate…" is offered.
     pub fn failure(&self) -> Option<(ImageError, bool)> {
         match self.load {
-            Load::Failed { error, linked } => Some((error, linked && error == ImageError::Missing)),
+            Load::Failed { error, linked } => {
+                Some((error, linked && matches!(error, ImageError::Missing | ImageError::UnconfirmedLink)))
+            }
             _ => None,
         }
     }
@@ -252,14 +241,12 @@ impl ImageView {
         }));
     }
 
-    /// Turns the picture a quarter turn for viewing.
     pub fn rotate(&mut self, clockwise: bool, cx: &mut Context<Self>) {
         self.view.turns = quarter_turn(self.view.turns, clockwise);
         self.settle_turns(cx);
         cx.notify();
     }
 
-    /// Fits the picture to the pane.
     pub fn fit(&mut self, cx: &mut Context<Self>) {
         self.view.zoom = Zoom::Fit;
         self.view.pan = point(0.0, 0.0);
@@ -283,11 +270,6 @@ impl ImageView {
         self.view.zoom = Zoom::Scale(to);
         self.clamp();
         cx.notify();
-    }
-
-    /// The zoom, as device pixels per pixel of the picture.
-    pub fn zoom(&self) -> Option<f32> {
-        self.geometry().map(|g| g.zoom)
     }
 
     fn clamp(&mut self) {
@@ -338,15 +320,8 @@ impl ImageView {
     /// "Locate…": the writer picks the file a linked picture moved to.
     fn locate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = Some(cx.t("image.locate_pick").into());
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |v, cx| v.relink(path, cx));
-            }
-        })
-        .detach();
+        let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt };
+        widgets::ask_path(options, window, cx, |view, path, _, cx| view.relink(path, cx));
     }
 
     /// Links the picture to `path` once it proves to be one.
@@ -383,8 +358,13 @@ impl ImageView {
     }
 
     fn open_in_system_viewer(&mut self, cx: &mut Context<Self>) {
-        if let Some(source) = self.project.read(cx).project().image_source(&self.item) {
-            cx.open_with_system(&source.path);
+        let source = self.project.read(cx).project().image_source(&self.item);
+        match source.ok_or(ImageError::Missing).and_then(|s| s.viewer_path()) {
+            Ok(path) => cx.open_with_system(&path),
+            Err(error) => {
+                let msg = error.message(cx.lang());
+                self.notices.update(cx, |n, cx| n.error(msg, cx));
+            }
         }
     }
 
@@ -426,10 +406,7 @@ impl ImageView {
                 widgets::bar_icon("image-zoom-out")
                     .debug_selector(|| "image-zoom-out".into())
                     .disabled(zoom.is_none_or(|z| z <= ZOOM_RANGE.0))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.zoom_at(None, 1.0 / ZOOM_STEP, cx);
-                    }))
+                    .on_click(widgets::focus_and(|v, cx| v.zoom_at(None, 1.0 / ZOOM_STEP, cx), cx))
                     .icon_key_tip(AssetIcon::ZoomOut, lang.t("book.zoom_out"), "rq_editor::ZoomOut", cx),
             )
             .child(
@@ -444,10 +421,7 @@ impl ImageView {
                 widgets::bar_icon("image-zoom-in")
                     .debug_selector(|| "image-zoom-in".into())
                     .disabled(zoom.is_none_or(|z| z >= ZOOM_RANGE.1))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.zoom_at(None, ZOOM_STEP, cx);
-                    }))
+                    .on_click(widgets::focus_and(|v, cx| v.zoom_at(None, ZOOM_STEP, cx), cx))
                     .icon_key_tip(AssetIcon::ZoomIn, lang.t("book.zoom_in"), "rq_editor::ZoomIn", cx),
             )
             .child(
@@ -460,10 +434,7 @@ impl ImageView {
                             .named(lang.t("image.fit"))
                             .role(Role::RadioButton)
                             .toggled(fit)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.focus.focus(window, cx);
-                                this.fit(cx);
-                            }))
+                            .on_click(widgets::focus_and(Self::fit, cx))
                             .key_tip(lang.t("image.fit"), "rq_editor::ZoomReset", cx),
                     )
                     .child(
@@ -471,18 +442,12 @@ impl ImageView {
                             .named(lang.t("image.actual_size"))
                             .role(Role::RadioButton)
                             .toggled(actual)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.focus.focus(window, cx);
-                                this.actual_size(cx);
-                            })),
+                            .on_click(widgets::focus_and(Self::actual_size, cx)),
                     ),
             )
             .child(
                 widgets::bar_icon("image-rotate-left")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.rotate(false, cx);
-                    }))
+                    .on_click(widgets::focus_and(|v, cx| v.rotate(false, cx), cx))
                     .icon_key_tip(
                         AssetIcon::RotateCcw,
                         lang.t("cmd.rotate_image_left"),
@@ -492,10 +457,7 @@ impl ImageView {
             )
             .child(
                 widgets::bar_icon("image-rotate-right")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.rotate(true, cx);
-                    }))
+                    .on_click(widgets::focus_and(|v, cx| v.rotate(true, cx), cx))
                     .icon_key_tip(IconName::RotateCw, lang.t("cmd.rotate_image_right"), "ruqoku::RotateImageRight", cx),
             )
             .when(self.roomy, |d| {
@@ -517,17 +479,9 @@ impl ImageView {
         let (width, height) = (i18n::format_int(w as usize), i18n::format_int(h as usize));
         let text = lang.t_args("image.reduced", &[("width", &width), ("height", &height)]);
         Some(
-            div()
-                .flex_none()
+            widgets::strip(&c, 12.0, 5.0)
                 .pl(px(14.0))
-                .pr(px(12.0))
-                .py(px(5.0))
-                .flex()
-                .items_center()
                 .gap_2()
-                .border_b_1()
-                .border_color(c.border)
-                .bg(c.bg)
                 .ui_small()
                 .text_color(c.muted)
                 .child(widgets::readout("image-reduced", text, false).flex_1().min_w_0().truncate())
@@ -542,7 +496,7 @@ impl ImageView {
     fn render_failed(&self, error: ImageError, linked: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (lang, c) = (cx.lang(), chrome(cx));
         let mut ways = Vec::new();
-        if linked && error == ImageError::Missing {
+        if linked && matches!(error, ImageError::Missing | ImageError::UnconfirmedLink) {
             ways.push(
                 widgets::button("image-locate")
                     .debug_selector(|| "image-locate".into())
@@ -558,7 +512,7 @@ impl ImageView {
                 .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
                 .into_any_element(),
         );
-        if !matches!(error, ImageError::Missing | ImageError::Redirected) {
+        if !matches!(error, ImageError::Missing | ImageError::Redirected | ImageError::UnconfirmedLink) {
             ways.push(
                 widgets::button("image-open-system")
                     .named(lang.t("image.open_system"))
@@ -783,7 +737,7 @@ fn pixel_size(w: u32, h: u32) -> String {
     format!("{} × {}", i18n::format_int(w as usize), i18n::format_int(h as usize))
 }
 
-fn percent(zoom: f32) -> String {
+pub(crate) fn percent(zoom: f32) -> String {
     format!("{}%", (zoom * 100.0).round() as i64)
 }
 
@@ -811,7 +765,6 @@ fn clamp_pan(pan: Point<f32>, shown: (f32, f32), viewport: (f32, f32)) -> Point<
     point(axis(pan.x, shown.0, viewport.0), axis(pan.y, shown.1, viewport.1))
 }
 
-/// The quarter turns after one more, clockwise or not.
 fn quarter_turn(turns: u8, clockwise: bool) -> u8 {
     if clockwise { (turns + 1) % 4 } else { (turns + 3) % 4 }
 }

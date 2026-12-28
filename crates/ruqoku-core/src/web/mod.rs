@@ -33,6 +33,8 @@ use crate::project::AssetName;
 /// The file a saved copy is kept in, in its item's folder.
 pub const PAGE: &str = "page.html";
 
+pub(crate) const SAVED_PAGE_BYTES: u64 = 4 * Limits::CAPTURE.page_bytes;
+
 /// The limits of one capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -61,11 +63,13 @@ impl Limits {
 /// What a capture made of a page.
 #[derive(Clone, Debug)]
 pub enum Captured {
-    /// A saved copy.
     Saved(SavedPage),
     /// The page was fetched but holds too little to keep, such as one a
     /// script builds.
-    Bookmark { final_url: WebUrl, title: Option<String> },
+    Bookmark {
+        final_url: WebUrl,
+        title: Option<String>,
+    },
 }
 
 /// A page's saved copy, ready to be written into its item's folder.
@@ -140,28 +144,22 @@ pub enum CaptureError {
     NotHtml,
     #[error("the page took longer than 30 seconds")]
     TimedOut,
+    #[error("the saved page would be too large")]
+    TooLarge,
     #[error("the capture was cancelled")]
     Cancelled,
 }
 
 impl CaptureError {
-    /// The catalogue key of the explanation shown to the writer.
-    pub fn key(&self) -> &'static str {
-        match self {
-            CaptureError::Network => "webpage.error.network",
-            CaptureError::Status { .. } => "webpage.error.status",
-            CaptureError::Redirect => "webpage.error.redirect",
-            CaptureError::NotHtml => "webpage.error.not_html",
-            CaptureError::TimedOut => "webpage.error.timed_out",
-            CaptureError::Cancelled => "webpage.error.cancelled",
-        }
-    }
-
-    /// What to tell the writer, in `lang`.
     pub fn message(&self, lang: Lang) -> String {
-        match *self {
-            CaptureError::Status { status } => lang.t_args(self.key(), &[("status", &status.to_string())]),
-            _ => lang.t(self.key()),
+        match self {
+            CaptureError::Network => lang.t("webpage.error.network"),
+            CaptureError::Status { status } => lang.t_args("webpage.error.status", &[("status", &status.to_string())]),
+            CaptureError::Redirect => lang.t("webpage.error.redirect"),
+            CaptureError::NotHtml => lang.t("webpage.error.not_html"),
+            CaptureError::TooLarge => PageError::TooLarge.message(lang),
+            CaptureError::TimedOut => lang.t("webpage.error.timed_out"),
+            CaptureError::Cancelled => lang.t("webpage.error.cancelled"),
         }
     }
 }
@@ -184,22 +182,17 @@ pub enum PageError {
     Missing,
     #[error("the saved copy is a link, which is not followed")]
     Redirected,
-    #[error("the saved copy is larger than 15 MB")]
+    #[error("the saved copy is larger than 60 MB")]
     TooLarge,
 }
 
 impl PageError {
-    /// The catalogue key of the explanation shown to the writer.
-    pub fn key(&self) -> &'static str {
-        match self {
+    pub fn message(&self, lang: Lang) -> String {
+        lang.t(match self {
             PageError::Missing => "webpage.page_missing",
             PageError::Redirected => "webpage.page_redirected",
             PageError::TooLarge => "webpage.page_too_large",
-        }
-    }
-
-    pub fn message(&self, lang: Lang) -> String {
-        lang.t(self.key())
+        })
     }
 }
 
@@ -233,14 +226,22 @@ pub fn capture(
     let (assets, names) =
         fetch_images(&article.images(), fetch, limits, deadline, cancel, &mut insecure, &mut skipped)?;
     let content = sanitize_saved_page(&article.to_html(&|u| names.get(u).map(|n| format!("{ASSETS}/{}", n.as_str()))));
+    let html = saved_document(title.as_deref(), &content);
+    if html.len() as u64 > SAVED_PAGE_BYTES {
+        return Err(CaptureError::TooLarge);
+    }
+    let chars = tree::parse(&content)
+        .into_iter()
+        .filter_map(|node| match node.kind {
+            tree::Kind::Text(t) => Some(t.chars().filter(|c| !c.is_whitespace()).count()),
+            _ => None,
+        })
+        .sum::<usize>();
+    if chars < extract::MIN_CHARS {
+        return Ok(Captured::Bookmark { final_url: page.final_url, title });
+    }
     tracing::info!(page_bytes = page.body.len(), images = assets.len(), ?skipped, "a web page was captured");
-    Ok(Captured::Saved(SavedPage {
-        html: saved_document(title.as_deref(), &content),
-        final_url: page.final_url,
-        title,
-        assets,
-        skipped,
-    }))
+    Ok(Captured::Saved(SavedPage { html, final_url: page.final_url, title, assets, skipped }))
 }
 
 /// Fetches `url` over `https` first when it is `http`, unless its
@@ -339,24 +340,16 @@ fn saved_document(title: Option<&str>, content: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
 
     use super::*;
     use crate::fsx;
-    use crate::images::tests::png_header;
-
-    fn picture(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(width, height, image::Rgba([0, 128, 255, 255]))
-            .write_to(&mut out, format)
-            .unwrap();
-        out.into_inner()
-    }
+    use crate::images::tests::{encoded, png_header};
 
     pub(crate) fn png(width: u32, height: u32) -> Vec<u8> {
-        picture(width, height, image::ImageFormat::Png)
+        encoded(image::ImageFormat::Png, width, height, [0, 128, 255, 255])
     }
 
     /// A network in memory, whose clock moves on by `step` with each request.
@@ -451,13 +444,32 @@ mod tests {
     }
 
     #[test]
+    fn capture_keeps_prose_inside_a_form_and_links_inside_a_data_table() {
+        let prose: String = extract::tests::RASHOMON.iter().map(|p| format!("<p>{p}</p>")).collect();
+        let page = format!(
+            r#"<html><body><form><article>{prose}
+            <div class="scroll-table"><table><tr><th>作者</th><th>作品</th></tr>
+            <tr><td>芥川</td><td><ul><li><a href="/a">鼻</a></li><li><a href="/b">芋粥</a></li></ul></td></tr>
+            </table></div></article><button>submit</button></form></body></html>"#
+        );
+        let saved = saved(run(&Fake::new().page(PAGE_URL, &page), &Limits::CAPTURE));
+        assert!(saved.html.contains("芋粥</a>") && saved.html.contains("羅生門"));
+        assert!(!saved.html.contains("<form") && !saved.html.contains("submit"));
+        assert!(markdown(&saved.html).markdown.contains("芥川"));
+    }
+
+    #[test]
     fn a_page_is_saved_with_its_pictures_under_numbered_names() {
         let gate = png(4, 3);
         let fake = Fake::new()
             .page(PAGE_URL, &story(2))
             .file("https://blog.example.jp/img/gate.png", "image/png", gate.clone())
             .file("https://blog.example.jp/img/1.png", "image/png", png(2, 2))
-            .file("https://blog.example.jp/img/2.png", "image/gif", picture(2, 2, image::ImageFormat::Gif));
+            .file(
+                "https://blog.example.jp/img/2.png",
+                "image/gif",
+                encoded(image::ImageFormat::Gif, 2, 2, [0, 128, 255, 255]),
+            );
         let p = saved(run(&fake, &Limits::CAPTURE));
         assert_eq!(p.title.as_deref(), Some("羅生門"));
         assert_eq!(p.final_url.as_str(), PAGE_URL);
@@ -590,12 +602,7 @@ mod tests {
         assert_eq!(p.html.matches("<img").count(), 4, "{}", p.html);
 
         let limits = Limits { total_image_bytes: one * 2 + one / 2, image_bytes: big.len() as u64, ..Limits::CAPTURE };
-        let fake = with_pictures(Fake::new().page(PAGE_URL, &story(5)), &pictures).file(
-            "https://blog.example.jp/img/gate.png",
-            "image/png",
-            small.clone(),
-        );
-        let p = saved(run(&fake, &limits));
+        let p = saved(run(&base, &limits));
         assert_eq!(names(&p), ["001.png", "002.png"]);
         assert_eq!(p.skipped, Skipped { over_total: 4, ..Skipped::default() });
     }
@@ -657,13 +664,14 @@ mod tests {
                 format!(
                     "saved\ntitle: {}\nfinal url: {}\nassets: {} ({bytes} bytes)\nskipped: {:?}\nhtml bytes: {}\ntook: {took:?}\n",
                     p.title.unwrap_or_default(),
-                    p.final_url,
+                    p.final_url.as_str(),
                     p.assets.len(),
                     p.skipped,
                     p.html.len()
                 )
             }
             Ok(Captured::Bookmark { final_url, title }) => {
+                let final_url = final_url.as_str();
                 format!("bookmark\ntitle: {}\nfinal url: {final_url}\ntook: {took:?}\n", title.unwrap_or_default())
             }
             Err(e) => format!("error: {e:?}\ntook: {took:?}\n"),

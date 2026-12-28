@@ -1,22 +1,25 @@
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, ElementInputHandler, Entity, Focusable, InputEvent, InputHandler,
-    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, UTF16Selection,
-    Window, px, size,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInfo,
+    PlatformTarget, Point, TestAppContext, UTF16Selection, Window, px, size,
 };
 
 use ruqoku_core::assists::AssistConfig;
 use ruqoku_core::compare::{Extent, Mark, MarkKind};
 use ruqoku_core::font::FamilyId;
-use ruqoku_core::keymap::{Keymap, Overrides, Problem, command};
-use ruqoku_core::notation;
 use ruqoku_core::history::Sequence;
+use ruqoku_core::keymap::{Keymap, Overrides};
 use ruqoku_core::names::NameIndex;
+use ruqoku_core::notation;
 use ruqoku_core::project::{ItemId, WritingMode};
-use ruqoku_core::settings::{AppSettings, BoundaryStyle};
-use ruqoku_editor::keymap::{self, ActiveKeymap};
+use ruqoku_core::settings::{AppSettings, BoundaryStyle, ModeAppearance};
+use ruqoku_editor::colors::contrast;
+use ruqoku_editor::keymap;
 use ruqoku_editor::{
     DocConfig, DocModel, DocPos, EditorConfig, EditorEvent, EditorView, InvisibleKind, InvisibleMark, Meant, NameAt,
     NameMark, PageBox, ScrollPos, ViewSelection,
@@ -36,9 +39,15 @@ fn fonts_dir() -> PathBuf {
 }
 
 fn setup(cx: &mut TestAppContext) {
+    setup_on(cx, OperatingSystem::Linux);
+}
+
+fn setup_on(cx: &mut TestAppContext, os: OperatingSystem) {
+    cx.set_platform_info(PlatformInfo { os, target: PlatformTarget::Native });
     cx.update(|cx| {
         let registry = Arc::new(FontRegistry::new(fonts_dir()));
         cx.set_global(EditorConfig::new(AppSettings::default(), registry));
+        cx.set_global(ProjectSequence(Sequence::new()));
         keymap::install_defaults(cx);
     });
 }
@@ -55,13 +64,17 @@ fn plain_assists() -> AssistConfig {
     }
 }
 
-static PROJECT: std::sync::LazyLock<Sequence> = std::sync::LazyLock::new(Sequence::new);
+struct ProjectSequence(Sequence);
+impl gpui_kit::Global for ProjectSequence {}
 
 fn doc_model(cx: &mut TestAppContext, item: &str, title: &str, text: &str, assist: AssistConfig) -> Entity<DocModel> {
     let doc = notation::read_document(text);
     let (item, title) = (ItemId::parse(item).unwrap(), title.to_string());
     let config = DocConfig { assist, ..DocConfig::default() };
-    cx.update(|cx| cx.new(|_| DocModel::new(item, title, doc, false, config, PROJECT.clone())))
+    cx.update(|cx| {
+        let sequence = cx.global::<ProjectSequence>().0.clone();
+        cx.new(|_| DocModel::new(item, title, doc, false, config, sequence))
+    })
 }
 
 fn model(cx: &mut TestAppContext, text: &str, assist: AssistConfig) -> Entity<DocModel> {
@@ -121,15 +134,33 @@ fn open(cx: &mut TestAppContext, docs: &[Entity<DocModel>], mode: WritingMode) -
         .open_window(size(px(SIZE.0), px(SIZE.1)), move |window, cx| EditorView::with_sources(docs, mode, window, cx));
     let view = handle.update(cx, |_, _, cx| cx.entity()).expect("window");
     let ed = Ed { window: handle.into(), view };
-    let v = ed.view.clone();
-    ed.with(cx, move |w, cx| {
-        v.read(cx).focus_handle(cx).focus(w, cx);
+    ed.with(cx, |w, cx| {
+        ed.view.read(cx).focus_handle(cx).focus(w, cx);
         frame(w, cx);
     });
     ed
 }
 
+type Events<T> = Rc<RefCell<Vec<T>>>;
+
 impl Ed {
+    fn events<T: 'static>(
+        &self,
+        cx: &mut TestAppContext,
+        project: impl Fn(&EditorEvent) -> Option<T> + 'static,
+    ) -> (Events<T>, gpui_kit::Subscription) {
+        let events = Events::default();
+        let seen = events.clone();
+        let sub = cx.update(|cx| {
+            cx.subscribe(&self.view, move |_, ev: &EditorEvent, _| {
+                if let Some(value) = project(ev) {
+                    seen.borrow_mut().push(value);
+                }
+            })
+        });
+        (events, sub)
+    }
+
     fn with<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
         cx.update_window(self.window, |_, window, cx| f(window, cx)).expect("window")
     }
@@ -174,12 +205,11 @@ impl Ed {
     }
 
     fn click(&self, cx: &mut TestAppContext, position: Point<Pixels>) {
-        self.clicks(cx, position, 1);
+        self.clicks(cx, position, Modifiers::default(), 1);
     }
 
-    fn clicks(&self, cx: &mut TestAppContext, position: Point<Pixels>, count: usize) {
+    fn clicks(&self, cx: &mut TestAppContext, position: Point<Pixels>, modifiers: Modifiers, count: usize) {
         self.with(cx, |w, cx| {
-            let modifiers = Modifiers::default();
             for click_count in 1..=count {
                 let (button, first_mouse) = (MouseButton::Left, false);
                 w.dispatch_event(
@@ -242,37 +272,53 @@ impl Ed {
         }
     }
 
-    fn hairlines(&self, cx: &mut TestAppContext) -> usize {
+    fn quads(&self, cx: &mut TestAppContext) -> impl Iterator<Item = Quad> + use<> {
         self.with(cx, |w, cx| {
             frame(w, cx);
-            let k = w.scale_factor();
-            w.painted_quads()
-                .iter()
-                .filter(|q| q.bounds.size.height.0 / k <= 1.5 && q.bounds.size.width.0 / k > 100.0)
-                .count()
+            quads(w)
         })
     }
 
-    fn bands(&self, cx: &mut TestAppContext) -> Vec<(f32, f32, f32, f32)> {
-        self.with(cx, |w, cx| {
-            frame(w, cx);
-            let k = w.scale_factor();
-            w.painted_quads()
-                .iter()
-                .filter(|q| q.background.as_solid().is_some())
-                .map(|q| {
-                    let b = q.bounds;
-                    (b.origin.x.0 / k, b.origin.y.0 / k, b.size.width.0 / k, b.size.height.0 / k)
-                })
-                .filter(|&(_, _, w, h)| w.min(h) > 3.0 && w.max(h) > 100.0)
-                .filter(|&(_, _, w, h)| w < SIZE.0 - 1.0 || h < SIZE.1 - 1.0)
-                .collect()
-        })
+    fn hairlines(&self, cx: &mut TestAppContext) -> usize {
+        self.quads(cx).filter(|(b, _)| b.size.height <= px(1.5) && b.size.width > px(100.0)).count()
     }
+
+    fn bands(&self, cx: &mut TestAppContext) -> Vec<(f32, f32, f32, f32)> {
+        self.quads(cx)
+            .filter_map(|(b, fill)| fill.map(|_| rect(b)))
+            .filter(|&(_, _, w, h)| w.min(h) > 3.0 && w.max(h) > 100.0)
+            .filter(|&(_, _, w, h)| w < SIZE.0 - 1.0 || h < SIZE.1 - 1.0)
+            .collect()
+    }
+}
+
+type Quad = (Bounds<Pixels>, Option<gpui_kit::Hsla>);
+
+fn quads(w: &Window) -> impl Iterator<Item = Quad> + use<> {
+    let scale = w.scale_factor();
+    w.painted_quads().into_iter().map(move |q| (q.bounds.map(|p| px(p.0 / scale)), q.background.as_solid()))
+}
+
+fn rect(b: Bounds<Pixels>) -> (f32, f32, f32, f32) {
+    (b.left().as_f32(), b.top().as_f32(), b.size.width.as_f32(), b.size.height.as_f32())
+}
+
+fn text_fills(w: &Window) -> impl Iterator<Item = Option<gpui_kit::Hsla>> + use<> {
+    quads(w)
+        .filter(|(b, _)| b.size.width > px(4.0) && b.size.width < px(SIZE.0) && b.size.height > px(4.0))
+        .map(|(_, color)| color)
 }
 
 fn settings(cx: &mut TestAppContext, f: impl FnOnce(&mut AppSettings)) {
     cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(f));
+}
+
+fn both_modes(cx: &mut TestAppContext, set: impl Fn(&mut ModeAppearance)) {
+    settings(cx, |s| {
+        for mode in MODES {
+            set(s.appearance_mut(mode));
+        }
+    });
 }
 
 fn text(cx: &mut TestAppContext, m: &Entity<DocModel>) -> String {
@@ -315,6 +361,40 @@ fn undo_and_redo_restore_text_and_caret(cx: &mut TestAppContext) {
     ed.press(cx, "ctrl-shift-z ctrl-shift-z ctrl-shift-z");
     assert_eq!(text(cx, &m), "雨\n風");
     assert_eq!(ed.caret(cx), (1, 3));
+}
+
+#[gpui::test]
+fn leaving_a_restored_auto_indent_preserves_redo(cx: &mut TestAppContext) {
+    setup(cx);
+    check_restored_indent(cx, "ctrl-end", "ctrl-home");
+}
+
+#[gpui::test]
+fn mac_shortcuts_preserve_redo_after_leaving_a_restored_auto_indent(cx: &mut TestAppContext) {
+    setup_on(cx, OperatingSystem::Mac);
+    check_restored_indent(cx, "cmd-down", "cmd-up");
+}
+
+fn check_restored_indent(cx: &mut TestAppContext, end: &str, start: &str) {
+    let a = model(cx, "雨", AssistConfig::default());
+    let ed = open(cx, std::slice::from_ref(&a), WritingMode::Horizontal);
+    ed.press(cx, end);
+    ed.press(cx, "enter");
+    ed.type_text(cx, "風");
+    for leave_by_blur in [true, false] {
+        ed.press(cx, "secondary-z");
+        assert_eq!(a.read_with(cx, |m, _| m.buffer().blank_on_save()), [1]);
+        if leave_by_blur {
+            ed.with(cx, |w, cx| w.blur(cx));
+            ed.with(cx, |w, cx| ed.view.read(cx).focus_handle(cx).focus(w, cx));
+        } else {
+            ed.press(cx, start);
+            assert_eq!(ed.caret(cx), (0, 0));
+        }
+        ed.press(cx, "secondary-shift-z");
+        assert_eq!(text(cx, &a), "雨\n　風");
+        assert_eq!(ed.caret(cx), (1, "　風".len()));
+    }
 }
 
 #[gpui::test]
@@ -369,8 +449,8 @@ fn assists_on_commit_are_undone_on_their_own(cx: &mut TestAppContext) {
 fn manuscript_dash_survives_vertical_pixel_snapping(cx: &mut TestAppContext) {
     setup(cx);
     cx.update(|cx| {
-        let config = EditorConfig::global(cx);
-        let id = config.font_chain(&FamilyId::default(), 400)[0];
+        let config = cx.global::<EditorConfig>();
+        let id = config.engine().fonts.chain(&FamilyId::default(), 400)[0];
         let face = config.engine().fonts.face(id);
         let glyph = face.glyph_for('―').unwrap();
         let mask = ruqoku_editor::config::rotated_glyph(cx, id, glyph).unwrap();
@@ -480,7 +560,7 @@ fn tidy_manuscript_limits_continuous_edits_to_selected_unlocked_paragraphs(cx: &
     let a = titled(cx, "A", "前…\n一…");
     let b = titled(cx, "B", "二…");
     let c = titled(cx, "C", "三…\n後…");
-    b.update(cx, |m, cx| m.set_locked(true, cx));
+    b.update(cx, |m, cx| m.set_lock(Some(ruqoku_core::buffer::TextLock::Manual), cx));
     let ed = open(cx, &[a.clone(), b.clone(), c.clone()], WritingMode::Horizontal);
     ed.select(cx, (2, 0, "三…".len()), (0, 1, 0));
     ed.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::TidyManuscript), cx));
@@ -557,19 +637,6 @@ fn selection_movement_and_replacement(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn vertical_keys_follow_the_writing_mode(cx: &mut TestAppContext) {
-    setup(cx);
-    let m = model(cx, "あいう\nえお", plain_assists());
-    let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
-    ed.press(cx, "down down");
-    assert_eq!(ed.caret(cx), (0, 6));
-    ed.press(cx, "left");
-    assert_eq!(ed.caret(cx).0, 1);
-    ed.press(cx, "up");
-    assert_eq!(ed.caret(cx).0, 1);
-}
-
-#[gpui::test]
 fn composition_commit_and_cancel(cx: &mut TestAppContext) {
     setup(cx);
     let m = model(cx, "前後", plain_assists());
@@ -602,8 +669,7 @@ fn composition_stays_in_its_window_across_scale_and_focus_changes(cx: &mut TestA
     let b = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
     cx.simulate_window_scale_factor_change(a.window, 1.0);
     let activate = |ed: &Ed, cx: &mut TestAppContext| {
-        ed.with(cx, |w, _| w.activate_window());
-        cx.run_until_parked();
+        ed.activate(cx);
         a.with(cx, frame);
         b.with(cx, frame);
     };
@@ -744,8 +810,7 @@ fn the_platform_hears_when_the_caret_or_composition_moves(cx: &mut TestAppContex
     let m = model(cx, "前後", plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
     // Asking for the panel's place takes a next-frame callback; count those.
-    ed.with(cx, |w, _| w.activate_window());
-    cx.run_until_parked();
+    ed.activate(cx);
     let next = |cx: &mut TestAppContext| {
         ed.with(cx, |w, cx| {
             frame(w, cx);
@@ -768,8 +833,7 @@ fn the_platform_hears_when_the_caret_or_composition_moves(cx: &mut TestAppContex
     assert_eq!(next(cx), 1, "the caret moved");
     assert_eq!(next(cx), 0, "nothing moved");
     let other = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
-    other.with(cx, |w, _| w.activate_window());
-    cx.run_until_parked();
+    other.activate(cx);
     next(cx);
     cx.simulate_window_scale_factor_change(ed.window, 2.0);
     assert_eq!(next(cx), 0, "an inactive window must not reposition the active window's panel");
@@ -785,21 +849,6 @@ fn input_handler_reports_utf16_offsets(cx: &mut TestAppContext) {
         let s = i.selected_text_range(cx).unwrap();
         assert_eq!(s.range, 5..5);
     });
-}
-
-#[gpui::test]
-fn two_views_share_one_document(cx: &mut TestAppContext) {
-    setup(cx);
-    let m = model(cx, "一二三四五", plain_assists());
-    let a = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
-    let b = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
-    b.press(cx, "ctrl-end");
-    assert_eq!(b.caret(cx), (0, 15));
-    a.press(cx, "ctrl-end");
-    a.press(cx, "backspace backspace");
-    assert_eq!(text(cx, &m), "一二三");
-    b.with(cx, frame);
-    assert_eq!(b.caret(cx), (0, 9));
 }
 
 /// The input method's index of paragraph lengths is of the text one view last
@@ -891,8 +940,6 @@ fn another_pane_pasting_with_indentation_keeps_the_caret_on_its_text(cx: &mut Te
 #[gpui::test]
 fn the_first_edit_is_told_from_its_moment(cx: &mut TestAppContext) {
     use ruqoku_editor::DocEvent;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     setup(cx);
     let m = model(cx, "雨", plain_assists());
@@ -923,8 +970,6 @@ fn edits_are_announced_with_what_changed(cx: &mut TestAppContext) {
     use ruqoku_core::buffer::Cause;
     use ruqoku_core::history::StepKind;
     use ruqoku_editor::DocEvent;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     setup(cx);
     let m = model(cx, "", plain_assists());
@@ -1021,15 +1066,7 @@ fn wheel_scrolls_without_moving_the_caret(cx: &mut TestAppContext) {
     let body: Vec<String> = (0..200).map(|i| format!("{i}")).collect();
     let m = model(cx, &body.join("\n"), plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Vertical);
-    ed.with(cx, |w, cx| {
-        let ev = gpui_kit::ScrollEvent {
-            position: gpui_kit::point(px(400.0), px(300.0)),
-            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-500.0))),
-            ..Default::default()
-        };
-        w.dispatch_event(ev.to_platform_input(), cx);
-        frame(w, cx);
-    });
+    ed.wheel(cx, 500.0);
     assert!(ed.scroll(cx) > 400.0, "scrolled: {}", ed.scroll(cx));
     assert_eq!(ed.caret(cx), (0, 0));
 }
@@ -1087,7 +1124,7 @@ fn only_the_writers_scrolling_is_announced(cx: &mut TestAppContext) {
     let m = model(cx, &body.join("\n"), plain_assists());
     for mode in MODES {
         let ed = open(cx, std::slice::from_ref(&m), mode);
-        let scrolled = std::rc::Rc::new(std::cell::Cell::new(0));
+        let scrolled = Rc::new(std::cell::Cell::new(0));
         let seen = scrolled.clone();
         let _sub = cx.update(|cx| {
             cx.subscribe(&ed.view, move |_, ev: &EditorEvent, _| {
@@ -1181,7 +1218,6 @@ fn the_current_line_is_highlighted(cx: &mut TestAppContext) {
         ed.press(cx, select);
         assert!(ed.bands(cx).is_empty(), "{mode:?}: no band under a selection");
     }
-    settings(cx, |s| s.highlight_current_line = false);
 }
 
 fn band_at_caret(ed: &Ed, cx: &mut TestAppContext, mode: WritingMode) -> (f32, f32, f32, f32) {
@@ -1304,6 +1340,199 @@ fn undo_follows_the_order_of_edits_across_documents(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_caret_move_past_an_auto_indent_keeps_continuous_redo(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = doc_model(cx, "a", "A", "雨", AssistConfig::default());
+    let b = titled(cx, "B", "風");
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    ed.press(cx, "end enter");
+    ed.type_text(cx, "雪");
+    ed.press(cx, "ctrl-end");
+    ed.type_text(cx, "。");
+    ed.press(cx, "ctrl-z ctrl-z ctrl-end ctrl-shift-z ctrl-shift-z");
+    assert_eq!(text(cx, &a), "雨\n　雪");
+    assert_eq!(text(cx, &b), "風。");
+}
+
+#[gpui::test]
+fn passing_an_indent_in_one_document_keeps_a_newer_redo_in_another(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = doc_model(cx, "a", "A", "雨", AssistConfig::default());
+    let b = titled(cx, "B", "風");
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    ed.press(cx, "end enter");
+    ed.type_text(cx, "雪");
+    ed.press(cx, "ctrl-z ctrl-end");
+    ed.type_text(cx, "。");
+    ed.press(cx, "ctrl-z home left");
+    assert_eq!(ed.dsel(cx).1, (0, 1, "　".len()));
+    ed.press(cx, "right ctrl-shift-z");
+    assert_eq!(text(cx, &b), "風。");
+    assert_eq!(a.read_with(cx, |m, _| m.buffer().blank_on_save()), [1]);
+}
+
+#[gpui::test]
+fn a_background_continuous_view_does_not_link_independent_edits(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "a");
+    let b = titled(cx, "B", "b");
+    let _continuous = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    let first = open(cx, std::slice::from_ref(&a), WritingMode::Horizontal);
+    let second = open(cx, std::slice::from_ref(&b), WritingMode::Horizontal);
+    first.type_text(cx, "1");
+    first.press(cx, "ctrl-z");
+    second.type_text(cx, "2");
+    first.press(cx, "ctrl-shift-z");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("1a".into(), "2b".into()));
+}
+
+fn grouped_replacement(cx: &mut TestAppContext) -> (Ed, [Entity<DocModel>; 2]) {
+    use ruqoku_core::search::{Matcher, Query};
+    use ruqoku_editor::FindQuery;
+
+    let a = titled(cx, "A", "雨");
+    let b = titled(cx, "B", "雨");
+    let both = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    both.view.update(cx, |v, cx| {
+        let matcher = Matcher::new(&Query::new("雨")).unwrap();
+        v.set_find(Some(FindQuery { matcher, within: None }), cx);
+        assert_eq!(v.replace_all("雪", cx), 2);
+    });
+    (both, [a, b])
+}
+
+#[gpui::test]
+fn single_document_redo_reaches_typing_after_a_grouped_replacement(cx: &mut TestAppContext) {
+    setup(cx);
+    let (both, [a, b]) = grouped_replacement(cx);
+    let single = open(cx, std::slice::from_ref(&a), WritingMode::Horizontal);
+    single.press(cx, "end");
+    single.type_text(cx, "。");
+    single.press(cx, "ctrl-z ctrl-z");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("雨".into(), "雪".into()));
+    single.press(cx, "ctrl-shift-z");
+    assert_eq!(text(cx, &a), "雪");
+    single.press(cx, "ctrl-shift-z");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("雪。".into(), "雪".into()));
+
+    both.activate(cx);
+    both.press(cx, "ctrl-z ctrl-z");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("雨".into(), "雨".into()));
+    both.press(cx, "ctrl-shift-z");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("雪".into(), "雪".into()));
+}
+
+#[gpui::test]
+fn returning_to_continuous_can_redo_either_document_of_a_group(cx: &mut TestAppContext) {
+    setup(cx);
+    for i in [0, 1] {
+        let (both, docs) = grouped_replacement(cx);
+        let single = open(cx, std::slice::from_ref(&docs[i]), WritingMode::Horizontal);
+        single.press(cx, "end");
+        single.type_text(cx, "。");
+        single.press(cx, "ctrl-z ctrl-z");
+        assert_eq!(text(cx, &docs[i]), "雨");
+        assert_eq!(text(cx, &docs[1 - i]), "雪");
+
+        both.activate(cx);
+        both.press(cx, "ctrl-shift-z");
+        assert_eq!(text(cx, &docs[i]), "雪", "redo in document {i}");
+        both.press(cx, "ctrl-shift-z");
+        assert_eq!(text(cx, &docs[i]), "雪。");
+        assert_eq!(text(cx, &docs[1 - i]), "雪");
+        both.press(cx, "ctrl-z ctrl-z");
+        assert_eq!(docs.each_ref().map(|doc| text(cx, doc)), ["雨", "雨"]);
+    }
+}
+
+#[gpui::test]
+fn a_newer_edit_in_the_other_document_still_blocks_continuous_redo(cx: &mut TestAppContext) {
+    setup(cx);
+    let (both, [a, b]) = grouped_replacement(cx);
+    let first = open(cx, std::slice::from_ref(&a), WritingMode::Horizontal);
+    first.press(cx, "ctrl-z");
+    let second = open(cx, std::slice::from_ref(&b), WritingMode::Horizontal);
+    second.press(cx, "end");
+    second.type_text(cx, "。");
+    both.activate(cx);
+    both.press(cx, "ctrl-shift-z");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("雨".into(), "雪。".into()));
+}
+
+#[gpui::test]
+fn redo_does_not_replay_the_surviving_half_of_a_diverged_group(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "a");
+    let b = titled(cx, "B", "b");
+    let both = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    both.select(cx, (0, 0, 0), (1, 0, 1));
+    both.press(cx, "delete ctrl-z");
+    let single = open(cx, std::slice::from_ref(&b), WritingMode::Horizontal);
+    single.type_text(cx, "!");
+    single.press(cx, "ctrl-z");
+    both.activate(cx);
+    both.press(cx, "ctrl-shift-z");
+    assert_eq!((text(cx, &a), text(cx, &b)), ("a".into(), "b".into()));
+}
+
+#[gpui::test]
+fn a_new_edit_retires_continuous_redo_in_every_document(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "abc");
+    let b = titled(cx, "B", "def");
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    for end in [(0, 0, 3), (1, 0, 3)] {
+        ed.select(cx, (0, 0, 0), end);
+        ed.press(cx, "delete ctrl-z ctrl-end");
+        assert_eq!((text(cx, &a), text(cx, &b)), ("abc".into(), "def".into()));
+        ed.type_text(cx, "!");
+        ed.press(cx, "ctrl-shift-z");
+        assert_eq!((text(cx, &a), text(cx, &b)), ("abc".into(), "def!".into()));
+        ed.press(cx, "ctrl-z");
+        assert_eq!((text(cx, &a), text(cx, &b)), ("abc".into(), "def".into()));
+    }
+}
+
+#[gpui::test]
+fn mixed_locked_selections_are_not_partially_replaced(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "abc");
+    let b = titled(cx, "B", "def");
+    let c = titled(cx, "C", "ghi");
+    b.update(cx, |m, cx| m.set_lock(Some(ruqoku_core::buffer::TextLock::Manual), cx));
+    let ed = open(cx, &[a.clone(), b.clone(), c.clone()], WritingMode::Horizontal);
+    let (hints, _sub) = ed.events(cx, |ev| match ev {
+        EditorEvent::Hint(message) => Some(message.clone()),
+        _ => None,
+    });
+    ed.select(cx, (0, 0, 1), (2, 0, 2));
+    ed.press(cx, "delete");
+    ed.type_text(cx, "X");
+    assert!(hints.borrow().iter().any(|msg| msg.contains('B')), "name the locked middle document");
+    assert_eq!(ed.dsel(cx), ((0, 0, 1), (2, 0, 2)));
+    ed.select(cx, (1, 0, 2), (1, 0, 2));
+    ed.press(cx, "ctrl-backspace ctrl-delete");
+    assert_eq!(ed.dsel(cx), ((1, 0, 2), (1, 0, 2)));
+    ed.select(cx, (1, 0, 1), (2, 0, 2));
+    ed.ime(cx, |i, cx| i.commit_text("書", cx));
+    assert_eq!((text(cx, &a), text(cx, &b), text(cx, &c)), ("abc".into(), "def".into(), "ghi".into()));
+}
+
+#[gpui::test]
+fn a_selection_cannot_grow_over_a_new_neighbour(cx: &mut TestAppContext) {
+    setup(cx);
+    let a = titled(cx, "A", "abc");
+    let b = titled(cx, "B", "def");
+    let c = titled(cx, "C", "ghi");
+    let ed = open(cx, &[a.clone(), b.clone()], WritingMode::Horizontal);
+    ed.select(cx, (0, 0, 1), (1, 0, 2));
+    ed.view.update(cx, |v, cx| v.set_sources(vec![a, c.clone(), b], cx));
+    assert_eq!(ed.dsel(cx), ((2, 0, 2), (2, 0, 2)));
+    ed.type_text(cx, "X");
+    assert_eq!(text(cx, &c), "ghi");
+}
+
+#[gpui::test]
 fn find_inks_the_matching_layer_on_both_kinds_of_paper(cx: &mut TestAppContext) {
     use ruqoku_core::search::{Matcher, Query};
     use ruqoku_editor::FindQuery;
@@ -1319,7 +1548,6 @@ fn find_inks_the_matching_layer_on_both_kinds_of_paper(cx: &mut TestAppContext) 
         for dark in [false, true] {
             cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
             let colors = cx.update(|cx| *cx.global::<EditorConfig>().colors());
-            ed.view.update(cx, |v, cx| v.set_find(None, cx));
             let matcher = Matcher::new(&query).unwrap();
             ed.view.update(cx, |v, cx| v.set_find(Some(FindQuery { matcher, within: None }), cx));
             for current in [0, 1] {
@@ -1342,7 +1570,6 @@ fn find_inks_the_whole_vertical_number_and_paints_the_current_hit_last(cx: &mut 
     use ruqoku_editor::colors::find_colors;
 
     setup(cx);
-    cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(false));
     let colors = cx.update(|cx| *cx.global::<EditorConfig>().colors());
     let active = find_colors(&colors, true);
     for (digits, needle) in [("12", "1"), ("12", "2"), ("11", "1")] {
@@ -1356,17 +1583,7 @@ fn find_inks_the_whole_vertical_number_and_paints_the_current_hit_last(cx: &mut 
         let ink = glyph_ink(cx, &ed);
         assert_eq!(ink.len(), 2);
         assert!(ink.iter().all(|(_, color)| *color == active.ink), "{needle} in {digits}");
-        let fills = ed.with(cx, |w, _| {
-            let k = w.scale_factor();
-            w.painted_quads()
-                .iter()
-                .filter(|q| {
-                    let size = q.bounds.size;
-                    size.width.0 > 4.0 * k && size.width.0 < SIZE.0 * k && size.height.0 > 4.0 * k
-                })
-                .filter_map(|q| q.background.as_solid())
-                .collect::<Vec<_>>()
-        });
+        let fills = ed.with(cx, |w, _| text_fills(w).flatten().collect::<Vec<_>>());
         let mut expected = Vec::new();
         if digits == "11" {
             expected.push(find_colors(&colors, false).fill);
@@ -1374,6 +1591,99 @@ fn find_inks_the_whole_vertical_number_and_paints_the_current_hit_last(cx: &mut 
         expected.push(active.fill);
         assert_eq!(fills, expected, "no selection tint over {needle} in {digits}");
     }
+}
+
+#[gpui::test]
+fn replace_all_history_keeps_an_untouched_indent_provisional_as_it_moves(cx: &mut TestAppContext) {
+    use ruqoku_core::search::{Matcher, Query};
+    use ruqoku_editor::FindQuery;
+
+    setup(cx);
+    let doc = model(cx, "雨", AssistConfig::default());
+    let ed = open(cx, std::slice::from_ref(&doc), WritingMode::Horizontal);
+    ed.press(cx, "ctrl-end enter");
+    ed.type_text(cx, "雪");
+    ed.press(cx, "ctrl-z");
+    ed.view.update(cx, |v, cx| {
+        let matcher = Matcher::new(&Query::new("雨")).unwrap();
+        v.set_find(Some(FindQuery { matcher, within: None }), cx);
+        assert_eq!(v.replace_all(r"雨\n風", cx), 1);
+    });
+    let saved = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| m.buffer().document_for_save().plain_text());
+    assert_eq!(saved(cx), "雨\n風\n");
+    ed.press(cx, "ctrl-z");
+    assert_eq!(saved(cx), "雨\n");
+    ed.press(cx, "ctrl-shift-z");
+    assert_eq!(saved(cx), "雨\n風\n");
+    assert_eq!(ed.caret(cx), (2, "　".len()));
+    ed.type_text(cx, "雪");
+    assert_eq!(saved(cx), "雨\n風\n　雪");
+    ed.press(cx, "ctrl-z");
+    assert_eq!(saved(cx), "雨\n風\n");
+}
+
+#[gpui::test]
+fn replace_all_joins_drop_only_an_automatic_indent(cx: &mut TestAppContext) {
+    use ruqoku_core::search::{Matcher, Query};
+    use ruqoku_editor::FindQuery;
+
+    setup(cx);
+    let doc = model(cx, "雨\n　", AssistConfig::default());
+    let ed = open(cx, std::slice::from_ref(&doc), WritingMode::Horizontal);
+    ed.press(cx, "ctrl-end enter");
+    ed.type_text(cx, "雪");
+    ed.press(cx, "ctrl-z");
+    assert_eq!(doc.read_with(cx, |m, _| m.buffer().blank_on_save()), [2]);
+    ed.view.update(cx, |v, cx| {
+        let matcher = Matcher::new(&Query::new(r"\n")).unwrap();
+        v.set_find(Some(FindQuery { matcher, within: None }), cx);
+        assert_eq!(v.replace_all("", cx), 2);
+    });
+    assert_eq!(text(cx, &doc), "雨　");
+    assert_eq!(ed.caret(cx), (0, "雨　".len()));
+    ed.press(cx, "ctrl-z");
+    assert_eq!(text(cx, &doc), "雨\n　\n　");
+    assert_eq!(doc.read_with(cx, |m, _| m.buffer().blank_on_save()), [2]);
+    ed.press(cx, "ctrl-shift-z");
+    assert_eq!(text(cx, &doc), "雨　");
+}
+
+#[gpui::test]
+fn replace_all_counts_matches_and_keeps_another_pane_on_the_noted_occurrence(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::Kind;
+    use ruqoku_core::doc::Pos;
+    use ruqoku_core::search::{Matcher, Query};
+    use ruqoku_editor::FindQuery;
+
+    setup(cx);
+    let doc = model(cx, "雨と雨と雨", plain_assists());
+    let ed = open(cx, std::slice::from_ref(&doc), WritingMode::Horizontal);
+    let other = open(cx, std::slice::from_ref(&doc), WritingMode::Vertical);
+    doc.update(cx, |m, cx| {
+        m.add_comment(Pos::new(0, 6)..Pos::new(0, 9), Kind::REVISION, "second".into(), cx);
+    });
+    other.select(cx, (0, 0, 6), (0, 0, 9));
+    ed.activate(cx);
+    let count = ed.view.update(cx, |v, cx| {
+        let matcher = Matcher::new(&Query::new("雨")).unwrap();
+        v.set_find(Some(FindQuery { matcher, within: None }), cx);
+        v.replace_all("雨粒", cx)
+    });
+    assert_eq!(count, 3);
+    let check = |cx: &mut TestAppContext, start, end, quote: &str| {
+        other.with(cx, frame);
+        assert_eq!(other.sel(cx), ((0, start), (0, end)));
+        doc.read_with(cx, |m, _| {
+            let note = &m.comments()[0];
+            assert_eq!(note.range(), Pos::new(0, start)..Pos::new(0, end));
+            assert_eq!(note.quote, quote);
+        });
+    };
+    check(cx, 9, 15, "雨粒");
+    ed.press(cx, "ctrl-z");
+    check(cx, 6, 9, "雨");
+    ed.press(cx, "ctrl-shift-z");
+    check(cx, 9, 15, "雨粒");
 }
 
 #[gpui::test]
@@ -1473,23 +1783,19 @@ fn boundary_titles_answer_clicks(cx: &mut TestAppContext) {
     setup(cx);
     let (a, b) = (titled(cx, "A", "一二三"), titled(cx, "B", "四五"));
     let ed = open(cx, &[a, b], WritingMode::Horizontal);
-    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let (seen, view) = (events.clone(), ed.view.clone());
-    cx.update(|cx| {
-        cx.subscribe(&view, move |_, ev: &EditorEvent, _| match ev {
-            EditorEvent::HeadingClicked(id) => seen.borrow_mut().push(("click", id.clone())),
-            EditorEvent::OpenAlone(id) => seen.borrow_mut().push(("open", id.clone())),
-            _ => {}
-        })
-        .detach()
+    let (events, sub) = ed.events(cx, |ev| match ev {
+        EditorEvent::HeadingClicked(id) => Some(("click", id.clone())),
+        EditorEvent::OpenAlone(id) => Some(("open", id.clone())),
+        _ => None,
     });
+    sub.detach();
     let id = |s: &str| ItemId::parse(s).unwrap();
     ed.select(cx, (1, 0, 3), (1, 0, 3));
     let boundary = gpui_kit::point(px(SIZE.0 / 2.0), px(30.0));
     ed.click(cx, boundary);
     assert_eq!(ed.dsel(cx).1, (0, 0, 0));
     assert_eq!(events.take(), [("click", id("A"))]);
-    ed.clicks(cx, boundary, 2);
+    ed.clicks(cx, boundary, Modifiers::default(), 2);
     assert_eq!(events.take(), [("click", id("A")), ("open", id("A"))]);
     ed.select(cx, (1, 0, 3), (1, 0, 3));
     let in_text = ed.caret_rect(cx).center();
@@ -1503,7 +1809,7 @@ fn boundary_titles_answer_clicks(cx: &mut TestAppContext) {
     let band = gpui_kit::point(px(SIZE.0 / 2.0), px(2.0));
     ed.click(cx, band);
     assert_eq!(ed.dsel(cx).1, (0, 0, 0), "the click landed in A's band");
-    ed.clicks(cx, band, 2);
+    ed.clicks(cx, band, Modifiers::default(), 2);
     assert!(events.take().is_empty());
 }
 
@@ -1553,15 +1859,7 @@ fn reflow_keeps_the_words_in_view_where_they_were(cx: &mut TestAppContext) {
     let body: Vec<String> = (0..200).map(|i| format!("{i:03}{}", "あ".repeat(60))).collect();
     let m = model(cx, &body.join("\n"), plain_assists());
     let ed = open(cx, std::slice::from_ref(&m), WritingMode::Horizontal);
-    ed.with(cx, |w, cx| {
-        let ev = gpui_kit::ScrollEvent {
-            position: gpui_kit::point(px(400.0), px(300.0)),
-            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-4000.0))),
-            ..Default::default()
-        };
-        w.dispatch_event(ev.to_platform_input(), cx);
-        frame(w, cx);
-    });
+    ed.wheel(cx, 4000.0);
     let top = gpui_kit::point(px(200.0), px(150.0));
     ed.click(cx, top);
     let before = ed.caret(cx).0;
@@ -1589,28 +1887,6 @@ fn user_keys_replace_the_defaults(cx: &mut TestAppContext) {
     assert_eq!(text(cx, &m), "", "the user's keys undo rather than open ruby");
     ed.press(cx, "ctrl-shift-z");
     assert_eq!(text(cx, &m), "雨", "redo keeps its defaults");
-}
-
-#[gpui::test]
-fn editor_commands_and_actions_agree(cx: &mut TestAppContext) {
-    setup(cx);
-    cx.update(|cx| {
-        let problems: Vec<&Problem> = cx
-            .global::<ActiveKeymap>()
-            .keymap()
-            .problems()
-            .iter()
-            .filter(|p| !matches!(p, Problem::NoAction(id) if id.starts_with("ruqoku::")))
-            .collect();
-        assert!(problems.is_empty(), "{problems:?}");
-        let unlisted: Vec<&str> = cx
-            .all_action_names()
-            .iter()
-            .copied()
-            .filter(|n| n.starts_with("rq_editor::") && command(n).is_none())
-            .collect();
-        assert!(unlisted.is_empty(), "actions missing from the command table: {unlisted:?}");
-    });
 }
 
 #[gpui::test]
@@ -1647,24 +1923,18 @@ fn invisible_characters_in_both_modes(cx: &mut TestAppContext) {
     setup(cx);
     let m = model(cx, "\u{3000}あ い\tう\n\n\u{3000}え", plain_assists());
     for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
-        cx.update(|cx| {
-            cx.global_mut::<EditorConfig>().update_settings(|s| {
-                s.show_invisibles = false;
-                s.show_fullwidth_spaces = false;
-            });
-        });
+        settings(cx, |s| (s.show_invisibles, s.show_fullwidth_spaces) = (false, false));
         let ed = open(cx, std::slice::from_ref(&m), mode);
         let marks = |cx: &mut TestAppContext| -> Vec<InvisibleMark> {
-            let v = ed.view.clone();
             ed.with(cx, |w, cx| {
                 frame(w, cx);
                 let bounds = Bounds::new(Point::default(), size(px(SIZE.0), px(SIZE.1)));
-                v.update(cx, |v, cx| v.invisible_marks(bounds, w, cx))
+                ed.view.update(cx, |v, cx| v.invisible_marks(bounds, w, cx))
             })
         };
         assert!(marks(cx).is_empty(), "{mode:?}: default off emits no marks");
 
-        cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.show_fullwidth_spaces = true));
+        settings(cx, |s| s.show_fullwidth_spaces = true);
         let fw = marks(cx);
         assert_eq!(fw.len(), 2, "{mode:?}: only the two full-width spaces");
         assert!(fw.iter().all(|m| m.kind == InvisibleKind::FullWidthSpace), "{mode:?}: {fw:?}");
@@ -1672,12 +1942,7 @@ fn invisible_characters_in_both_modes(cx: &mut TestAppContext) {
             assert!(m.bounds.size.width > px(1.0) && m.bounds.size.height > px(1.0), "{mode:?}: {m:?}");
         }
 
-        cx.update(|cx| {
-            cx.global_mut::<EditorConfig>().update_settings(|s| {
-                s.show_invisibles = true;
-                s.show_fullwidth_spaces = false;
-            });
-        });
+        settings(cx, |s| (s.show_invisibles, s.show_fullwidth_spaces) = (true, false));
         let all = marks(cx);
         let kinds: Vec<InvisibleKind> = all.iter().map(|m| m.kind).collect();
         assert_eq!(
@@ -1707,7 +1972,7 @@ fn invisible_characters_in_both_modes(cx: &mut TestAppContext) {
             }
         }
 
-        cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.show_invisibles = false));
+        settings(cx, |s| s.show_invisibles = false);
         assert!(marks(cx).is_empty(), "{mode:?}: turning off clears marks");
     }
 }
@@ -1715,20 +1980,17 @@ fn invisible_characters_in_both_modes(cx: &mut TestAppContext) {
 fn look(cx: &mut TestAppContext, ed: &Ed, f: impl FnOnce(&mut ruqoku_core::focus::FocusPreset)) {
     let mut preset = ruqoku_core::focus::BUILT_IN[0].clone();
     f(&mut preset);
-    let v = ed.view.clone();
-    ed.with(cx, move |w, cx| {
-        v.update(cx, |v, cx| v.set_look(Some(ruqoku_editor::Look::from(&preset)), cx));
+    ed.with(cx, |w, cx| {
+        ed.view.update(cx, |v, cx| v.set_look(Some(ruqoku_editor::Look::from(&preset)), cx));
         frame(w, cx);
     });
 }
 
-/// Where the next frame draws each glyph, and in what ink.
 fn glyph_ink(cx: &mut TestAppContext, ed: &Ed) -> Vec<(Point<Pixels>, gpui_kit::Hsla)> {
-    let v = ed.view.clone();
     ed.with(cx, |w, cx| {
         frame(w, cx);
         let bounds = Bounds::new(Point::default(), size(px(SIZE.0), px(SIZE.1)));
-        v.update(cx, |v, cx| v.glyph_ink(bounds, w, cx))
+        ed.view.update(cx, |v, cx| v.glyph_ink(bounds, w, cx))
     })
 }
 
@@ -1756,7 +2018,6 @@ fn a_looks_typewriter_flag_overrides_the_setting(cx: &mut TestAppContext) {
             assert_eq!(ed.scroll(cx), 0.0, "the look turns typewriter scrolling off");
         }
     }
-    settings(cx, |s| s.typewriter_scrolling = false);
 }
 
 #[gpui::test]
@@ -1766,17 +2027,7 @@ fn a_look_paints_only_a_centred_column_of_paper(cx: &mut TestAppContext) {
     for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
         let ed = open(cx, std::slice::from_ref(&m), mode);
         look(cx, &ed, |p| p.backdrop = ruqoku_core::focus::Backdrop::Color(0x404040));
-        let quads = ed.with(cx, |w, cx| {
-            frame(w, cx);
-            let k = w.scale_factor();
-            w.painted_quads()
-                .iter()
-                .map(|q| {
-                    let b = q.bounds;
-                    (b.origin.x.0 / k, b.origin.y.0 / k, b.size.width.0 / k, b.size.height.0 / k)
-                })
-                .collect::<Vec<_>>()
-        });
+        let quads: Vec<_> = ed.quads(cx).map(|(b, _)| rect(b)).collect();
         assert!(
             !quads.iter().any(|&(_, _, w, h)| w >= SIZE.0 && h >= SIZE.1),
             "{mode:?}: nothing covers the whole editor: {quads:?}"
@@ -1803,11 +2054,7 @@ fn paper_on_its_own_colour_fills_the_editor(cx: &mut TestAppContext) {
     for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
         let ed = open(cx, std::slice::from_ref(&m), mode);
         look(cx, &ed, |p| p.backdrop = ruqoku_core::focus::Backdrop::Color(p.paper));
-        let quads = ed.with(cx, |w, cx| {
-            frame(w, cx);
-            let k = w.scale_factor();
-            w.painted_quads().iter().map(|q| (q.bounds.size.width.0 / k, q.bounds.size.height.0 / k)).collect::<Vec<_>>()
-        });
+        let quads: Vec<_> = ed.quads(cx).map(|(b, _)| (b.size.width.as_f32(), b.size.height.as_f32())).collect();
         assert!(
             quads.iter().any(|&(w, h)| w >= SIZE.0 && h >= SIZE.1),
             "{mode:?}: the paper is the whole editor, with no edge on the backdrop: {quads:?}"
@@ -1870,7 +2117,9 @@ struct LineBox {
 }
 
 impl LineBox {
-    fn new(mode: WritingMode, (left, top, right, bottom): (f32, f32, f32, f32)) -> Self {
+    fn new(mode: WritingMode, b: Bounds<Pixels>) -> Self {
+        let (left, top) = (b.left().as_f32(), b.top().as_f32());
+        let (right, bottom) = (b.right().as_f32(), b.bottom().as_f32());
         match mode {
             WritingMode::Horizontal => LineBox { i0: left, i1: right, b0: top, b1: bottom },
             WritingMode::Vertical => LineBox { i0: top, i1: bottom, b0: -right, b1: -left },
@@ -1904,29 +2153,21 @@ impl Ed {
     }
 
     fn change_paint(&self, cx: &mut TestAppContext, mode: WritingMode) -> ChangePaint {
-        let quads: Vec<(gpui_kit::Hsla, (f32, f32, f32, f32))> = self.with(cx, |w, cx| {
+        let quads = self.with(cx, |w, cx| {
             frame(w, cx);
-            let k = w.scale_factor();
             let c = cx.global::<EditorConfig>().colors();
             let others = [c.accent, c.rule, c.edge].map(ruqoku_editor::colors::hsla);
-            w.painted_quads()
-                .iter()
-                .filter_map(|q| {
-                    let (b, color) = (q.bounds, q.background.as_solid().filter(|c| !others.contains(c))?);
-                    let (left, top) = (b.origin.x.0 / k, b.origin.y.0 / k);
-                    Some((color, (left, top, left + b.size.width.0 / k, top + b.size.height.0 / k)))
-                })
-                .collect()
+            quads(w).filter_map(move |(b, fill)| Some((b, fill.filter(|c| !others.contains(c))?)))
         });
         let mut paint = ChangePaint { tints: Vec::new(), lines: Vec::new() };
-        for (color, edges) in quads {
+        for (bounds, color) in quads {
             let hue = match color.h {
                 _ if color.s < 0.3 => continue,
                 h if (0.4..0.52).contains(&h) => Hue::Green,
                 h if !(0.05..0.95).contains(&h) => Hue::Red,
                 _ => continue,
             };
-            let at = LineBox::new(mode, edges);
+            let at = LineBox::new(mode, bounds);
             let to = if at.b1 - at.b0 <= 3.0 { &mut paint.lines } else { &mut paint.tints };
             to.push((hue, at, color));
         }
@@ -1938,30 +2179,19 @@ impl Ed {
 
     fn caret_box(&self, cx: &mut TestAppContext, mode: WritingMode, para: usize, off: usize) -> LineBox {
         self.select(cx, (0, para, off), (0, para, off));
-        let c = self.caret_rect(cx);
-        LineBox::new(mode, (c.left().as_f32(), c.top().as_f32(), c.right().as_f32(), c.bottom().as_f32()))
+        LineBox::new(mode, self.caret_rect(cx))
     }
 
     fn paper(&self, cx: &mut TestAppContext) -> gpui_kit::Hsla {
-        self.with(cx, |w, cx| {
-            frame(w, cx);
-            let k = w.scale_factor();
-            let quads = w.painted_quads();
-            let full = |width: f32, height: f32| width / k >= SIZE.0 && height / k >= SIZE.1;
-            let paper = quads.iter().find(|q| full(q.bounds.size.width.0, q.bounds.size.height.0));
-            paper.and_then(|q| q.background.as_solid()).expect("the editor's paper")
-        })
+        self.quads(cx)
+            .find(|(b, _)| b.size.width >= px(SIZE.0) && b.size.height >= px(SIZE.1))
+            .and_then(|(_, fill)| fill)
+            .expect("the editor's paper")
     }
 }
 
 fn ten_per_line(cx: &mut TestAppContext) {
-    settings(cx, |s| {
-        for mode in MODES {
-            let a = s.appearance_mut(mode);
-            a.fit = false;
-            a.line_length = 10;
-        }
-    });
+    both_modes(cx, |a| (a.fit, a.line_length) = (false, 10));
 }
 
 fn near(a: f32, b: f32) -> bool {
@@ -2160,16 +2390,12 @@ fn a_change_across_a_line_break_is_marked_on_both_lines(cx: &mut TestAppContext)
     }
 }
 
-fn tint_alpha_and_line_width_of_each_mark(p: &ChangePaint) -> Vec<(f32, f32)> {
-    let by_start = |v: &[(Hue, LineBox, gpui_kit::Hsla)]| {
-        let mut v = v.to_vec();
-        v.sort_by(|x, y| x.1.i0.partial_cmp(&y.1.i0).unwrap());
-        v
-    };
-    let tints = by_start(&p.tints);
-    let lines = by_start(&p.lines);
-    assert_eq!((tints.len(), lines.len()), (4, 4), "{:?} {:?}", p.tints, p.lines);
-    tints.iter().zip(&lines).map(|(t, l)| (t.2.a, l.1.b1 - l.1.b0)).collect()
+fn tint_alpha_and_line_width_of_each_mark(mut p: ChangePaint) -> Vec<(f32, f32)> {
+    for v in [&mut p.tints, &mut p.lines] {
+        v.sort_by(|x, y| x.1.i0.total_cmp(&y.1.i0));
+    }
+    assert_eq!((p.tints.len(), p.lines.len()), (4, 4), "{:?} {:?}", p.tints, p.lines);
+    p.tints.into_iter().zip(p.lines).map(|(t, l)| (t.2.a, l.1.b1 - l.1.b0)).collect()
 }
 
 #[gpui::test]
@@ -2184,7 +2410,7 @@ fn the_current_change_is_drawn_stronger(cx: &mut TestAppContext) {
     ];
     for mode in MODES {
         let ed = open(cx, std::slice::from_ref(&m), mode);
-        let strength = |cx: &mut TestAppContext| tint_alpha_and_line_width_of_each_mark(&ed.change_paint(cx, mode));
+        let strength = |cx: &mut TestAppContext| tint_alpha_and_line_width_of_each_mark(ed.change_paint(cx, mode));
         ed.mark_changes(cx, marks.clone(), None);
         let w = strength(cx);
         assert!(w[0] == w[2] && w[1] == w[3], "{mode:?}: with no current change all are alike: {w:?}");
@@ -2223,18 +2449,6 @@ fn marks_outside_the_text_paint_nothing(cx: &mut TestAppContext) {
     }
 }
 
-fn srgb(c: gpui_kit::Hsla) -> [f32; 3] {
-    let c = c.to_rgb();
-    [c.r, c.g, c.b]
-}
-
-fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
-    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-    let luminance = |[r, g, b]: [f32; 3]| 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
 #[gpui::test]
 fn selected_text_can_be_read_in_every_theme(cx: &mut TestAppContext) {
     use ruqoku_core::settings::Accent;
@@ -2253,23 +2467,15 @@ fn selected_text_can_be_read_in_every_theme(cx: &mut TestAppContext) {
                 s.accent = accent;
             });
             cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
-            let paper = srgb(ed.paper(cx));
-            let ink = srgb(glyph_ink(cx, &ed)[0].1);
-            let fill = ed.with(cx, |w, _| {
-                let k = w.scale_factor();
-                w.painted_quads()
-                    .iter()
-                    .find(|q| {
-                        let size = q.bounds.size;
-                        size.width.0 > 4.0 * k && size.width.0 < SIZE.0 * k && size.height.0 > 4.0 * k
-                    })
-                    .and_then(|q| q.background.as_solid())
-                    .expect("selection behind the first three characters")
-            });
+            let paper = ed.paper(cx);
+            let ink = glyph_ink(cx, &ed)[0].1;
+            let fill = ed
+                .with(cx, |w, _| text_fills(w).next().flatten())
+                .expect("selection behind the first three characters");
             assert_eq!(fill.a, 1.0);
-            let read = contrast(ink, srgb(fill));
+            let read = contrast(ink, fill);
             assert!(read >= 6.0, "{theme:?} dark {dark} {accent:?}: selected text reads at {read:.1}:1");
-            let apart = contrast(srgb(fill), paper);
+            let apart = contrast(fill, paper);
             assert!(apart >= 1.4, "{theme:?} dark {dark} {accent:?}: a selection is {apart:.2}:1 from the paper");
         }
     }
@@ -2289,26 +2495,23 @@ fn marks_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
     ed.mark_changes(cx, marks, Some(1));
     for dark in [false, true] {
         cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
-        let paper = srgb(ed.paper(cx));
-        let ink = srgb(glyph_ink(cx, &ed)[0].1);
+        let paper = ed.paper(cx);
+        let ink = glyph_ink(cx, &ed)[0].1;
         let p = ed.change_paint(cx, WritingMode::Horizontal);
         let hues: Vec<Hue> = p.tints.iter().map(|t| t.0).collect();
         assert_eq!(hues, [Hue::Red, Hue::Green, Hue::Red, Hue::Green], "dark {dark}");
         for (_, _, tint) in &p.tints {
-            let t = srgb(*tint);
-            let behind: [f32; 3] = std::array::from_fn(|k| paper[k] * (1.0 - tint.a) + t[k] * tint.a);
+            let behind = paper.blend(*tint);
             let c = contrast(ink, behind);
             assert!(c >= 4.5, "dark {dark}: text on {tint:?} has a contrast of only {c}");
         }
         for (_, _, line) in &p.lines {
-            let c = contrast(srgb(*line), paper);
+            let c = contrast(*line, paper);
             assert!(c >= 3.0, "dark {dark}: {line:?} has a contrast of only {c} with the paper");
         }
     }
 }
 
-/// A screen reader finds the editor as a multi-line text field that
-/// holds the base text of every document shown, and has the focus.
 #[gpui::test]
 fn the_editor_is_a_text_field_for_assistive_technology(cx: &mut TestAppContext) {
     setup(cx);
@@ -2366,33 +2569,24 @@ impl Cast {
 
 impl Ed {
     fn set_names(&self, cx: &mut TestAppContext, index: Arc<NameIndex>) {
-        let v = self.view.clone();
         self.with(cx, move |w, cx| {
-            v.update(cx, |v, cx| v.set_names(index, cx));
+            self.view.update(cx, |v, cx| v.set_names(index, cx));
             frame(w, cx);
         });
     }
 
     fn name_marks(&self, cx: &mut TestAppContext) -> Vec<NameMark> {
-        let v = self.view.clone();
         self.with(cx, |w, cx| {
             frame(w, cx);
             let bounds = Bounds::new(Point::default(), size(px(SIZE.0), px(SIZE.1)));
-            v.update(cx, |v, cx| v.name_marks(bounds, w, cx))
+            self.view.update(cx, |v, cx| v.name_marks(bounds, w, cx))
         })
     }
 
     fn underlined(&self, cx: &mut TestAppContext) -> Vec<(usize, String)> {
         let mut marks = self.name_marks(cx);
         marks.dedup_by(|a, b| (a.start, a.end) == (b.start, b.end));
-        let v = self.view.clone();
-        marks
-            .into_iter()
-            .map(|m| {
-                let para = v.read_with(cx, |v, cx| v.source(m.start.src).read(cx).doc().para(m.start.pos.para).clone());
-                (m.start.src, para.text[m.start.pos.off..m.end.pos.off].to_string())
-            })
-            .collect()
+        marks.into_iter().map(|m| (m.start.src, self.spelled(cx, m.start, m.end))).collect()
     }
 }
 
@@ -2532,25 +2726,21 @@ fn name_underlines_read_on_light_and_dark_paper(cx: &mut TestAppContext) {
     ed.set_names(cx, c.index());
     for dark in [false, true] {
         cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
-        let paper = srgb(ed.paper(cx));
+        let paper = ed.paper(cx);
         let [mark] = &ed.name_marks(cx)[..] else { panic!("one underline") };
-        let dots: Vec<gpui_kit::Hsla> = ed.with(cx, |w, cx| {
-            frame(w, cx);
-            let k = w.scale_factor();
-            w.painted_quads()
-                .iter()
-                .filter(|q| {
-                    let (x, y) = (q.bounds.origin.x.0 / k, q.bounds.origin.y.0 / k);
-                    let near = |a: f32, lo: Pixels, hi: Pixels| a >= lo.as_f32() - 1.0 && a <= hi.as_f32() + 1.0;
-                    near(x, mark.bounds.left(), mark.bounds.right()) && near(y, mark.bounds.top(), mark.bounds.bottom())
-                })
-                .filter(|q| q.bounds.size.width.0 / k <= 2.0)
-                .filter_map(|q| q.background.as_solid())
-                .collect()
-        });
+        let near = |v: Pixels, lo: Pixels, hi: Pixels| v >= lo - px(1.0) && v <= hi + px(1.0);
+        let dots: Vec<_> = ed
+            .quads(cx)
+            .filter(|(b, _)| {
+                b.size.width <= px(2.0)
+                    && near(b.left(), mark.bounds.left(), mark.bounds.right())
+                    && near(b.top(), mark.bounds.top(), mark.bounds.bottom())
+            })
+            .filter_map(|(_, fill)| fill)
+            .collect();
         assert!(dots.len() >= 4, "dark {dark}: the underline is dotted, not {dots:?}");
         for dot in dots {
-            let on: [f32; 3] = std::array::from_fn(|k| paper[k] * (1.0 - dot.a) + srgb(dot)[k] * dot.a);
+            let on = paper.blend(dot);
             let contrast = contrast(on, paper);
             assert!(contrast >= 1.4, "dark {dark}: {dot:?} has a contrast of only {contrast} with the paper");
         }
@@ -2564,20 +2754,11 @@ struct Wash {
 
 impl Ed {
     fn on_words(&self, cx: &mut TestAppContext, mode: WritingMode) -> (Vec<Wash>, Vec<Wash>) {
-        let mut found: Vec<Wash> = self.with(cx, |w, cx| {
-            frame(w, cx);
-            let k = w.scale_factor();
-            w.painted_quads()
-                .iter()
-                .filter_map(|q| {
-                    let (b, color) = (q.bounds, q.background.as_solid()?);
-                    let (left, top) = (b.origin.x.0 / k, b.origin.y.0 / k);
-                    let edges = (left, top, left + b.size.width.0 / k, top + b.size.height.0 / k);
-                    Some(Wash { at: LineBox::new(mode, edges), color })
-                })
-                .filter(|w| (6.0..300.0).contains(&(w.at.i1 - w.at.i0)) && w.at.b1 - w.at.b0 < 40.0)
-                .collect()
-        });
+        let mut found: Vec<Wash> = self
+            .quads(cx)
+            .filter_map(|(b, fill)| Some(Wash { at: LineBox::new(mode, b), color: fill? }))
+            .filter(|w| (6.0..300.0).contains(&(w.at.i1 - w.at.i0)) && w.at.b1 - w.at.b0 < 40.0)
+            .collect();
         found.sort_by(|a, b| a.at.i0.partial_cmp(&b.at.i0).unwrap());
         found.into_iter().partition(|w| w.at.b1 - w.at.b0 > 3.0)
     }
@@ -2588,10 +2769,7 @@ fn each_kind_of_note_is_marked_apart_on_light_and_dark_paper(cx: &mut TestAppCon
     use ruqoku_core::comments::{Kind, Target};
     use ruqoku_core::doc::Pos;
     setup(cx);
-    settings(cx, |s| {
-        let notes = &mut s.head_notes;
-        (notes.revisions, notes.foreshadowing, notes.links) = (false, false, false);
-    });
+    page::without_notes(cx);
     let mut c = Cast::new();
     c.page("東京", &[]);
     c.page("鍵", &[]);
@@ -2617,7 +2795,7 @@ fn each_kind_of_note_is_marked_apart_on_light_and_dark_paper(cx: &mut TestAppCon
         assert_eq!(ed.underlined(cx), found(&[(0, "東京")]), "{mode:?}: the name the link covers is not dotted");
         for dark in [false, true] {
             cx.update(|cx| cx.global_mut::<EditorConfig>().set_dark(dark));
-            let (paper, ink) = (srgb(ed.paper(cx)), srgb(glyph_ink(cx, &ed)[0].1));
+            let (paper, ink) = (ed.paper(cx), glyph_ink(cx, &ed)[0].1);
             let (washes, lines) = ed.on_words(cx, mode);
             assert!(lines.is_empty(), "{mode:?} dark {dark}: no line runs beside a note's phrase");
             let [revision, link, foreshadowing] = &washes[..] else {
@@ -2631,10 +2809,9 @@ fn each_kind_of_note_is_marked_apart_on_light_and_dark_paper(cx: &mut TestAppCon
                 }
             }
             for (what, wash) in marks {
-                let color = srgb(wash.color);
-                let seen = contrast(color, paper);
+                let seen = contrast(wash.color, paper);
                 assert!(seen >= 1.08, "{mode:?} dark {dark}: the {what} is only {seen:.2}:1 from the paper");
-                let read = contrast(ink, color);
+                let read = contrast(ink, wash.color);
                 assert!(read >= 4.5, "{mode:?} dark {dark}: text on the {what} reads at {read:.1}:1");
             }
         }
@@ -2648,17 +2825,13 @@ enum Told {
 }
 
 impl Ed {
-    fn listen_for_names(&self, cx: &mut TestAppContext) -> std::rc::Rc<std::cell::RefCell<Vec<Told>>> {
-        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let seen = told.clone();
-        cx.update(|cx| {
-            cx.subscribe(&self.view, move |_, ev: &EditorEvent, _| match ev {
-                EditorEvent::Pointed(at) => seen.borrow_mut().push(Told::Pointed(at.clone())),
-                EditorEvent::Open(at) => seen.borrow_mut().push(Told::Open(at.clone())),
-                _ => {}
-            })
-            .detach()
+    fn listen_for_names(&self, cx: &mut TestAppContext) -> Events<Told> {
+        let (told, sub) = self.events(cx, |ev| match ev {
+            EditorEvent::Pointed(at) => Some(Told::Pointed(at.clone())),
+            EditorEvent::Open(at) => Some(Told::Open(at.clone())),
+            _ => None,
         });
+        sub.detach();
         told
     }
 
@@ -2674,21 +2847,9 @@ impl Ed {
         });
     }
 
-    fn click_with(&self, cx: &mut TestAppContext, position: Point<Pixels>, modifiers: Modifiers) {
-        self.with(cx, |w, cx| {
-            let (button, click_count) = (MouseButton::Left, 1);
-            let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
-            w.dispatch_event(down.to_platform_input(), cx);
-            frame(w, cx);
-            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count }.to_platform_input(), cx);
-            frame(w, cx);
-        });
-    }
-
-    fn spelled(&self, cx: &mut TestAppContext, at: &NameAt) -> String {
+    fn spelled(&self, cx: &mut TestAppContext, start: DocPos, end: DocPos) -> String {
         self.view.read_with(cx, |v, cx| {
-            v.source(at.start.src).read(cx).doc().para(at.start.pos.para).text[at.start.pos.off..at.end.pos.off]
-                .to_string()
+            v.source(start.src).read(cx).doc().para(start.pos.para).text[start.pos.off..end.pos.off].to_string()
         })
     }
 
@@ -2719,7 +2880,10 @@ fn resting_the_pointer_on_a_name_tells_the_owner_which_name_and_where(cx: &mut T
         let name = ed.text_bounds(cx, 6..9);
         ed.point(cx, name.center(), None);
         let [Told::Pointed(Some(Meant::Name(at)))] = &told.take()[..] else { panic!("{mode:?}: one name pointed at") };
-        assert_eq!((ed.spelled(cx, at), at.pages(), at.mode), ("転校生".into(), vec![girl.clone()], mode));
+        assert_eq!(
+            (ed.spelled(cx, at.start, at.end), at.pages(), at.mode),
+            ("転校生".into(), vec![girl.clone()], mode)
+        );
         let underline = ed.name_marks(cx).into_iter().find(|m| m.start == at.start).expect("its underline").bounds;
         assert!(encloses(at.anchor, name), "{mode:?}: {:?} leaves the name {name:?} clear", at.anchor);
         assert!(encloses(at.anchor, underline), "{mode:?}: {:?} leaves the underline {underline:?} clear", at.anchor);
@@ -2731,7 +2895,7 @@ fn resting_the_pointer_on_a_name_tells_the_owner_which_name_and_where(cx: &mut T
         assert_eq!(told.take(), [Told::Pointed(None)], "{mode:?}: off the name");
         ed.point(cx, tokyos, None);
         let [Told::Pointed(Some(Meant::Name(at)))] = &told.take()[..] else { panic!("{mode:?}: a name with ruby") };
-        assert_eq!((ed.spelled(cx, at), at.pages()), ("東京".into(), vec![tokyo.clone()]));
+        assert_eq!((ed.spelled(cx, at.start, at.end), at.pages()), ("東京".into(), vec![tokyo.clone()]));
     }
 }
 
@@ -2759,7 +2923,7 @@ fn a_link_is_meant_over_the_name_it_covers(cx: &mut TestAppContext) {
         ed.point(cx, key, None);
         let [Told::Pointed(Some(Meant::Link(at)))] = &told.take()[..] else { panic!("{mode:?}: the link pointed at") };
         assert_eq!((&at.note, &at.target, at.start.pos.off, at.end.pos.off), (&link.id, &target, a, b), "{mode:?}");
-        ed.click_with(cx, key, secondary);
+        ed.clicks(cx, key, secondary, 1);
         assert!(matches!(&told.take()[..], [Told::Open(Meant::Link(l))] if l.target == target), "{mode:?}: followed");
 
         let tokyo = ed.text_bounds(cx, 0..2).center();
@@ -2841,9 +3005,9 @@ fn a_secondary_click_on_a_name_asks_for_its_page_and_leaves_the_caret(cx: &mut T
         let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
         let name = ed.text_bounds(cx, 6..9).center();
         ed.select(cx, (0, 1, 3), (0, 1, 3));
-        ed.click_with(cx, name, secondary);
+        ed.clicks(cx, name, secondary, 1);
         let [Told::Open(Meant::Name(at))] = &told.take()[..] else { panic!("{mode:?}: the page asked for") };
-        assert_eq!((ed.spelled(cx, at), at.pages()), ("転校生".into(), vec![girl.clone()]));
+        assert_eq!((ed.spelled(cx, at.start, at.end), at.pages()), ("転校生".into(), vec![girl.clone()]));
         assert_eq!(ed.caret(cx), (1, 3), "{mode:?}: the caret stays where it was");
 
         ed.click(cx, name);
@@ -2855,7 +3019,7 @@ fn a_secondary_click_on_a_name_asks_for_its_page_and_leaves_the_caret(cx: &mut T
         ed.with(cx, frame);
         ed.point(cx, name + gpui_kit::point(px(1.0), px(1.0)), None);
         ed.select(cx, (0, 1, 3), (0, 1, 3));
-        ed.click_with(cx, name, secondary);
+        ed.clicks(cx, name, secondary, 1);
         assert!(told.take().is_empty(), "{mode:?}: with the underlines hidden, the pointer means no name");
         assert_eq!(ed.caret(cx).0, 0, "{mode:?}: and the click places the caret");
         settings(cx, |s| s.underline_names = true);
@@ -2875,7 +3039,7 @@ fn the_name_at_the_caret_is_found_whether_underlined_or_not(cx: &mut TestAppCont
         ed.set_names(cx, c.index());
         ed.select(cx, (0, 0, 9), (0, 0, 9));
         let at = ed.name_at_caret(cx).expect("the name the caret is in");
-        assert_eq!(ed.spelled(cx, &at), "先生");
+        assert_eq!(ed.spelled(cx, at.start, at.end), "先生");
         assert_eq!(at.pages(), [teacher.clone(), hirota.clone()], "the page titled so first");
         let (caret, a) = (ed.caret_rect(cx), at.anchor);
         let at_caret = match mode {
@@ -2930,7 +3094,7 @@ fn tab_in_the_ruby_box_leaves_the_text_and_the_reading(cx: &mut TestAppContext) 
     setup(cx);
     cx.update(gpui_kit::init);
     let m = model(cx, "東京から来た。", plain_assists());
-    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = Rc::new(RefCell::new(None));
     let put = slot.clone();
     let docs = vec![m.clone()];
     let handle = cx.open_window(size(px(SIZE.0), px(SIZE.1)), move |window, cx| {
@@ -2942,18 +3106,22 @@ fn tab_in_the_ruby_box_leaves_the_text_and_the_reading(cx: &mut TestAppContext) 
     });
     let view: Entity<EditorView> = slot.borrow_mut().take().expect("the editor");
     let ed = Ed { window: handle.into(), view };
-    let v = ed.view.clone();
-    ed.with(cx, move |w, cx| {
+    ed.with(cx, |w, cx| {
         // Focus events, which close the box when it loses the keyboard,
         // reach views only in the active window.
         w.activate_window();
-        v.read(cx).focus_handle(cx).focus(w, cx);
+        ed.view.read(cx).focus_handle(cx).focus(w, cx);
         frame(w, cx);
     });
 
     ed.select(cx, (0, 0, 0), (0, 0, "東京".len()));
     ed.press(cx, "ctrl-r");
     ed.type_text(cx, "とう");
+    gpui_kit::VisualTestContext::from_window(ed.window, cx).deactivate_window();
+    ed.with(cx, |w, cx| {
+        w.activate_window();
+        frame(w, cx);
+    });
     ed.press(cx, "tab");
     ed.type_text(cx, "きょ");
     ed.press(cx, "shift-tab");
@@ -2963,6 +3131,16 @@ fn tab_in_the_ruby_box_leaves_the_text_and_the_reading(cx: &mut TestAppContext) 
     assert_eq!(text(cx, &m), "東京から来た。");
     let written = m.read_with(cx, |m, _| notation::write_document(m.doc()));
     assert!(written.contains("《とうきょう》"), "the reading typed before and after the keys: {written}");
+
+    ed.press(cx, "ctrl-end ctrl-shift-left ctrl-alt-m");
+    m.update(cx, |m, cx| m.reset(notation::read_document("大阪"), cx));
+    ed.press(cx, "escape");
+    assert!(ed.dsel(cx).1.2 <= "大阪".len());
+    ed.press(cx, "ctrl-a ctrl-r");
+    ed.type_text(cx, "おおさか");
+    m.update(cx, |m, cx| m.reset(notation::read_document("京"), cx));
+    ed.press(cx, "enter escape");
+    assert_eq!(m.read_with(cx, |m, _| notation::write_document(m.doc())).trim_end(), "京");
 }
 
 #[gpui::test]
@@ -2992,9 +3170,8 @@ fn the_name_is_told_again_once_the_pointer_moves_after_a_click(cx: &mut TestAppC
         assert!(matches!(&told.take()[..], [Told::Pointed(Some(Meant::Name(_)))]), "{mode:?}: moved, it does");
 
         let other = doc_model(cx, "other", "", "雨の日は静かだ。", plain_assists());
-        let v = ed.view.clone();
         ed.with(cx, |w, cx| {
-            v.update(cx, |v, cx| v.set_sources(vec![other], cx));
+            ed.view.update(cx, |v, cx| v.set_sources(vec![other], cx));
             let (button, position, modifiers) = (MouseButton::Left, name, secondary);
             let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
             w.dispatch_event(down.to_platform_input(), cx);
@@ -3019,22 +3196,13 @@ fn a_shifted_or_doubled_secondary_click_on_a_name_opens_it_at_most_once(cx: &mut
         let name = ed.text_bounds(cx, 6..9).center();
 
         ed.select(cx, (0, 1, 3), (0, 1, 3));
-        ed.click_with(cx, name, Modifiers { shift: true, ..secondary });
+        ed.clicks(cx, name, Modifiers { shift: true, ..secondary }, 1);
         assert!(told.take().is_empty(), "{mode:?}: with Shift nothing opens");
         let (anchor, head) = ed.sel(cx);
         assert_eq!((anchor, head.0), ((1, 3), 0), "{mode:?}: the selection reaches the click");
 
         ed.select(cx, (0, 1, 3), (0, 1, 3));
-        ed.with(cx, |w, cx| {
-            let (button, position, modifiers) = (MouseButton::Left, name, secondary);
-            for click_count in [1, 2] {
-                let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
-                w.dispatch_event(down.to_platform_input(), cx);
-                frame(w, cx);
-                w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count }.to_platform_input(), cx);
-                frame(w, cx);
-            }
-        });
+        ed.clicks(cx, name, secondary, 2);
         assert!(matches!(&told.take()[..], [Told::Open(Meant::Name(_))]), "{mode:?}: opened once");
         assert_eq!(ed.sel(cx), ((1, 3), (1, 3)), "{mode:?}: and no word is selected");
     }

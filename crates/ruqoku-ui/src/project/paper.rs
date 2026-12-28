@@ -35,8 +35,7 @@ fn render_photo(source: ImageSource, decoded: Option<Picture>, blur: f32) -> Res
         Some(p) => p,
         None => images::decode(&source.read()?, images::DISPLAY_PIXELS)?,
     };
-    let pixels = image::RgbaImage::from_raw(p.width, p.height, p.rgba).ok_or(ImageError::Damaged)?;
-    Ok(crate::focus::render_backdrop(pixels.into(), blur))
+    crate::focus::render_backdrop(p, blur)
 }
 
 impl ProjectModel {
@@ -99,9 +98,6 @@ impl ProjectModel {
             }
             let result = cx.background_executor().spawn(async move { render_photo(source, decoded, blur) }).await;
             let _ = paper.update(cx, |paper, cx| {
-                if photo(&paper.appearance) != Some((name.as_str(), blur)) {
-                    return;
-                }
                 clear_image(paper, cx);
                 match result {
                     Ok(image) => paper.image = Some(Arc::new(image)),

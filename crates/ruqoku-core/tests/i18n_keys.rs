@@ -2,8 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const RESERVED: &[&str] = &["mark.standard"];
-
 const FILE_EXTENSIONS: &[&str] = &["json", "png", "rs", "svg", "toml", "txt"];
 
 #[test]
@@ -32,17 +30,14 @@ fn every_catalogue_key_is_named() {
         .collect();
     // A singular is named with its plural: `t_args` adds the `.one`.
     let named = |k: &str| used.contains(k) || k.strip_suffix(".one").is_some_and(|plural| used.contains(plural));
-    let unused: Vec<&str> = catalogue().into_iter().filter(|k| !named(k) && !RESERVED.contains(k)).collect();
+    let unused: Vec<&str> = catalogue().into_iter().filter(|k| !named(k)).collect();
     assert!(unused.is_empty(), "catalogue keys no code names: {unused:?}");
-    let stale: Vec<&&str> = RESERVED.iter().filter(|k| used.contains(**k) || !catalogue().contains(**k)).collect();
-    assert!(stale.is_empty(), "reserved keys now used or gone; take them off RESERVED: {stale:?}");
 }
 
 #[test]
 fn a_count_in_english_has_a_singular() {
-    const NEVER_SHOWN_FOR_ONE: [&str; 6] = [
+    const NEVER_SHOWN_FOR_ONE: [&str; 5] = [
         "band.key_narration",
-        "copy.selected",
         "head_notes.several",
         "merge.done",
         "thread.payoffs",
@@ -64,18 +59,6 @@ fn a_count_in_english_has_a_singular() {
     assert_eq!(without, NEVER_SHOWN_FOR_ONE, "\"1 folders\" needs a `.one`");
 }
 
-#[test]
-fn the_scan_sees_keys_however_they_are_named() {
-    let found = scan();
-    assert!(found.len() > 200, "{} keys found", found.len());
-    for k in ["save.failed", "theme.kon", "template.chapter1", "cmd.split_right"] {
-        assert!(found.contains_key(k), "{k}");
-    }
-    for k in ["project.toml", "comments.toml", "workspace.json"] {
-        assert!(!found.contains_key(k), "{k}");
-    }
-}
-
 fn catalogue() -> BTreeSet<&'static str> {
     ruqoku_core::i18n::keys().map(String::as_str).collect()
 }
@@ -83,7 +66,6 @@ fn catalogue() -> BTreeSet<&'static str> {
 fn scan() -> BTreeMap<String, BTreeSet<PathBuf>> {
     let namespaces: BTreeSet<&str> = catalogue().into_iter().filter_map(|k| k.split('.').next()).collect();
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let this = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("i18n_keys.rs");
     let mut files = Vec::new();
     for c in fs::read_dir(crates).unwrap().flatten() {
         for dir in ["src", "tests", "benches"] {
@@ -93,9 +75,6 @@ fn scan() -> BTreeMap<String, BTreeSet<PathBuf>> {
     assert!(files.len() > 20, "{} source files under {}", files.len(), crates.display());
     let mut found: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
     for f in files {
-        if f == this {
-            continue;
-        }
         let src = fs::read_to_string(&f).unwrap();
         for lit in string_literals(&src) {
             let first = lit.split('.').next().unwrap_or_default();

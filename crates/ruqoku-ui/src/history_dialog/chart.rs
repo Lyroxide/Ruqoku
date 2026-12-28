@@ -83,7 +83,7 @@ impl HistoryDialog {
                     )
                     .child(self.bars(shown, at, lang, &c, window, cx)),
             )
-            .child(dates(shown, lang, &c))
+            .child(dates(shown, self.period, lang, &c))
     }
 
     fn bars(
@@ -98,7 +98,7 @@ impl HistoryDialog {
         let n = shown.buckets.len();
         let focused = self.bars_focus.is_focused(window);
         let mark = at.and_then(|i| Some((i, shown.buckets.get(i)?))).map(|(i, bucket)| {
-            let words = Words::of(bucket, shown.period, self.today, lang);
+            let words = Words::of(bucket, self.period, self.today, lang);
             let top = if bucket.manuscript_net == 0 { 1.0 } else { shown.scale.height(bucket.manuscript_net.max(0)) };
             div()
                 .id("history-bar")
@@ -127,10 +127,10 @@ impl HistoryDialog {
             .role(Role::ListBox)
             .aria_label(lang.t("history.chart"))
             .a11y_synthetic_children({
-                let (shown, today) = (shown.clone(), self.today);
+                let (shown, today, period) = (shown.clone(), self.today, self.period);
                 move |b| {
                     for (i, bucket) in shown.buckets.iter().enumerate().filter(|(i, _)| Some(*i) != at) {
-                        push_option(b, i, Words::of(bucket, shown.period, today, lang).name(lang));
+                        push_option(b, i, Words::of(bucket, period, today, lang).name(lang));
                     }
                 }
             })
@@ -155,18 +155,6 @@ impl HistoryDialog {
             .flex_1()
             .min_w_0()
             .h_full()
-            .when_some(shown.target, |d, target| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom(relative(shown.scale.height(target as i64)))
-                        .border_t_1()
-                        .border_dashed()
-                        .border_color(c.faint),
-                )
-            })
             .child(drawn.absolute().inset_0().size_full())
             .children(mark)
     }
@@ -204,26 +192,24 @@ pub(super) fn year_of(span: Span, lang: Lang) -> Option<String> {
     }
 }
 
-fn dates(shown: &Shown, lang: Lang, c: &Chrome) -> Div {
+fn dates(shown: &Shown, period: Period, lang: Lang, c: &Chrome) -> Div {
     let n = shown.buckets.len() as f32;
-    let ticks = writing_history::ticks(shown.period, &shown.buckets).into_iter().filter_map(|i| {
-        let start = shown.buckets.get(i)?.start;
+    let ticks = writing_history::ticks(period, &shown.buckets).into_iter().map(|i| {
+        let start = shown.buckets[i].start;
         let month = u8::from(start.month());
-        let date = match shown.period {
+        let date = match period {
             Period::Day => format!("{month}/{}", start.day()),
             Period::Week | Period::Month => lang.format_month_short(month),
         };
-        Some(
-            div()
-                .absolute()
-                .bottom_0()
-                .left(relative((i as f32 + 0.5) / n))
-                .w(px(64.0))
-                .ml(px(-32.0))
-                .text_center()
-                .whitespace_nowrap()
-                .child(date),
-        )
+        div()
+            .absolute()
+            .bottom_0()
+            .left(relative((i as f32 + 0.5) / n))
+            .w(px(64.0))
+            .ml(px(-32.0))
+            .text_center()
+            .whitespace_nowrap()
+            .child(date)
     });
     div()
         .relative()
@@ -236,7 +222,7 @@ fn dates(shown: &Shown, lang: Lang, c: &Chrome) -> Div {
 }
 
 fn paint(bounds: Bounds<Pixels>, shown: &Shown, at: Option<usize>, c: &Chrome, window: &mut Window) {
-    let width = bounds.size.width / shown.buckets.len().max(1) as f32;
+    let width = bounds.size.width / shown.buckets.len() as f32;
     let left = |i: usize| bounds.left() + width * i as f32;
     if let Some(i) = at {
         let place = Bounds::new(point(left(i), bounds.top()), size(width, bounds.size.height));
@@ -245,10 +231,19 @@ fn paint(bounds: Bounds<Pixels>, shown: &Shown, at: Option<usize>, c: &Chrome, w
     let zero = bounds.bottom() - bounds.size.height * shown.scale.height(0);
     let line = Bounds::new(point(bounds.left(), zero - px(1.0)), size(bounds.size.width, px(1.0)));
     window.paint_quad(fill(line, c.field_edge));
+    if let Some(target) = shown.target {
+        let y = bounds.bottom() - bounds.size.height * shown.scale.height(target as i64);
+        let mut x = bounds.left();
+        while x < bounds.right() {
+            let dash = Bounds::new(point(x, y), size(px(4.0).min(bounds.right() - x), px(1.0)));
+            window.paint_quad(fill(dash, c.faint));
+            x += px(7.0);
+        }
+    }
     let inset = px(inset(width.as_f32()));
     for (i, bucket) in shown.buckets.iter().enumerate() {
         let Some(bar) = kind(bucket) else { continue };
-        let tall = (bounds.size.height * shown.scale.share(bucket.manuscript_net.abs())).max(px(LEAST));
+        let tall = (bounds.size.height * shown.scale.share(bucket.manuscript_net.saturating_abs())).max(px(LEAST));
         let top = if bar == Bar::Cut { zero } else { zero - tall };
         let place = Bounds::new(point(left(i) + inset, top), size(width - inset * 2.0, tall));
         marks::paint_bar(place, bar, c, window);

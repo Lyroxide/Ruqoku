@@ -3,9 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use gpui_kit::{App, Font, FontFeatures, FontId, FontStyle, FontWeight, Global, SharedString, px};
-use read_fonts::model::glyph::outline::{DrawOptions, PathSink};
 
-use ruqoku_core::font::FamilyId;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::settings::AppSettings;
 use ruqoku_core::theme::Colors;
@@ -51,15 +49,10 @@ impl EditorConfig {
         }
     }
 
-    pub fn global(cx: &App) -> &EditorConfig {
-        cx.global::<EditorConfig>()
-    }
-
     pub fn settings(&self) -> &AppSettings {
         &self.settings
     }
 
-    /// Changes the settings, kept within their ranges, and tells views.
     pub fn update_settings(&mut self, f: impl FnOnce(&mut AppSettings)) {
         f(&mut self.settings);
         self.settings = std::mem::take(&mut self.settings).sanitized();
@@ -73,13 +66,6 @@ impl EditorConfig {
 
     pub fn engine(&self) -> &Arc<Engine> {
         &self.engine
-    }
-
-    /// Resolves the fallback chain for `family`, honoring any style stored
-    /// on a [`FamilyId::System`].
-    pub fn font_chain(&self, family: &FamilyId, weight: u16) -> Vec<FaceId> {
-        let style = family.system_family().and_then(|(_, s)| s);
-        self.engine.fonts.chain(family, style, weight)
     }
 
     pub fn dark(&self) -> bool {
@@ -117,7 +103,7 @@ pub trait Translate {
 
 impl Translate for App {
     fn lang(&self) -> Lang {
-        EditorConfig::global(self).lang
+        self.global::<EditorConfig>().lang
     }
 }
 
@@ -184,55 +170,15 @@ pub fn register_pending_fonts(cx: &mut App) {
     }
 }
 
-struct SwapSink {
-    d: String,
-}
-
-impl SwapSink {
-    fn pt(&mut self, x: f32, y: f32) {
-        use std::fmt::Write;
-        // (gx, gy) → (gy, gx): the outline turned 90° clockwise on screen.
-        let _ = write!(self.d, "{:.1} {:.1} ", y, x);
-    }
-}
-
-impl PathSink for SwapSink {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.d.push('M');
-        self.pt(x, y);
-    }
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.d.push('L');
-        self.pt(x, y);
-    }
-    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
-        self.d.push('Q');
-        self.pt(cx0, cy0);
-        self.pt(x, y);
-    }
-    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        self.d.push('C');
-        self.pt(cx0, cy0);
-        self.pt(cx1, cy1);
-        self.pt(x, y);
-    }
-    fn close(&mut self) {
-        self.d.push('Z');
-    }
-}
-
 pub fn rotated_glyph(cx: &mut App, face: FaceId, glyph: u32) -> Option<Arc<RotatedGlyph>> {
     if let Some(v) = cx.try_global::<RenderCaches>().and_then(|c| c.rotated.get(&(face, glyph))) {
         return v.clone();
     }
     let f = cx.global::<EditorConfig>().engine.fonts.face(face);
     let result = (|| {
-        let outlines = f.font.outline_glyphs();
-        let g = outlines.get(read_fonts::types::GlyphId::new(glyph))?;
-        let mut sink = SwapSink { d: String::new() };
-        g.draw(&DrawOptions::new(), Default::default(), &mut sink).ok()?;
+        let path = f.svg_path(glyph)?;
         let ext = f.font.glyph_metrics().extents(read_fonts::types::GlyphId::new(glyph))?;
-        if sink.d.is_empty() || ext.width <= 0.0 || ext.height <= 0.0 {
+        if ext.width <= 0.0 || ext.height <= 0.0 {
             return None;
         }
         let x_min = ext.x_bearing;
@@ -244,12 +190,12 @@ pub fn rotated_glyph(cx: &mut App, face: FaceId, glyph: u32) -> Option<Arc<Rotat
         let y_max = ext.y_bearing + pad;
         let y_min = ext.y_bearing - ext.height - pad;
         let svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\"><path d=\"{}\"/></svg>",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}"><path transform="matrix(0 1 1 0 0 0)" d="{}"/></svg>"#,
             y_min,
             x_min,
             y_max - y_min,
             x_max - x_min,
-            sink.d
+            path
         );
         Some(Arc::new(RotatedGlyph {
             key: SharedString::from(format!("ruqoku-rotated/{}/{}", face.0, glyph)),

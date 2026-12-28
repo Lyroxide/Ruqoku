@@ -1,7 +1,6 @@
 //! "Add web page…": asks for the address of the page to add.
 
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Subscription, Window, div, px,
@@ -9,12 +8,10 @@ use gpui_kit::{
 
 use ruqoku_core::web::WebUrl;
 use ruqoku_editor::Translate;
-use ruqoku_editor::keymap::context::CHOOSER;
 
-use crate::actions::*;
 use crate::scale::TypeScale;
 use crate::theme::chrome;
-use crate::widgets::{self, Named};
+use crate::widgets;
 
 #[derive(Clone, Debug)]
 pub enum WebPromptEvent {
@@ -60,12 +57,10 @@ impl WebPrompt {
         &self.input
     }
 
-    /// Whether the entry was refused as no web address.
     pub fn is_invalid(&self) -> bool {
         self.invalid
     }
 
-    /// Adds the page at the address typed, when it is one.
     pub fn add(&mut self, cx: &mut Context<Self>) {
         match WebUrl::from_input(&self.input.read(cx).value()) {
             Some(url) => cx.emit(WebPromptEvent::Add(url)),
@@ -81,7 +76,7 @@ impl Render for WebPrompt {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let title = lang.t("cmd.add_web_page");
+        let title = widgets::command_title(lang.t("cmd.add_web_page"));
         let under = if self.invalid {
             widgets::readout("web-prompt-invalid", lang.t("webpage.prompt_invalid"), true)
                 .debug_selector(|| "web-prompt-invalid".into())
@@ -97,46 +92,16 @@ impl Render for WebPrompt {
             .gap(px(6.0))
             .child(widgets::input(&self.input).aria_label(address.clone()))
             .child(under.ui_small().line_height(px(20.0)));
-        let panel = widgets::dialog("web-prompt", title.trim_end_matches('…').to_string(), widgets::DIALOG, &c)
-            .key_context(CHOOSER)
-            .track_focus(&self.focus)
-            .on_action(widgets::confirm_unless_button_focused(
-                &self.focus,
-                |this: &mut Self, _, cx| this.add(cx),
-                cx,
-            ))
-            .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(WebPromptEvent::Dismissed)))
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(WebPromptEvent::Dismissed)))
-            .on_action(widgets::keep_enter_in_field)
-            .child(widgets::header(
-                &c,
-                title,
-                widgets::close_button(
-                    "web-prompt-close",
-                    cx,
-                    cx.listener(|_, _, _, cx| cx.emit(WebPromptEvent::Dismissed)),
-                ),
-                cx,
-            ))
-            .child(widgets::dialog_body("web-prompt-body").child(widgets::field_row(address, field, &c)))
-            .child(widgets::footer(
-                &c,
-                String::new(),
-                false,
-                widgets::button("web-prompt-cancel")
-                    .debug_selector(|| "web-prompt-cancel".into())
-                    .named(lang.t("common.cancel"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WebPromptEvent::Dismissed))),
-                widgets::button("web-prompt-add")
-                    .debug_selector(|| "web-prompt-add".into())
-                    .primary()
-                    .named(lang.t("webpage.add"))
-                    .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
-            ));
-        widgets::centred_modal(
-            "web-prompt-backdrop",
-            cx.listener(|_, _, _, cx| cx.emit(WebPromptEvent::Dismissed)),
-            panel,
-        )
+        let panel = widgets::dialog("web-prompt", title.clone(), widgets::DIALOG, &c);
+        let body = widgets::dialog_body("web-prompt-body").child(widgets::field_row(address, field, &c));
+        widgets::Form {
+            title,
+            focus: &self.focus,
+            cancel_id: "web-prompt-cancel",
+            accept: widgets::primary_button("web-prompt-add", lang.t("webpage.add")),
+            confirm: |this: &mut Self, _, cx| this.add(cx),
+            cancel: |_, _, cx| cx.emit(WebPromptEvent::Dismissed),
+        }
+        .show("web-prompt-backdrop", panel, body, (String::new(), false), &c, cx)
     }
 }

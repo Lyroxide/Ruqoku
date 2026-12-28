@@ -20,7 +20,7 @@ fn kind_of(path: &Path) -> Option<ItemKind> {
         "pdf" => Some(ItemKind::Pdf),
         "url" => Some(ItemKind::Webpage),
         "link" => Some(ItemKind::Image),
-        _ => storage::copied_image(path).map(|_| ItemKind::Image),
+        _ => storage::image_extension(path).map(|_| ItemKind::Image),
     }
 }
 
@@ -138,14 +138,14 @@ impl Disk {
                 if dir == root {
                     // Do not take ownership of unrelated directories (exports,
                     // repository tools, etc.) alongside the project's roots.
-                    if !directory || !prior.is_some_and(|id| files[id].path.parent() == Some(root)) {
+                    if !directory || prior.is_none() {
                         continue;
                     }
                 } else if !directory {
                     if !meta.is_file()
                         || (prior.is_none()
                             && !matches!(kind_of(&path), Some(ItemKind::Text | ItemKind::Pdf))
-                            && storage::copied_image(&path).is_none())
+                            && storage::image_extension(&path).is_none())
                     {
                         continue;
                     }
@@ -195,7 +195,7 @@ impl Project {
         let files = storage::scan_files(&self.files, &self.missing);
         let cache = self.root.join(CACHE);
         if !fsx::redirected_in(&self.root, &cache)
-            && let Ok(bytes) = fs::read(&cache)
+            && let Ok((bytes, _)) = fsx::read_with_meta(&cache)
             && let Ok(keys) = serde_json::from_slice::<HashMap<ItemId, fsx::Identity>>(&bytes)
         {
             for (id, key) in keys {
@@ -250,11 +250,13 @@ impl Project {
         let files = storage::scan_files(&self.files, &self.missing);
         let keys: std::collections::BTreeMap<_, _> =
             files.iter().filter_map(|(id, loc)| seen.identity(&loc.path).map(|key| (id.as_str(), key))).collect();
-        if let Ok(bytes) = serde_json::to_vec(&keys)
-            && fs::read(&cache).ok().as_ref() != Some(&bytes)
-        {
-            let _ = fsx::write_atomic(&cache, &bytes);
+        let Ok(bytes) = serde_json::to_vec(&keys) else { return };
+        match fsx::read_with_meta(&cache) {
+            Ok((old, _)) if old == bytes => return,
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return,
+            _ => {}
         }
+        let _ = fsx::write_atomic(&cache, &bytes);
     }
 
     pub(super) fn reconcile(&mut self, disk: Disk, out: &mut Rescan) {
@@ -276,11 +278,8 @@ impl Project {
         let mut by_dir = HashMap::<PathBuf, ItemId>::new();
         let mut changed = false;
         let mut manuscript = HashSet::new();
-        let mut last: HashMap<_, _> = self
-            .children
-            .iter()
-            .filter_map(|(id, kids)| Some((id.clone(), self.items[kids.last()?].order.clone())))
-            .collect();
+        let mut additions = HashMap::<ItemId, Vec<Item>>::new();
+        let mut misplaced = false;
         for Entry { path, directory, identity, prior } in disk.entries {
             let parent = path.parent().and_then(|p| by_dir.get(p)).cloned();
             if parent.is_none() && path.parent() != Some(&self.root) {
@@ -288,7 +287,10 @@ impl Project {
             }
             let under_manuscript = parent.as_ref().is_some_and(|id| manuscript.contains(id));
             if !directory && under_manuscript && kind_of(&path) != Some(ItemKind::Text) {
-                continue;
+                if prior.is_none() {
+                    continue;
+                }
+                misplaced = true;
             }
             let name = if directory { path.file_name() } else { path.file_stem() }.unwrap();
             let name = naming::title(&name.to_string_lossy());
@@ -303,15 +305,15 @@ impl Project {
                 if loc.path != path || self.items[&id].parent != parent {
                     let loc = Arc::make_mut(&mut self.files).get_mut(&id).unwrap();
                     let it = self.items.get_mut(&id).unwrap();
-                    if it.kind != ItemKind::Root && parent.is_none() {
-                        continue;
-                    }
                     let old = loc.primary();
                     let file = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     if !naming::same_spelling(&file(&loc.path), &file(&path)) {
                         it.title = name;
                     }
                     it.parent = parent;
+                    if under_manuscript && it.kind.is_reference() {
+                        it.toml = it.to_document();
+                    }
                     loc.path = path.clone();
                     loc.record = None;
                     loc.modified = Some(Timestamp::now());
@@ -325,16 +327,14 @@ impl Project {
                 let Some(parent) = parent else { continue };
                 let kind = if directory { ItemKind::Folder } else { kind_of(&path).unwrap() };
                 let id = self.allocate_id(kind);
-                let order = order::between(last.get(&parent).map(String::as_str), None).unwrap_or_else(|| "zz".into());
-                last.insert(parent.clone(), order.clone());
-                let mut it = Item::new(id.clone(), kind, &name, Some(parent), order);
+                let mut it = Item::new(id.clone(), kind, &name, Some(parent.clone()), String::new());
                 if kind == ItemKind::Image {
                     it.image = storage::copied_image(&path);
                 }
                 it.memory_only = false;
                 let loc = Location { path: path.clone(), directory, modified: modified(&path), record: None };
                 Arc::make_mut(&mut self.files).insert(id.clone(), loc);
-                self.items.insert(id.clone(), it);
+                additions.entry(parent).or_default().push(it);
                 changed = true;
                 id
             };
@@ -378,9 +378,37 @@ impl Project {
         }
         if changed {
             self.rebuild_children();
+            for (parent, items) in additions {
+                self.append_discovered(parent, items);
+            }
             self.revision += 1;
             out.tree = true;
             self.write_changed(Operation::journaled(&self.root, "external_tree"), &commands::Touched::default(), &[]);
+            if misplaced {
+                self.recover_invalid_items();
+                self.rebuild_children();
+                self.fill_missing_paths();
+                self.publish_files();
+            }
+        }
+    }
+
+    fn append_discovered(&mut self, parent: ItemId, items: Vec<Item>) {
+        let siblings = self.children.entry(parent).or_default();
+        let last = siblings.last().map(|id| self.items[id].order.as_str());
+        let keys = order::between_many(last, None, items.len()).unwrap_or_else(|| {
+            let mut keys = order::spread(siblings.len() + items.len());
+            let new = keys.split_off(siblings.len());
+            for (id, key) in siblings.iter().zip(keys) {
+                self.items.get_mut(id).unwrap().order = key;
+                Arc::make_mut(&mut self.files).get_mut(id).unwrap().record = None;
+            }
+            new
+        });
+        for (mut item, key) in items.into_iter().zip(keys) {
+            item.order = key;
+            siblings.push(item.id.clone());
+            self.items.insert(item.id.clone(), item);
         }
     }
 }

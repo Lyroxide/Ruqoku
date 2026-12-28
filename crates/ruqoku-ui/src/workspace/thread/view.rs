@@ -11,9 +11,9 @@ use gpui_kit::{
 };
 
 use ruqoku_core::comments::{Comment, Kind};
-use ruqoku_core::doc::{Document, Pos};
-use ruqoku_core::i18n::{self, Lang};
-use ruqoku_core::project::{BodyFile, ItemId, Project, WritingMode, display_title};
+use ruqoku_core::doc::Pos;
+use ruqoku_core::i18n::{self, Lang, quoted};
+use ruqoku_core::project::{ItemId, Project, WritingMode, display_title};
 use ruqoku_editor::actions::{InsertTab, NewParagraph};
 use ruqoku_editor::keymap::context::COMPARE;
 use ruqoku_editor::{EditorEvent, PageBox, Translate, Typeface, Typeset};
@@ -21,7 +21,6 @@ use ruqoku_editor::{EditorEvent, PageBox, Translate, Typeface, Typeset};
 use super::ends::{self, End, Hit, Thread};
 use super::passage::{Page, Passage, Shown};
 use crate::actions::{CloseFind, NextChange, OtherVersion, PreviousChange};
-use crate::inspector::quoted;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
@@ -63,11 +62,6 @@ struct Ahead {
     sought: Option<Sought>,
     hits: Option<Vec<Hit>>,
     _looking: Option<Task<()>>,
-}
-
-enum Text {
-    Open(Document),
-    File(BodyFile),
 }
 
 pub(in crate::workspace) struct ThreadView {
@@ -305,9 +299,7 @@ impl ThreadView {
 
     fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let to = ends::step(self.at, self.threads.len(), forward);
-        if let Some(id) = self.threads.get(to).map(|t| t.id().to_string()) {
-            self.follow(id, window, cx);
-        }
+        self.follow(self.threads[to].id().to_string(), window, cx);
     }
 
     fn choose(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -353,23 +345,12 @@ impl ThreadView {
             Some(i) => drop(order.drain(..i)),
             None => order = vec![sought.doc.clone()],
         }
-        let texts = order.into_iter().map(|id| {
-            let text = match m.open_doc(&id) {
-                Some(open) => Text::Open(open.read(cx).doc().clone()),
-                None => Text::File(p.body_file(&id)),
-            };
-            (id, text)
-        });
-        let texts: Vec<(ItemId, Text)> = texts.collect();
+        let texts: Vec<_> = order.iter().map(|id| (id.clone(), m.text_now(id, cx))).collect();
         let words = sought.words.clone();
         let found = cx.background_spawn(async move {
             let mut hits = Vec::new();
             for (i, (id, text)) in texts.into_iter().enumerate() {
-                let text = match text {
-                    Text::Open(doc) => Some(doc),
-                    Text::File(file) => file.read().map(|b| b.doc).ok(),
-                };
-                if let Some(doc) = text {
+                if let Ok(doc) = text.read() {
                     ends::look(&id, &doc, &words, if i == 0 { from } else { Pos::default() }, &mut hits);
                 }
                 if hits.len() >= ends::MOST {
@@ -431,20 +412,12 @@ impl ThreadView {
             .named(lang.t("thread.back"))
             .child(widgets::key_cap("Esc", c, 20.0).ml_1())
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ThreadEvent::Close)));
-        div()
+        widgets::strip(c, 14.0, 8.0)
             .id("thread-bar")
             .debug_selector(|| "thread-bar".into())
             .role(Role::Group)
             .aria_label(format!("{}　{}", lang.t("comment.kind_foreshadowing"), thread.words()))
-            .flex_none()
-            .flex()
-            .items_center()
             .gap(px(8.0))
-            .px(px(14.0))
-            .py(px(8.0))
-            .border_b_1()
-            .border_color(c.border)
-            .bg(c.bg)
             .ui_body()
             .child(Icon::new(AssetIcon::Sprout).with_size(scale::ICON).flex_none().text_color(c.foreshadowing.line))
             .child(div().flex_none().child(lang.t("comment.kind_foreshadowing")))
@@ -547,7 +520,7 @@ impl ThreadView {
                     ("thread-payoff-failed", "thread-payoff-again")
                 };
                 let again = widgets::button(again)
-                    .named(lang.t("thread.again"))
+                    .named(lang.t("pane.read_again"))
                     .on_click(cx.listener(move |this, _, window, cx| this.read(which, window, cx)))
                     .into_any_element();
                 middle(c).child(widgets::standstill(id, lang.t("thread.failed"), error.clone(), [again], c, cx))
@@ -561,12 +534,15 @@ impl ThreadView {
         let done = thread.planted.note.done() == Some(true);
         let heading = lang.t(if done { "thread.done" } else { "thread.open" });
         let quote = quoted(ends::sought(&thread.planted.note.quote), lang);
-        let why = match &self.ahead.hits {
-            Some(hits) if hits.is_empty() => Some("thread.no_hits"),
-            Some(_) => Some("thread.hits"),
-            None => None,
-        };
-        let why = why.map(|key| lang.t_args(key, &[("quote", &quote)])).unwrap_or_default();
+        let why = self
+            .ahead
+            .hits
+            .as_ref()
+            .map(|hits| {
+                let key = if hits.is_empty() { "thread.no_hits" } else { "thread.hits" };
+                lang.t_args(key, &[("quote", &quote)])
+            })
+            .unwrap_or_default();
         let hits = self.ahead.hits.iter().flatten().enumerate();
         let rows: Vec<AnyElement> = hits.map(|(i, hit)| self.render_hit(i, hit, c, cx).into_any_element()).collect();
         let choose = widgets::button("thread-choose")
@@ -622,21 +598,11 @@ impl Render for ThreadView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         let mode = self.look.mode;
-        let (width, weak) = (self.width.clone(), cx.weak_entity());
-        let probe = canvas(
-            move |bounds, window, _| {
-                let stacked = |w: Option<Pixels>| ends::stacked(w.map(|w| w.as_f32()), mode);
-                let was = stacked(width.replace(Some(bounds.size.width)));
-                if was != stacked(width.get()) {
-                    window.on_next_frame(move |_, cx| {
-                        let _ = weak.update(cx, |_, cx| cx.notify());
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
+        let width = self.width.clone();
+        let probe = widgets::measure(cx.entity_id(), move |bounds, _| {
+            let stacked = |w: Option<Pixels>| ends::stacked(w.map(|w| w.as_f32()), mode);
+            stacked(width.replace(Some(bounds.size.width))) != stacked(width.get())
+        });
         let Some(thread) = self.threads.get(self.at).cloned() else { return div().size_full().bg(c.bg) };
         let stacked = ends::stacked(self.width.get().map(|w| w.as_f32()), mode);
         let pair = div()

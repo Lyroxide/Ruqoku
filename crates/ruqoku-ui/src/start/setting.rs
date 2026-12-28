@@ -2,7 +2,7 @@ use gpui_kit::{App, Div, ParentElement, Styled, div, px};
 
 use ruqoku_core::text::{
     Strictness, grapheme_boundaries, is_hiragana, is_inseparable, is_line_end_prohibited, is_line_start_prohibited,
-    is_space, word_boundaries,
+    word_boundaries,
 };
 use ruqoku_editor::{Tategaki, Typeface, tategaki};
 
@@ -77,12 +77,12 @@ pub(super) fn side_by_side(columns: &[String], hand: &Hand, size: f32, tall: f32
 fn held(before: char, next: char) -> bool {
     is_line_start_prohibited(next, Strictness::Strict)
         || is_line_end_prohibited(before)
-        || is_space(next)
+        || next.is_whitespace()
         || (is_inseparable(before) && is_inseparable(next))
 }
 
 fn joined(before: char, next: char) -> bool {
-    let ended = is_space(before) || matches!(before, '、' | '。' | '！' | '？' | '!' | '?');
+    let ended = before.is_whitespace() || matches!(before, '、' | '。' | '！' | '？' | '!' | '?');
     held(before, next) || (is_hiragana(next) && !ended) || before.is_ascii_digit()
 }
 

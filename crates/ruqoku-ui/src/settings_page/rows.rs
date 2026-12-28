@@ -1,5 +1,7 @@
 use super::*;
 use crate::page::{Stroke, StrokeGroup};
+use crate::theme::{parse_hex, to_hex};
+use gpui_kit::component::color_picker::ColorPickerState;
 
 pub(crate) const GUTTER: f32 = 18.0;
 
@@ -90,8 +92,7 @@ pub(super) fn terms_of(keys: &[&str]) -> Vec<String> {
 }
 
 pub(super) fn matches_terms(q: &str, terms: &[String]) -> bool {
-    let q = q.trim();
-    q.is_empty() || terms.iter().any(|t| fuzzy::contains(q, t))
+    terms.iter().any(|t| fuzzy::contains(q, t))
 }
 
 pub(super) fn mark_found(tab: &str, groups: &mut [Group], q: &str) {
@@ -118,26 +119,56 @@ pub(super) fn f32_changed(a: f32, b: f32) -> bool {
     (a - b).abs() > 1e-4
 }
 
+pub(crate) fn sync_color(picker: &Entity<ColorPickerState>, hex: Option<&str>, window: &mut Window, cx: &mut App) {
+    let current = picker.read(cx).value();
+    match hex.and_then(parse_hex) {
+        Some(color) if current.map(to_hex) != Some(to_hex(color)) => {
+            picker.update(cx, |s, cx| s.set_value(color, window, cx))
+        }
+        None if current.is_some() => picker.update(cx, |s, cx| s.clear_value(window, cx)),
+        _ => {}
+    }
+}
+
+pub(crate) fn move_buttons<V: 'static>(
+    keys: [SharedString; 2],
+    index: usize,
+    count: usize,
+    cx: &Context<V>,
+    shift: impl Fn(&mut V, isize, &mut Context<V>) + Clone + 'static,
+) -> [AnyElement; 2] {
+    let [up, down] = keys;
+    [
+        (up, -1, index == 0, IconName::ArrowUp, "settings.move_up"),
+        (down, 1, index + 1 == count, IconName::ArrowDown, "settings.move_down"),
+    ]
+    .map(|(key, by, disabled, icon, tip)| {
+        let shift = shift.clone();
+        widgets::button(key)
+            .ghost()
+            .disabled(disabled)
+            .on_click(cx.listener(move |this, _, _, cx| shift(this, by, cx)))
+            .icon_tip(icon, cx.t(tip))
+            .into_any_element()
+    })
+}
+
 impl SettingsPage {
     pub(crate) const TEXT_W: f32 = 320.0;
     pub(crate) const NUMBER_W: f32 = 200.0;
 
     pub(crate) const ROW_H: f32 = 52.0;
 
-    pub(crate) fn field(state: &Entity<InputState>) -> Input {
-        widgets::input(state)
-    }
-
     pub(crate) fn group_title(text: String) -> Div {
         div().ui_list().line_height(px(24.0)).pb_2().child(text)
     }
 
     pub(crate) fn card(c: &Chrome, rows: impl IntoIterator<Item = AnyElement>) -> Div {
-        let edge = if c.eink { c.edge } else { c.card_edge };
+        let edge = if c.eink { c.edge } else { c.border };
         let mut card = Self::panel(c).border_color(edge);
         for (i, row) in rows.into_iter().enumerate() {
             if i > 0 {
-                card = card.child(Self::hairline(c));
+                card = card.child(div().flex_none().mx(px(GUTTER)).h(px(1.0)).bg(c.border_faint));
             }
             card = card.child(row);
         }
@@ -145,17 +176,7 @@ impl SettingsPage {
     }
 
     pub(crate) fn panel(c: &Chrome) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .rounded(px(widgets::CONTROL_RADIUS))
-            .border_1()
-            .border_color(c.card_edge)
-            .bg(c.card)
-    }
-
-    pub(crate) fn hairline(c: &Chrome) -> Div {
-        div().flex_none().mx(px(GUTTER)).h(px(1.0)).bg(c.border_faint)
+        div().flex().flex_col().rounded(px(widgets::CONTROL_RADIUS)).border_1().border_color(c.border).bg(c.raised)
     }
 
     pub(crate) fn group(c: &Chrome, title: Option<String>, rows: impl IntoIterator<Item = AnyElement>) -> Div {
@@ -184,11 +205,7 @@ impl SettingsPage {
             }
         });
         let rows = g.entries.into_iter().enumerate().map(|(i, e)| wrap(i, e.element.element));
-        let rows = if g.card {
-            Self::card(c, rows)
-        } else {
-            div().flex().flex_col().gap_6().children(rows)
-        };
+        let rows = if g.card { Self::card(c, rows) } else { div().flex().flex_col().gap_6().children(rows) };
         div().flex().flex_col().children(title).child(rows).into_any_element()
     }
 
@@ -320,7 +337,7 @@ impl SettingsPage {
         on: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
         let options = options.into_iter().map(|(v, label)| (v, label, true));
-        widgets::page_choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
+        widgets::choices(id, options, current, cx, move |this, v, _, cx| on(this, v, cx))
             .justify_end()
             .into_any_element()
     }
@@ -345,18 +362,20 @@ impl SettingsPage {
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        Self::toggle_in(id, name, checked, cx, move |this, v, _, cx| on(this, v, cx))
+        Self::toggle_in(id, name, checked, false, cx, move |this, v, _, cx| on(this, v, cx))
     }
 
     pub(super) fn toggle_in(
         id: &str,
         name: &str,
         checked: bool,
+        disabled: bool,
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let entity = cx.entity().downgrade();
         widgets::switch(SharedString::from(id.to_string()), name.to_string(), checked)
+            .disabled(disabled)
             .on_click(move |v: &bool, window: &mut Window, cx: &mut App| {
                 let v = *v;
                 if let Some(e) = entity.upgrade() {
@@ -367,16 +386,6 @@ impl SettingsPage {
     }
 
     pub(super) fn stepper(
-        id: &str,
-        name: &str,
-        value: String,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, i32, &mut Context<Self>) + Clone + 'static,
-    ) -> AnyElement {
-        Self::stepper_in(id, name, value, false, cx, on)
-    }
-
-    pub(super) fn stepper_in(
         id: &str,
         name: &str,
         value: String,
@@ -441,15 +450,9 @@ impl SettingsPage {
         terms.extend(options.iter().map(|(_, label)| label.clone()));
         let write_reset = write.clone();
         let control = Self::choice(id, options, current, cx, move |this, v, cx| this.set(cx, |s| write(s, v)));
-        let element = Self::row_with_reset(
-            c,
-            id,
-            cx.t(key),
-            control,
-            current != default,
-            cx,
-            move |this, _, cx| this.set(cx, |s| write_reset(s, default)),
-        );
+        let element = Self::row_with_reset(c, id, cx.t(key), control, current != default, cx, move |this, _, cx| {
+            this.set(cx, |s| write_reset(s, default))
+        });
         Entry { terms, element }
     }
 
@@ -465,15 +468,9 @@ impl SettingsPage {
         let name = cx.t(key);
         let write_reset = write.clone();
         let control = Self::toggle(id, &name, on, cx, move |this, v, cx| this.set(cx, |s| write(s, v)));
-        let element = Self::row_with_reset(
-            c,
-            id,
-            name,
-            control,
-            on != default,
-            cx,
-            move |this, _, cx| this.set(cx, |s| write_reset(s, default)),
-        );
+        let element = Self::row_with_reset(c, id, name, control, on != default, cx, move |this, _, cx| {
+            this.set(cx, |s| write_reset(s, default))
+        });
         Entry { terms: terms_of(&[key]), element }
     }
 
@@ -489,7 +486,7 @@ impl SettingsPage {
         reset: impl Fn(&mut AppSettings) + 'static,
     ) -> Entry {
         let name = cx.t(key);
-        let control = Self::stepper(id, &name, value, cx, move |this, d, cx| this.set(cx, |s| write(s, d)));
+        let control = Self::stepper(id, &name, value, false, cx, move |this, d, cx| this.set(cx, |s| write(s, d)));
         let element =
             Self::row_with_reset(c, id, name, control, changed, cx, move |this, _, cx| this.set(cx, |s| reset(s)));
         Entry { terms: terms_of(&[key]), element }

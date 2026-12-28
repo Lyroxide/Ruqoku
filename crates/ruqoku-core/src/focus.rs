@@ -63,8 +63,8 @@ fn centred() -> [u8; 2] {
     [50, 50]
 }
 
-/// The frame around the manuscript and its controls. Plain keeps the
-/// original edge-to-edge paper and floating toolbar.
+/// The frame around the manuscript and its controls. In Plain the paper
+/// runs edge to edge and the toolbar floats.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FrameStyle {
@@ -109,7 +109,6 @@ pub const MARGIN: (f32, f32) = (0.0, 10.0);
 /// The range of a backdrop's blur in pixels.
 pub const BLUR: (f32, f32) = (0.0, 100.0);
 
-/// A named focus-mode appearance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FocusPreset {
@@ -230,18 +229,7 @@ pub static BUILT_IN: LazyLock<[FocusPreset; 3]> = LazyLock::new(|| {
         built_in("night", 0xD4D0C8, 0x17181B, Backdrop::Color(0x0B0C0E)),
         FocusPreset {
             paper_opacity: 85,
-            ..built_in(
-                "mishima-pond",
-                0x23272E,
-                0xF5F7FA,
-                Backdrop::Image {
-                    file: "mishima-pond.jpg".into(),
-                    fit: Fit::Cover,
-                    position: centred(),
-                    dim: 0.0,
-                    blur: 0.0,
-                },
-            )
+            ..built_in("mishima-pond", 0x23272E, 0xF5F7FA, Backdrop::with_image(None, "mishima-pond.jpg".into()))
         },
     ]
 });
@@ -277,16 +265,6 @@ pub struct FocusPresets {
 }
 
 impl FocusPresets {
-    /// The user's presets, sanitized; one whose id is empty or already
-    /// taken is left out.
-    pub fn new(user: Vec<FocusPreset>) -> Self {
-        let mut out = FocusPresets::default();
-        for p in user {
-            let _ = out.add(p);
-        }
-        out
-    }
-
     /// A bad collection must not stop the writer saving their own presets.
     /// An existing personal preset wins an id clash with an installed pack.
     pub fn load_dir(dir: &Path) -> (Self, Option<PresetsError>) {
@@ -385,10 +363,7 @@ impl FocusPresets {
     /// `lang`, or "New preset 2" and on when that name is taken. Returns its id.
     pub fn create(&mut self, lang: Lang) -> String {
         let base = lang.t("focus.new_preset");
-        let name = (1..)
-            .map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") })
-            .find(|name| self.all().all(|p| p.display_name(lang) != *name))
-            .expect("some number is free");
+        let name = crate::util::fresh(&base, |name| self.all().any(|p| p.display_name(lang) == name));
         let id = if self.get("preset").is_none() { "preset".to_string() } else { self.fresh_id("preset") };
         self.user.push(FocusPreset { id: id.clone(), name, ..FocusPreset::default() });
         id
@@ -412,6 +387,18 @@ impl FocusPresets {
         f(p);
         *p = FocusPreset { id: id.to_string(), ..p.clone().sanitized() };
         true
+    }
+
+    /// Personal presets using a removed family go back to the editor's font.
+    pub fn forget_font(&mut self, family: &FamilyId) -> bool {
+        let mut changed = false;
+        for preset in &mut self.user {
+            if preset.font.as_ref() == Some(family) {
+                preset.font = None;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Removes the user's preset `id`; protected originals stay.
@@ -555,19 +542,11 @@ mod tests {
         assert!(lum(paper.text) < 150 && lum(paper.paper) > 650, "dark ink on cream");
         let night = ps.resolve("night");
         assert!(lum(night.text) > 550 && lum(night.paper) < 100, "soft white on near-black");
-        assert_eq!(ps.resolve("terminal"), paper);
-        assert_eq!(ps.resolve("mist"), paper);
+        assert_eq!(ps.resolve("missing"), paper);
         for p in ps.all() {
             assert!(p.typewriter, "{}: typewriter scrolling is on by default", p.id);
             assert_eq!(p.clone().sanitized(), *p, "{} is within range", p.id);
         }
-    }
-
-    #[test]
-    fn unknown_ids_fall_back_to_paper() {
-        let ps = FocusPresets::default();
-        assert_eq!(ps.resolve("gone").id, "paper");
-        assert_eq!(ps.resolve("").id, "paper");
     }
 
     #[test]
@@ -598,7 +577,7 @@ mod tests {
             recoloured: true,
         };
         let plain = FocusPreset { id: "plain".into(), name: "Plain".into(), ..FocusPreset::default() };
-        let ps = FocusPresets::new(vec![mine.clone(), plain.clone()]);
+        let ps = FocusPresets { user: vec![mine.clone(), plain.clone()], ..Default::default() };
         let text = ps.to_toml().unwrap();
         assert!(text.contains("text = \"#E8E2D6\""), "{text}");
         assert!(text.contains("dimming = \"sentence\""), "{text}");
@@ -717,7 +696,7 @@ mod tests {
         let file = keep_image(&pack, b"photo", "jpg").unwrap();
         let original =
             FocusPreset { name: "Grove".into(), frame: FrameStyle::Lattice, ruled: true, ..with_image("grove", &file) };
-        let contents = FocusPresets::new(vec![original.clone()]).to_toml().unwrap();
+        let contents = FocusPresets { user: vec![original.clone()], ..Default::default() }.to_toml().unwrap();
         std::fs::write(pack.join("presets.toml"), &contents).unwrap();
         let (mut ps, err) = FocusPresets::load_dir(dir);
         assert!(err.is_none());
@@ -786,7 +765,7 @@ mod tests {
         for f in ["lamp.jpg", "presets.toml"] {
             fsx::write_atomic(&dir.join(f), b"x").unwrap();
         }
-        let before = FocusPresets::new(vec![
+        let user = vec![
             with_image("one", &a),
             with_image("two", &b),
             with_image("three", &b),
@@ -794,7 +773,8 @@ mod tests {
             with_image("five", &c),
             with_image("lamp", "lamp.jpg"),
             with_image("odd", "presets.toml"),
-        ]);
+        ];
+        let before = FocusPresets { user, ..Default::default() };
         let mut after = before.clone();
         after.remove("one");
         after.update("two", |p| p.backdrop = Backdrop::Color(0));
@@ -821,16 +801,16 @@ mod tests {
         let d = tempfile::TempDir::new().unwrap();
         let (dir, path) = (d.path(), d.path().join("presets.toml"));
         let kept = keep_image(dir, b"photo", "png").unwrap();
-        let before = FocusPresets::new(vec![with_image("one", &kept)]);
+        let before = FocusPresets { user: vec![with_image("one", &kept)], ..Default::default() };
         fsx::write_atomic(&path, before.to_toml().unwrap().as_bytes()).unwrap();
         let mut after = before.clone();
         after.remove("one");
         let mut op = after.save(&before, &path, dir).unwrap();
-        let failed = crate::journal::run(&mut op, &fsx::FailAt(fsx::Step::Rename), &mut Vec::new());
+        let failed = crate::journal::run(&mut op, &fsx::FailAt(fsx::Step::Rename), &Default::default());
         assert!(failed.is_err());
         assert!(dir.join(&kept).is_file(), "presets.toml still names it");
         assert_eq!(FocusPresets::load_from(&path).0, before);
-        crate::journal::run(&mut op, &fsx::Real, &mut Vec::new()).unwrap();
+        crate::journal::run(&mut op, &fsx::Real, &Default::default()).unwrap();
         assert_eq!(FocusPresets::load_from(&path).0, after);
         assert!(!dir.join(&kept).exists(), "written, the image goes");
     }

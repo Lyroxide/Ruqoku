@@ -12,6 +12,7 @@ struct AliasFields {
 
 pub(super) struct NamesState {
     of: Option<ItemId>,
+    original: PageNames,
     reading: Entity<InputState>,
     ruby: bool,
     aliases: Vec<AliasFields>,
@@ -22,7 +23,13 @@ impl NamesState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Inspector>) -> NamesState {
         let reading = cx.new(|cx| InputState::new(window, cx));
         let _sub = cx.subscribe_in(&reading, window, Inspector::on_name_field);
-        NamesState { of: None, reading, ruby: false, aliases: Vec::new(), _sub }
+        NamesState { of: None, original: PageNames::default(), reading, ruby: false, aliases: Vec::new(), _sub }
+    }
+
+    fn fields_changed(&self, names: &PageNames) -> bool {
+        names.reading != self.original.reading
+            || names.ruby != self.original.ruby
+            || names.aliases != self.original.aliases
     }
 
     fn fields(&self) -> impl Iterator<Item = &Entity<InputState>> {
@@ -76,21 +83,19 @@ impl Inspector {
             let fields = self.alias_fields(window, cx);
             self.names.aliases.push(fields);
         }
-        let fields: Vec<_> = self.alias_inputs();
-        for ((text, reading), alias) in fields.iter().zip(&names.aliases) {
-            put(text, &alias.text, window, cx);
-            put(reading, alias.reading.as_deref().unwrap_or(""), window, cx);
-        }
         for (fields, alias) in self.names.aliases.iter_mut().zip(&names.aliases) {
+            put(&fields.text, &alias.text, window, cx);
+            put(&fields.reading, alias.reading.as_deref().unwrap_or(""), window, cx);
             fields.ruby = alias.ruby;
         }
+        self.names.original = names;
     }
 
     fn alias_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AliasFields {
         let text = cx.new(|cx| InputState::new(window, cx));
         let reading = cx.new(|cx| InputState::new(window, cx));
         let _subs = [
-            widgets::placeholder(&text, "inspector.alias_hint", window, cx),
+            widgets::placeholder(&text, "inspector.alias", window, cx),
             widgets::placeholder(&reading, "inspector.reading_hint", window, cx),
             cx.subscribe_in(&text, window, Self::on_name_field),
             cx.subscribe_in(&reading, window, Self::on_name_field),
@@ -120,12 +125,16 @@ impl Inspector {
             aliases: aliases.collect(),
         };
         let names = names.tidy();
-        if names != now {
-            self.set_meta(MetaChange::Names(names), cx);
+        if names != now && self.names.fields_changed(&names) {
+            if self.names.fields_changed(&now) {
+                self.refused(StoreError::Changed, cx);
+                self.names.of = None;
+            } else {
+                self.names.original = names.clone();
+                self.set_meta(MetaChange::Names(names), cx);
+            }
         }
-        if !self.names_focused(window, cx) {
-            self.sync_names(window, cx);
-        }
+        self.sync_names(window, cx);
     }
 
     fn set_ruby(&mut self, alias: Option<usize>, on: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -184,7 +193,7 @@ impl Inspector {
             .selected(on)
             .toggled(on)
             .when(on, |b| b.bg(c.selected))
-            .text_color(if on { widgets::chosen_ink(c) } else { widgets::off_ink(c) })
+            .text_color(if on { c.selected_ink } else { c.muted })
             .accessibility_label(tip.clone())
             .on_click(cx.listener(move |this, _, window, cx| this.set_ruby(alias, !on, window, cx)))
             .tip(tip)
@@ -231,7 +240,7 @@ impl Inspector {
                     .min_w_0()
                     .ui_small()
                     .line_height(px(20.0))
-                    .text_color(widgets::label_ink(c))
+                    .text_color(c.muted)
                     .child(switch_label.clone()),
             )
             .child(
@@ -261,7 +270,7 @@ impl Inspector {
             .flex()
             .flex_col();
         if !self.names.aliases.is_empty() {
-            let name = div().ui_small().line_height(px(20.0)).text_color(widgets::label_ink(c));
+            let name = div().ui_small().line_height(px(20.0)).text_color(c.muted);
             aliases = aliases.child(name.min_h(px(26.0)).pt(px(5.0)).child(lang.t("inspector.aliases")));
         }
         for (i, a) in self.names.aliases.iter().enumerate() {

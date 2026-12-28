@@ -12,9 +12,8 @@ pub const DEPTHS: usize = 6;
 pub const MET: u8 = 4;
 
 /// The days shown: the year up to today, or a whole year of the calendar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Span {
-    #[default]
     PastYear,
     Year(i32),
 }

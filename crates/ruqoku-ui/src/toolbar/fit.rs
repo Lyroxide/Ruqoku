@@ -133,6 +133,10 @@ impl Ruler {
         self.measure(text, scale::BODY)
     }
 
+    pub(crate) fn list(&self, text: &str) -> f32 {
+        self.measure(text, scale::LIST)
+    }
+
     pub(crate) fn small(&self, text: &str) -> f32 {
         self.measure(text, scale::SMALL)
     }

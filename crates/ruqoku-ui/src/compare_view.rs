@@ -171,7 +171,6 @@ impl CompareView {
         let Shown::Ready(r) = &mut self.shown else { return };
         let Restore::Opening(k) = r.restore else { return };
         let error = match ev {
-            ProjectEvent::Loaded(id, error) if *id == self.item => error,
             ProjectEvent::BatchLoaded(items) => {
                 let Some((_, error)) = items.iter().find(|(id, _)| *id == self.item) else { return };
                 error
@@ -327,7 +326,6 @@ impl CompareView {
         self.ready().map(|r| r.net)
     }
 
-    /// Why the texts could not be compared.
     pub fn failure(&self) -> Option<&str> {
         match &self.shown {
             Shown::Failed(e) => Some(e),
@@ -339,8 +337,6 @@ impl CompareView {
         self.focus.contains_focused(window, cx)
     }
 
-    /// Shows the comparison inline or side by side, at the current
-    /// change.
     pub fn present(&mut self, presentation: ComparePresentation, window: &mut Window, cx: &mut Context<Self>) {
         if self.presentation == presentation {
             return;
@@ -376,7 +372,7 @@ impl CompareView {
         let p = m.project();
         (ready.restore == Restore::Available
             && p.is_document(&self.item)
-            && !p.is_locked(&self.item)
+            && p.can_rewrite(&self.item).is_ok()
             && !p.queue().conflicts().contains(&p.text_path(&self.item))
             && m.open_doc(&self.item).is_none_or(|doc| doc.read(cx).buffer().is_editable()))
             .then_some(k)
@@ -418,8 +414,10 @@ impl CompareView {
 
 fn named(s: &SnapshotInfo, lang: Lang) -> String {
     let title = snapshot_title(s, lang);
-    let Some(taken) = s.taken.filter(|t| !title.contains(&lang.format_timestamp(*t))) else { return title };
-    lang.t_args("compare.snapshot", &[("snapshot", &title), ("when", &lang.format_timestamp_short(taken))])
+    if title.contains(&lang.format_timestamp(s.taken)) {
+        return title;
+    }
+    lang.t_args("compare.snapshot", &[("snapshot", &title), ("when", &lang.format_timestamp_short(s.taken))])
 }
 
 fn net_text(lang: Lang, net: i64) -> String {
@@ -434,7 +432,7 @@ impl CompareView {
     fn close_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         widgets::bar_icon("compare-close")
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-            .icon_tip(IconName::Close, cx.t("compare.close"))
+            .icon_tip(IconName::Close, cx.t("common.close"))
     }
 
     fn render_bar(&self, r: &Ready, bar: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -539,21 +537,13 @@ impl Render for CompareView {
             None => lang.t_args("compare.against", &[("older", &older)]),
             Some(newer) => lang.t_args("compare.between", &[("older", &older), ("newer", newer)]),
         };
-        let bar = div()
+        let bar = widgets::strip(&c, 12.0, 7.0)
             .id("compare-header")
             .debug_selector(|| "compare-header".into())
             .role(Role::Group)
             .aria_label(what)
-            .flex_none()
-            .flex()
             .flex_wrap()
-            .items_center()
             .gap(px(6.0))
-            .px(px(12.0))
-            .py(px(7.0))
-            .border_b_1()
-            .border_color(c.border)
-            .bg(c.bg)
             .ui_body();
         let middle = || div().flex_1().min_h_0().flex().items_center().justify_center().bg(c.surround);
         let (bar, body) = match &self.shown {

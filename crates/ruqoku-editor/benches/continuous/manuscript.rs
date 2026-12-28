@@ -187,18 +187,27 @@ impl Gen {
 }
 
 mod epub {
+    use std::io::{Cursor, Read};
+
     use super::Work;
     use ruqoku_core::doc::{Mark, Paragraph, Span, SpanKind};
 
     pub fn work(zip: &[u8]) -> Option<Work> {
-        let files = unzip(zip, |name| {
-            let file = name.rsplit('/').next().unwrap_or(name);
-            name.contains("xhtml/")
-                && file.strip_suffix(".xhtml").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
-        })?;
+        let mut archive = zip::ZipArchive::new(Cursor::new(zip)).ok()?;
         let mut title = None;
         let mut paras = Vec::new();
-        for (_, data) in files {
+        let mut data = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).ok()?;
+            let name = entry.name().ok()?;
+            let file = name.rsplit('/').next()?;
+            if !name.contains("xhtml/")
+                || !file.strip_suffix(".xhtml").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            {
+                continue;
+            }
+            data.clear();
+            entry.read_to_end(&mut data).ok()?;
             let xhtml = String::from_utf8_lossy(&data);
             title = title.or_else(|| between(&xhtml, "<title>", "</title>").map(text));
             Reader::default().read(&xhtml, &mut paras);
@@ -215,40 +224,6 @@ mod epub {
     fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
         let start = s.find(open)? + open.len();
         Some(&s[start..start + s[start..].find(close)?])
-    }
-
-    fn unzip(zip: &[u8], keep: impl Fn(&str) -> bool) -> Option<Vec<(String, Vec<u8>)>> {
-        let u16_at = |at: usize| zip.get(at..at + 2).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])));
-        let u32_at = |at: usize| zip.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-        // The end of central directory record, after which only a comment comes.
-        let last = zip.len().checked_sub(22)?;
-        let end = (last.saturating_sub(0xffff)..=last).rev().find(|&i| u32_at(i) == Some(0x0605_4b50))?;
-        let (count, mut at) = (u16_at(end + 10)?, u32_at(end + 16)?);
-        let mut files = Vec::new();
-        for _ in 0..count {
-            if u32_at(at)? != 0x0201_4b50 {
-                return None;
-            }
-            let (method, size, local) = (u16_at(at + 10)?, u32_at(at + 20)?, u32_at(at + 42)?);
-            let (name, extra, comment) = (u16_at(at + 28)?, u16_at(at + 30)?, u16_at(at + 32)?);
-            let name_str = String::from_utf8_lossy(zip.get(at + 46..at + 46 + name)?).into_owned();
-            at += 46 + name + extra + comment;
-            if !keep(&name_str) {
-                continue;
-            }
-            if u32_at(local)? != 0x0403_4b50 {
-                return None;
-            }
-            let start = local + 30 + u16_at(local + 26)? + u16_at(local + 28)?;
-            let data = zip.get(start..start + size)?;
-            let data = match method {
-                0 => data.to_vec(),
-                8 => miniz_oxide::inflate::decompress_to_vec(data).ok()?,
-                _ => return None,
-            };
-            files.push((name_str, data));
-        }
-        Some(files)
     }
 
     fn text(s: &str) -> String {

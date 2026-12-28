@@ -1,11 +1,10 @@
-use super::details::wide;
+use super::details::{carry, let_go, wide};
 use super::*;
-use gpui_kit::{ScrollDelta, ScrollEvent};
 use ruqoku_core::search::Field;
 use ruqoku_ui::actions::{ToggleInspector, ToggleLockPane};
 use ruqoku_ui::search::SearchPanel;
 
-fn write_notes(f: &Fixture, id: &ItemId, notes: &str) {
+pub(super) fn write_notes(f: &Fixture, id: &ItemId, notes: &str) {
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     p.save_plain(id, TextKind::Notes, notes);
     p.queue().flush(Duration::from_secs(5)).unwrap();
@@ -40,9 +39,7 @@ fn look_for(cx: &mut TestAppContext, win: &Win, words: &str) {
 
 #[gpui::test]
 fn f3_goes_past_a_memo_and_leaves_the_scene_where_it_is(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と犬", "犬と鳥");
+    let f = fixture_with(cx, "猫と犬", "犬と鳥");
     write_notes(&f, &f.b, "猫の名前");
     let c = add_scene(&f, "C", "鳥と猫");
     let win = wide(cx, &f);
@@ -50,9 +47,7 @@ fn f3_goes_past_a_memo_and_leaves_the_scene_where_it_is(cx: &mut TestAppContext)
     look_for(cx, &win, "猫");
     assert_eq!(selected(cx, &pane), ((0, 0), (0, 3)));
 
-    win.focus_pane(cx, 0);
-    win.press(cx, "f3");
-    win.settle(cx);
+    find_next(cx, &win, 0);
     assert!(win.shown(cx, "slip-0"), "the memo comes onto the page");
     assert_eq!((win.items(cx), win.inspected(cx)), (vec![Some(f.a.clone())], vec![f.a.clone()]));
     assert_eq!(selected(cx, &pane), ((0, 0), (0, 3)));
@@ -72,14 +67,11 @@ fn f3_goes_past_a_memo_and_leaves_the_scene_where_it_is(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_locked_scene_stays_when_the_search_goes_on_from_a_memo(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "犬", "犬と鳥");
+    let f = fixture_with(cx, "犬", "犬と鳥");
     write_notes(&f, &f.b, "猫の名前");
     let c = add_scene(&f, "C", "鳥と猫");
     let win = wide(cx, &f);
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleLockPane), cx));
-    win.settle(cx);
+    win.dispatch_and_settle(cx, ToggleLockPane);
     assert!(win.pane(cx, 0).read_with(cx, |p, _| p.is_locked()));
     look_for(cx, &win, "猫");
     assert!(win.shown(cx, "slip-0"));
@@ -95,9 +87,7 @@ fn a_locked_scene_stays_when_the_search_goes_on_from_a_memo(cx: &mut TestAppCont
 
 #[gpui::test]
 fn f3_goes_from_a_memo_to_the_next_past_a_text_that_was_not_searched(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "鳥と猫", "犬と鳥");
+    let f = fixture_with(cx, "鳥と猫", "犬と鳥");
     write_notes(&f, &f.b, "猫の名前");
     let c = add_scene(&f, "C", "犬");
     write_notes(&f, &c, "猫の餌");
@@ -107,7 +97,7 @@ fn f3_goes_from_a_memo_to_the_next_past_a_text_that_was_not_searched(cx: &mut Te
     win.press(cx, "ctrl-shift-f");
     win.settle(cx);
     for chip in ["title", "text", "synopsis", "keywords"] {
-        win.click_on(cx, Box::leak(format!("search-field-search.field.{chip}").into_boxed_str()));
+        win.click_on(cx, format!("search-field-search.field.{chip}").leak());
     }
     look_for(cx, &win, "猫");
     assert_eq!(at(cx), Some(f.b.clone()));
@@ -122,10 +112,28 @@ fn f3_goes_from_a_memo_to_the_next_past_a_text_that_was_not_searched(cx: &mut Te
 }
 
 #[gpui::test]
+fn f3_visits_each_memo_of_one_item_before_the_next_item(cx: &mut TestAppContext) {
+    let f = fixture_with(cx, "朝", "晩");
+    write_notes(&f, &f.b, &["祖父一", "祖父二", "祖父三"].join(ruqoku_core::memos::SEPARATOR));
+    let c = add_scene(&f, "C", "昼");
+    write_notes(&f, &c, "祖父四");
+    let win = wide(cx, &f);
+    look_for(cx, &win, "祖父");
+    let search = search_panel(cx, &win);
+    assert!(win.shown(cx, "slip-0"));
+    for slip in ["slip-1", "slip-2"] {
+        find_next(cx, &win, 0);
+        assert!(win.shown(cx, slip), "{slip}");
+        assert_eq!(search.read_with(cx, |s, _| s.chosen_item()), Some(f.b.clone()));
+    }
+    find_next(cx, &win, 0);
+    assert_eq!(search.read_with(cx, |s, _| s.chosen_item()), Some(c));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn f3_looks_for_what_the_panel_looks_for_now(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と犬と猫と犬", "鳥");
+    let f = fixture_with(cx, "猫と犬と猫と犬", "鳥");
     let win = open(cx, &f.root);
     look_for(cx, &win, "猫");
     let (pane, search) = (win.pane(cx, 0), search_panel(cx, &win));
@@ -147,9 +155,7 @@ fn f3_looks_for_what_the_panel_looks_for_now(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn f3_passes_over_a_text_the_panel_looks_in_no_more(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と猫と猫", "犬");
+    let f = fixture_with(cx, "猫と猫と猫", "犬");
     write_notes(&f, &f.b, "猫の名前");
     let win = wide(cx, &f);
     let note = win.project(cx).update(cx, |m, cx| {
@@ -182,9 +188,7 @@ fn f3_passes_over_a_text_the_panel_looks_in_no_more(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn f3_goes_first_to_what_else_was_found_in_the_scene_shown(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と猫", "犬");
+    let f = fixture_with(cx, "猫と猫", "犬");
     write_notes(&f, &f.a, "猫の餌");
     write_notes(&f, &f.b, "猫の名前");
     let win = wide(cx, &f);
@@ -275,11 +279,7 @@ fn a_match_in_the_text_opens_as_text_where_a_board_was_left(cx: &mut TestAppCont
 
 #[gpui::test]
 fn how_words_are_looked_for_goes_along_when_the_range_changes(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "a1とA2", "a[12]");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, win) = story(cx, "a1とA2", "a[12]");
     let (pane, search) = (win.pane(cx, 0), search_panel(cx, &win));
     let here = |cx: &mut TestAppContext| find_count(cx, &pane).map(|(_, n)| n);
     let found = |cx: &mut TestAppContext| {
@@ -317,8 +317,7 @@ fn a_memo_that_is_found_is_shown_on_its_card_while_that_is_in_sight(cx: &mut Tes
     assert!(win.shown(cx, "memo-0") && !win.shown(cx, "slip-0"));
     assert!(win.ws.read_with(cx, |ws, _| ws.memos_out().is_empty()));
 
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleInspector), cx));
-    win.settle(cx);
+    win.dispatch_and_settle(cx, ToggleInspector);
     let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
     win.with(cx, |_, cx| search.update(cx, |s, cx| s.step(true, cx)));
     win.settle(cx);
@@ -343,7 +342,7 @@ fn at_the_collections(cx: &mut TestAppContext, width: f32, height: f32) -> (temp
     win.click_on(cx, "spine-collections");
     win.wait(cx, 400);
     win.settle(cx);
-    (dir, win, Box::leak(format!("portrait-{person}").into_boxed_str()))
+    (dir, win, selector("portrait", &person))
 }
 
 #[gpui::test]
@@ -362,11 +361,7 @@ fn the_portraits_under_the_collections_can_be_seen_in_a_low_window(cx: &mut Test
     let position = win.bounds_of(cx, "project-cover").center();
     win.point_at(cx, position.x.as_f32(), position.y.as_f32());
     for _ in 0..30 {
-        win.with(cx, |w, cx| {
-            let delta = ScrollDelta::Pixels(point(px(0.0), px(-60.0)));
-            w.dispatch_event(ScrollEvent { position, delta, ..Default::default() }.to_platform_input(), cx);
-            frame(w, cx);
-        });
+        wheel(cx, &win, (position.x.as_f32(), position.y.as_f32()));
     }
     let floor = win.bounds_of(cx, "tree").bottom();
     assert!(win.bounds_of(cx, portrait).bottom() <= floor, "and the rest is scrolled to");
@@ -390,21 +385,8 @@ fn the_line_between_two_panes_is_pulled_from_either_side(cx: &mut TestAppContext
             (if beside { second.left() } else { second.top() }).as_f32() - 1.0
         };
         let pull = |cx: &mut TestAppContext, from: f32, to: f32| {
-            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-            win.with(cx, |w, cx| {
-                let position = spot(from);
-                let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-                w.dispatch_event(down.to_platform_input(), cx);
-                frame(w, cx);
-                for along in [(from + to) / 2.0, to] {
-                    let moved = MouseMoveEvent { position: spot(along), pressed_button: Some(button), modifiers };
-                    w.dispatch_event(moved.to_platform_input(), cx);
-                    frame(w, cx);
-                }
-                let up = MouseUpEvent { button, position: spot(to), modifiers, click_count: 1 };
-                w.dispatch_event(up.to_platform_input(), cx);
-            });
-            win.settle(cx);
+            carry(cx, &win, spot(from), spot(to));
+            let_go(cx, &win, spot(to));
         };
 
         let start = line(cx);

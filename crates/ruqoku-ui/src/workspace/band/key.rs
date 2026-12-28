@@ -101,7 +101,6 @@ impl Band {
             .max_h((room.height - px(height + 2.0 * AWAY)).max(px(0.0)));
         let veil = div()
             .id("band-key-backdrop")
-            .debug_selector(|| "band-key-backdrop".into())
             .occlude()
             .relative()
             .w(room.width)
@@ -135,7 +134,6 @@ impl Band {
             let words = div().flex_1().min_w_0().child(words);
             div().flex().items_center().gap(px(12.0)).child(piece(sample, c)).child(words)
         });
-        let marks: Vec<Div> = marks.collect();
         let leaf = book.is_some_and(|b| !b.plan.whole).then(|| {
             div().ui_small().text_color(c.muted).child(lang.t("band.key_laid_open"))
         });
@@ -149,7 +147,6 @@ impl Band {
         });
         let heading = |key: &str| widgets::section_label(lang.t(key), c);
         let look = widgets::text_link("band-key-look", lang.t("band.key_look"), c)
-            .debug_selector(|| "band-key-look".into())
             .ui_small()
             .mr(px(-6.0))
             .on_click(cx.listener(|b, _, window, cx| {
@@ -161,7 +158,6 @@ impl Band {
                 b.close_key(window, cx, |ws, window, cx| ws.toggle_statistics(window, cx));
             }));
         let targets = widgets::text_link("band-key-targets", lang.t("stats.configure_targets"), c)
-            .debug_selector(|| "band-key-targets".into())
             .on_click(cx.listener(|b, _, window, cx| {
                 b.close_key(window, cx, |_, _, cx| cx.emit(WorkspaceEvent::OpenTargets));
             }));

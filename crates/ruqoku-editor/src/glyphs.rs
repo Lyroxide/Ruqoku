@@ -1,12 +1,11 @@
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::{
     App, Bounds, FontId, Hsla, Pixels, Point, SharedString, TextAlign, TextRun, Window, font, outline, point, px,
 };
+use ruqoku_text::GlyphKind;
 use ruqoku_text::layout::{Layer, PGlyph, ParagraphLayout};
-use ruqoku_text::{FaceId, GlyphKind};
 
 use crate::config::{self, EditorConfig};
 
@@ -34,13 +33,12 @@ pub(crate) trait Place {
     }
 }
 
-pub(crate) struct GlyphCtx<'a, P> {
+pub(crate) struct GlyphCtx<P> {
     pub place: P,
     pub cull: Bounds<Pixels>,
-    pub fonts: &'a HashMap<FaceId, FontId>,
 }
 
-impl<P: Place> GlyphCtx<'_, P> {
+impl<P: Place> GlyphCtx<P> {
     pub fn lines_in_view(&self, l: &ParagraphLayout, pb: f32) -> Range<usize> {
         let Some((from, to)) = self.place.block_range(self.cull) else { return 0..l.lines.len() };
         let down = |block: f32| ((block - pb) / l.pitch.max(1.0)).max(0.0);
@@ -71,7 +69,7 @@ pub(crate) fn emit_glyphs<P: Place>(
                     if !c.cull.contains(&o) {
                         continue;
                     }
-                    let font = c.fonts.get(&g.face).copied();
+                    let font = config::font_id(cx, g.face);
                     out.push(Draw::Glyph { origin: o, font, glyph: g.glyph, size: g.size, color: color(g) });
                 }
                 GlyphKind::Sideways => {
@@ -232,7 +230,7 @@ mod tests {
         let chunk = "｜漢字《かんじ》と《《強調》》と😀👍🏽と𠮷野とabcと\u{E000}とcombining e\u{0301}。";
         let long = notation::read_paragraph(&chunk.repeat(20));
         let empty = notation::read_paragraph("");
-        let chain = engine.fonts.chain(&ruqoku_core::font::FamilyId::default(), None, 400);
+        let chain = engine.fonts.chain(&ruqoku_core::font::FamilyId::default(), 400);
         for mode in [WritingMode::Vertical, WritingMode::Horizontal] {
             let st = Style {
                 mode,
@@ -255,18 +253,15 @@ mod tests {
                     } else {
                         Bounds::from_corners(point(px(-40.0), px(b0)), point(px(300.0), px(b1)))
                     };
-                    let fonts = HashMap::new();
                     let (mut culled, mut plain) = (Vec::new(), Vec::new());
                     cx.update(|cx| {
                         let ctx_culled = GlyphCtx {
                             place: TestPlace { vertical: mode == WritingMode::Vertical, lift: 2.0, cull_block: Some((b0, b1)) },
                             cull,
-                            fonts: &fonts,
                         };
                         let ctx_plain = GlyphCtx {
                             place: TestPlace { vertical: mode == WritingMode::Vertical, lift: 2.0, cull_block: None },
                             cull,
-                            fonts: &fonts,
                         };
                         emit_glyphs(&mut culled, &layout, pb, |_| Hsla::default(), &ctx_culled, cx);
                         emit_glyphs(&mut plain, &layout, pb, |_| Hsla::default(), &ctx_plain, cx);

@@ -53,7 +53,6 @@ pub(super) struct Passage {
     pub bounds: Bounds<Pixels>,
 }
 
-#[derive(Clone)]
 struct Shown {
     notes: Vec<NoteId>,
     folded: bool,
@@ -113,9 +112,9 @@ impl Topic {
 
     fn name(self, cx: &App) -> SharedString {
         let name = match self {
-            Topic::Synopsis => cx.t("head_notes.synopsis"),
+            Topic::Synopsis => cx.t("inspector.synopsis"),
             Topic::Revision => cx.t("head_notes.tag_revision"),
-            Topic::Foreshadowing => cx.t("head_notes.foreshadowing"),
+            Topic::Foreshadowing => cx.t("inspector.kind_foreshadowing"),
             Topic::Link => cx.t("head_notes.tag_link"),
             Topic::Illustration => cx.t("head_notes.tag_illustration"),
         };
@@ -179,9 +178,6 @@ impl Note {
 }
 
 fn flowed(text: &str) -> SharedString {
-    if !text.trim().contains('\n') {
-        return SharedString::from(text.trim().to_owned());
-    }
     let mut out = String::with_capacity(text.len());
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Some(last) = out.chars().last() {
@@ -409,7 +405,12 @@ impl EditorView {
     }
 
     fn light(&mut self, cx: &App) {
-        let there = |o: &Over| self.heads.shown.iter().any(|s| s.notes[0] == o.first_note && s.notes.contains(o.lit()));
+        let there = |o: &Over| {
+            self.heads
+                .shown
+                .iter()
+                .any(|s| s.notes[0] == o.first_note && o.entry.as_ref().is_none_or(|e| s.notes.contains(e)))
+        };
         if !self.heads.over.as_ref().is_some_and(there) {
             self.heads.over = None;
         }
@@ -508,12 +509,6 @@ impl EditorView {
             },
         };
         cx.emit(ev);
-    }
-}
-
-impl Over {
-    fn lit(&self) -> &NoteId {
-        self.entry.as_ref().unwrap_or(&self.first_note)
     }
 }
 

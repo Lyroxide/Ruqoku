@@ -58,7 +58,7 @@ impl Adjustment {
 
 impl SettingsPage {
     fn edit_paper(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut EditorAppearance)) {
-        if let Some(project) = self.project.as_ref().and_then(|p| p.upgrade()) {
+        if let Some((_, project)) = self.active_project() {
             project.update(cx, |p, cx| p.update_paper(cx, edit));
         }
     }
@@ -104,8 +104,7 @@ impl SettingsPage {
             }
         };
         let set = write.clone();
-        let control =
-            widgets::page_choices(&id, options, fit, cx, move |this, v, _, cx| set(this, v, cx)).justify_end();
+        let control = widgets::choices(&id, options, fit, cx, move |this, v, _, cx| set(this, v, cx)).justify_end();
         let element = Self::row_with_reset(
             c,
             &id,
@@ -120,7 +119,7 @@ impl SettingsPage {
             let id = format!("{prefix}{id}");
             let name = lang.t(key);
             let (a, b) = (preset.clone(), preset.clone());
-            let control = Self::stepper_in(&id, &name, value, disabled, cx, move |this, d, cx| {
+            let control = Self::stepper(&id, &name, value, disabled, cx, move |this, d, cx| {
                 this.edit_image(a.as_deref(), cx, |bg| field.change(bg, Some(d)));
             });
             let element = Self::row_with_reset(c, &id, name, control, changed && !disabled, cx, move |this, _, cx| {
@@ -139,8 +138,8 @@ impl SettingsPage {
     }
 
     pub(super) fn sync_editor_colour(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &self.editor_backdrop else { return };
-        let Some(project) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        let Some((form, project)) = self.active_project() else { return };
+        let editor = &form.backdrop;
         if let Some(Backdrop::Color(v)) = project.read(cx).project().manifest().editor.backdrop
             && editor.colour.read(cx).value().map(rgb_of) != Some(v)
         {
@@ -150,16 +149,16 @@ impl SettingsPage {
 
     pub(super) fn paper_group(&self, c: &Chrome, cx: &mut Context<Self>) -> Option<Group> {
         let lang = cx.lang();
-        let project = self.project.as_ref().and_then(|p| p.upgrade())?;
+        let (form, project) = self.active_project()?;
         let paper = project.read(cx).paper.clone();
         let appearance = paper.read(cx).appearance.clone();
         let mut rows = Vec::new();
-        rows.push(self.editor_backdrop_entry(c, &paper, cx));
+        rows.push(Self::editor_backdrop_entry(&form.backdrop, c, &paper, cx));
         if let Some(bg) = &appearance.backdrop {
             let opacity = appearance.paper_opacity;
             let default = EditorAppearance::default().paper_opacity;
             let name = lang.t("settings.paper_opacity");
-            let control = Self::stepper("eopacity", &name, format!("{opacity}%"), cx, |this, d, cx| {
+            let control = Self::stepper("eopacity", &name, format!("{opacity}%"), false, cx, |this, d, cx| {
                 this.edit_paper(cx, |paper| {
                     paper.paper_opacity = (i32::from(paper.paper_opacity) + d * 5).clamp(0, 100) as u8;
                 });
@@ -175,7 +174,8 @@ impl SettingsPage {
     }
 
     fn set_editor_backdrop(&mut self, backdrop: Option<Backdrop>, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.editor_backdrop else { return };
+        let Some(form) = &mut self.project else { return };
+        let editor = &mut form.backdrop;
         editor.choosing = None;
         editor.error = None;
         self.edit_paper(cx, |paper| {
@@ -188,16 +188,18 @@ impl SettingsPage {
     }
 
     fn choose_editor_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.editor_backdrop else { return };
+        let Some(form) = &mut self.project else { return };
+        let editor = &mut form.backdrop;
         let prompt = Some(cx.t("focus.choose_image").into());
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt });
         editor.choosing = Some(cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = rx.await else { return };
+            let Some(mut paths) = crate::widgets::file_choice(rx.await, cx) else { return };
             let Some(path) = paths.pop() else { return };
             let copy = cx.background_executor().spawn(async move { NewImage::copy_for_display(&path) }).await;
             let _ = this.update(cx, |this, cx| {
-                let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) else { return };
-                let Some(editor) = &mut this.editor_backdrop else { return };
+                let Some(form) = &mut this.project else { return };
+                let Some(p) = form.model.upgrade() else { return };
+                let editor = &mut form.backdrop;
                 editor.choosing = None;
                 editor.error =
                     copy.and_then(|(image, decoded)| p.update(cx, |p, cx| p.set_paper_photo(image, decoded, cx))).err();
@@ -206,9 +208,13 @@ impl SettingsPage {
         }));
     }
 
-    fn editor_backdrop_entry(&self, c: &Chrome, paper: &Entity<EditorPaper>, cx: &mut Context<Self>) -> Entry {
+    fn editor_backdrop_entry(
+        editor: &BackdropEditor,
+        c: &Chrome,
+        paper: &Entity<EditorPaper>,
+        cx: &mut Context<Self>,
+    ) -> Entry {
         let lang = cx.lang();
-        let editor = self.editor_backdrop.as_ref().expect("the project's backdrop editor");
         let paper = paper.read(cx);
         let error = editor.error.or(paper.error).map(|e| e.message(lang));
         let mut control = div().flex().items_center().gap_2();
@@ -248,7 +254,7 @@ impl SettingsPage {
             (Kind::Image, lang.t("focus.backdrop_image"), true),
         ];
         let colour = editor.colour.clone();
-        let kind = widgets::page_choices("ebackdrop", kinds, current, cx, move |this, kind, window, cx| match kind {
+        let kind = widgets::choices("ebackdrop", kinds, current, cx, move |this, kind, window, cx| match kind {
             Kind::None => this.set_editor_backdrop(None, cx),
             Kind::Colour => {
                 let v = rgb_of(colour.read(cx).value().unwrap_or_else(|| chrome(cx).border));

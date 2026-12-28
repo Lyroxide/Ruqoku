@@ -45,11 +45,11 @@ pub fn draw(sheet: &Sheet, lit: &[NoteId], pointed: Option<&NoteId>, cx: &mut Ap
     let lit = |n: &Note| lit.contains(&n.id);
     let first = |s: &Spot| &plan.notes[s.notes[0]];
     let ground = hsla(colors.page);
-    let fonts = hand.fonts(cx);
+    crate::config::register_pending_fonts(cx);
     let paper = thread.paper;
     let far = page.frame.1.max(page.head.foot) + page.head.length;
     let cull = paper.rect((0.0, view), (0.0, far)).dilate(px(LINE * 2.0));
-    let pen = Pen { paper, cull, fonts: &fonts, scale: thread.scale };
+    let pen = Pen { paper, cull, scale: thread.scale };
     let mut out = Margin::default();
 
     for (s, at) in plan.spots.iter().zip(stands) {
@@ -61,14 +61,14 @@ pub fn draw(sheet: &Sheet, lit: &[NoteId], pointed: Option<&NoteId>, cx: &mut Ap
         }
     }
 
-    let zone = zone(page, hand.mode());
+    let zone = zone(page, paper.mode);
     let threaded: Vec<(&Spot, &Stand, f32)> =
         plan.spots.iter().zip(stands).filter_map(|(s, at)| Some((s, at, at.stem?))).collect();
     let leads: Vec<Lead<Topic>> = threaded
         .iter()
         .map(|(s, at, stem)| Lead {
             over: at.over,
-            from: thread_start(first(s), at, &zone, hand.mode()),
+            from: thread_start(first(s), at, &zone, paper.mode),
             stem: *stem,
             ends: s.notes.iter().map(|&n| (plan.notes[n].passage, plan.notes[n].topic)).collect(),
         })
@@ -81,7 +81,7 @@ pub fn draw(sheet: &Sheet, lit: &[NoteId], pointed: Option<&NoteId>, cx: &mut Ap
     let line = |t: Topic| hsla(t.colors(colors).map_or(colors.ink3, |k| k.line));
     for ((s, _, _), (lead, turn)) in threaded.iter().zip(leads.iter().zip(&turns)) {
         for n in s.notes.iter().map(|&n| &plan.notes[n]).filter(|n| lit(n)) {
-            for piece in leaders::way(lead, *turn, n.passage, n.topic) {
+            for piece in leaders::way(lead, *turn, n.passage) {
                 thread.draw_lit(&mut out, &piece, line(n.topic), n.topic.dash(colors));
             }
         }
@@ -171,7 +171,7 @@ pub fn stand(
     cx: &mut App,
 ) -> Stand {
     let note = &plan.notes[spot.notes[0]];
-    let vertical = hand.mode() == WritingMode::Vertical;
+    let vertical = thread.paper.mode == WritingMode::Vertical;
     let foot = page.head.foot;
     let stem = note.want.stem.map(|s| thread.middle(s + past_the_edge));
     let wide = if spot.folded { note.want.folded.unwrap_or(MARK) } else { TAG };

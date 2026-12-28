@@ -9,15 +9,13 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item as TItem, Table, Value, value};
 
 use crate::appearances::Cast;
-use crate::project::{CustomFieldKind, CustomNumber, CustomValue, Item, ItemId, ItemKind, Project};
+use crate::project::{CustomFieldKind, CustomNumber, CustomValue, Item, ItemId, ItemKind, Project, ordered_toml, rows};
 use crate::search::{Field, Matcher, Query, QueryOptions};
 use crate::timestamp::{self, Day, Timestamp};
 use crate::util;
 
-/// Maximum number of documents returned by the built-in Recently edited view.
-pub const RECENTLY_EDITED_LIMIT: usize = 30;
+const RECENTLY_EDITED_LIMIT: usize = 30;
 
-/// A reference to a user-defined or built-in dynamic collection.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectionRef {
@@ -33,7 +31,6 @@ pub enum Subject {
     Collection(CollectionRef),
 }
 
-/// One user-defined collection in the project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collection {
     pub id: String,
@@ -42,55 +39,27 @@ pub struct Collection {
     pub kind: CollectionKind,
 }
 
-/// Manual member list or live rule query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CollectionKind {
     Manual { items: Vec<ItemId> },
     Rules { match_mode: MatchMode, rules: Vec<Rule> },
 }
 
-/// How conditions in a rule-based collection are combined.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MatchMode {
     #[default]
     All,
     Any,
 }
 
-impl MatchMode {
-    pub fn toml_name(self) -> &'static str {
-        match self {
-            MatchMode::All => "all",
-            MatchMode::Any => "any",
-        }
-    }
-
-    pub fn from_toml_name(s: &str) -> Option<Self> {
-        match s {
-            "all" => Some(MatchMode::All),
-            "any" => Some(MatchMode::Any),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TextRuleField {
     Title,
     Text,
     Synopsis,
     Notes,
-}
-
-impl TextRuleField {
-    fn toml_name(self) -> &'static str {
-        match self {
-            TextRuleField::Title => "title",
-            TextRuleField::Text => "text",
-            TextRuleField::Synopsis => "synopsis",
-            TextRuleField::Notes => "notes",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -159,19 +128,11 @@ pub enum TargetRuleOp {
     IsNotMet,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TimeRuleField {
     Created,
     Modified,
-}
-
-impl TimeRuleField {
-    fn toml_name(self) -> &'static str {
-        match self {
-            TimeRuleField::Created => "created",
-            TimeRuleField::Modified => "modified",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -187,7 +148,6 @@ pub enum LocationRuleOp {
     NotInside,
 }
 
-/// One typed condition of a rule-based collection.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Rule {
     Text { field: TextRuleField, op: TextRuleOp, value: String },
@@ -229,29 +189,26 @@ impl CollectionsFile {
     }
 
     pub fn to_toml(&self) -> String {
-        self.to_document().to_string()
+        ordered_toml(self.to_document())
     }
 
     pub(crate) fn to_document(&self) -> DocumentMut {
         let mut d = self.toml.clone();
         let old = existing_collection_tables(&d);
-        let at = old.iter().filter_map(|(_, t)| t.position()).min();
         let mut out = ArrayOfTables::new();
 
         for col in &self.collections {
             let mut t = old.iter().find(|(id, _)| id == &col.id).map(|(_, t)| t.clone()).unwrap_or_default();
-            place(&mut t, at);
             write_collection_table(&mut t, col);
             out.push(t);
         }
 
-        for (id, mut t) in old {
+        for (id, t) in old {
             let unknown_type = t
                 .get("type")
                 .and_then(|v| v.as_str())
                 .is_some_and(|ty| ty != "manual" && ty != "rules");
             if unknown_type && !self.collections.iter().any(|c| c.id == id) {
-                place(&mut t, at);
                 out.push(t);
             }
         }
@@ -266,10 +223,8 @@ impl CollectionsFile {
 
     /// Removes collection `idx`. Its ID isn't given out again this session,
     /// so undo history that names it can't reach a new collection.
-    pub fn remove(&mut self, idx: usize) -> Collection {
-        let col = self.collections.remove(idx);
-        self.retired.insert(col.id.clone());
-        col
+    pub fn remove(&mut self, idx: usize) {
+        self.retired.insert(self.collections.remove(idx).id);
     }
 
     /// Takes `next`, read back from disk, and keeps every ID in use or
@@ -284,58 +239,26 @@ impl CollectionsFile {
     pub fn next_id(&self) -> String {
         let mut used: HashSet<&str> = self.collections.iter().map(|c| c.id.as_str()).collect();
         used.extend(self.retired.iter().map(String::as_str));
-        let tables = existing_collection_tables(&self.toml);
-        used.extend(tables.iter().map(|(id, _)| id.as_str()));
+        let held: Vec<_> = rows(&self.toml, "collection").map(|(id, _)| id).collect();
+        used.extend(held.iter().map(String::as_str));
         (1usize..)
             .map(|n| format!("col-{n:02}"))
             .find(|id| !used.contains(id.as_str()))
             .expect("a free collection id")
     }
 
-    /// Strips `gone` from every manual collection. Returns `true` if any changed.
-    pub fn remove_items(&mut self, gone: &HashSet<&ItemId>) -> bool {
-        if gone.is_empty() {
-            return false;
-        }
-        let mut changed = false;
+    /// Strips `gone` from every manual collection.
+    pub fn remove_items(&mut self, gone: &HashSet<&ItemId>) {
         for col in &mut self.collections {
             if let CollectionKind::Manual { items } = &mut col.kind {
-                let before = items.len();
                 items.retain(|id| !gone.contains(id));
-                if items.len() != before {
-                    changed = true;
-                }
             }
         }
-        changed
     }
 }
 
 fn existing_collection_tables(d: &DocumentMut) -> Vec<(String, Table)> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    if let Some(arr) = d.get("collection").and_then(|v| v.as_array_of_tables()) {
-        for t in arr.iter() {
-            let Some(id) = t.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            if seen.insert(id.to_string()) {
-                out.push((id.to_string(), t.clone()));
-            }
-        }
-    }
-    out
-}
-
-fn place(t: &mut Table, at: Option<isize>) {
-    t.set_position(at);
-    for (_, item) in t.iter_mut() {
-        match item {
-            TItem::Table(sub) => place(sub, at),
-            TItem::ArrayOfTables(arr) => arr.iter_mut().for_each(|sub| place(sub, at)),
-            _ => {}
-        }
-    }
+    rows(d, "collection").filter(|(id, _)| !id.is_empty()).map(|(id, t)| (id, t.clone())).collect()
 }
 
 fn read_collection(id: &str, t: &Table) -> Option<Collection> {
@@ -359,7 +282,7 @@ fn read_collection(id: &str, t: &Table) -> Option<Collection> {
         }
         "rules" => {
             let match_mode =
-                t.get("match").and_then(|v| v.as_str()).and_then(MatchMode::from_toml_name).unwrap_or(MatchMode::All);
+                t.get("match").and_then(|v| v.as_str()).and_then(util::from_name).unwrap_or(MatchMode::All);
             let rules = read_rules(t);
             CollectionKind::Rules { match_mode, rules }
         }
@@ -399,14 +322,9 @@ fn read_rule(tbl: &dyn toml_edit::TableLike) -> Option<Rule> {
 
     match field {
         "title" | "text" | "synopsis" | "notes" => {
-            let fields = [TextRuleField::Title, TextRuleField::Text, TextRuleField::Synopsis, TextRuleField::Notes];
-            let tf = fields.into_iter().find(|f| f.toml_name() == field)?;
-            let top = match op {
-                "contains" => TextRuleOp::Contains,
-                "not_contains" => TextRuleOp::NotContains,
-                "matches" => TextRuleOp::Matches,
-                _ => return None,
-            };
+            let tf = util::from_name(field)?;
+            let ops = [TextRuleOp::Contains, TextRuleOp::NotContains, TextRuleOp::Matches];
+            let top = ops.into_iter().find(|o| o.toml_name() == op)?;
             Some(Rule::Text { field: tf, op: top, value: str_val()? })
         }
         "label" => Some(Rule::Label(read_ref_op(op, str_val)?)),
@@ -448,7 +366,7 @@ fn read_rule(tbl: &dyn toml_edit::TableLike) -> Option<Rule> {
             Some(Rule::Target(top))
         }
         "created" | "modified" => {
-            let tf = if field == "created" { TimeRuleField::Created } else { TimeRuleField::Modified };
+            let tf = util::from_name(field)?;
             let top = match op {
                 "before" => TimeRuleOp::Before(day_val()?),
                 "after" => TimeRuleOp::After(day_val()?),
@@ -530,12 +448,7 @@ fn int_from_toml<T: TryFrom<i64> + FromStr>(v: &TItem) -> Option<T> {
 fn write_collection_table(t: &mut Table, col: &Collection) {
     t["id"] = value(&col.id);
     t["name"] = value(&col.name);
-    match col.color.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-        Some(c) => t["color"] = value(c),
-        None => {
-            t.remove("color");
-        }
-    }
+    util::set_opt(t, "color", col.color.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(value));
     match &col.kind {
         CollectionKind::Manual { items } => {
             t["type"] = value("manual");
@@ -548,7 +461,7 @@ fn write_collection_table(t: &mut Table, col: &Collection) {
             let preserve_rules = t.get("rules").is_some() && read_rules(t) == *rules;
             t["type"] = value("rules");
             t.remove("items");
-            t["match"] = value(match_mode.toml_name());
+            t["match"] = value(util::name_of(match_mode));
             if !preserve_rules {
                 let mut arr = Array::new();
                 for rule in rules {
@@ -564,7 +477,7 @@ fn rule_to_inline_table(rule: &Rule) -> InlineTable {
     let text = |v: &str| Some(Value::from(v));
     let day = |d: &Day| Some(Value::from(timestamp::format_day(*d)));
     let (field, (op, value)): (String, (&str, Option<Value>)) = match rule {
-        Rule::Text { field, op, value } => (field.toml_name().into(), (op.toml_name(), text(value))),
+        Rule::Text { field, op, value } => (util::name_of(field), (op.toml_name(), text(value))),
         Rule::Label(op) => ("label".into(), ref_op(op)),
         Rule::Status(op) => ("status".into(), ref_op(op)),
         Rule::Keywords(op) => (
@@ -615,7 +528,7 @@ fn rule_to_inline_table(rule: &Rule) -> InlineTable {
             ("target".into(), (op, None))
         }
         Rule::Timestamp { field, op } => (
-            field.toml_name().into(),
+            util::name_of(field),
             match op {
                 TimeRuleOp::Before(d) => ("before", day(d)),
                 TimeRuleOp::After(d) => ("after", day(d)),
@@ -696,20 +609,8 @@ pub struct EvalData {
     pub casts: HashMap<ItemId, Arc<Cast>>,
 }
 
-fn non_trash_items(project: &Project) -> Vec<ItemId> {
-    let trash = &project.manifest().trash;
-    let mut out = Vec::new();
-    for root in project.roots() {
-        if root == *trash {
-            continue;
-        }
-        for id in project.subtree(&root) {
-            if project.item(&id).is_some_and(|i| i.kind != ItemKind::Root) {
-                out.push(id);
-            }
-        }
-    }
-    out
+pub fn non_trash_items(project: &Project) -> impl Iterator<Item = ItemId> {
+    project.roots_without_trash().into_iter().flat_map(|r| project.subtree(&r).into_iter().skip(1))
 }
 
 enum CompiledRule<'a> {
@@ -721,33 +622,25 @@ enum CompiledRule<'a> {
 impl<'a> CompiledRule<'a> {
     fn compile(rule: &'a Rule) -> Self {
         match rule {
-            Rule::Text { field, op: TextRuleOp::Contains, value } => CompiledRule::TextContains {
-                field: *field,
-                negate: false,
-                matcher: Matcher::new(&Query::literal(value)).ok(),
-            },
-            Rule::Text { field, op: TextRuleOp::NotContains, value } => CompiledRule::TextContains {
-                field: *field,
-                negate: true,
-                matcher: Matcher::new(&Query::literal(value)).ok(),
-            },
-            Rule::Text { field, op: TextRuleOp::Matches, value } => CompiledRule::TextContains {
-                field: *field,
-                negate: false,
-                matcher: Matcher::new(&Query {
-                    text: value.clone(),
-                    opts: QueryOptions { regex: true, ..Default::default() },
-                })
-                .ok(),
-            },
-            Rule::CustomField { field_id, op: CustomRuleOp::Contains(value) } => CompiledRule::CustomContains {
+            Rule::Text { field, op, value } => {
+                let query = match op {
+                    TextRuleOp::Contains | TextRuleOp::NotContains => Query::literal(value),
+                    TextRuleOp::Matches => {
+                        Query { text: value.clone(), opts: QueryOptions { regex: true, ..Default::default() } }
+                    }
+                };
+                CompiledRule::TextContains {
+                    field: *field,
+                    negate: *op == TextRuleOp::NotContains,
+                    matcher: Matcher::new(&query).ok(),
+                }
+            }
+            Rule::CustomField {
                 field_id,
-                negate: false,
-                matcher: Matcher::new(&Query::literal(value)).ok(),
-            },
-            Rule::CustomField { field_id, op: CustomRuleOp::NotContains(value) } => CompiledRule::CustomContains {
+                op: op @ (CustomRuleOp::Contains(value) | CustomRuleOp::NotContains(value)),
+            } => CompiledRule::CustomContains {
                 field_id,
-                negate: true,
+                negate: matches!(op, CustomRuleOp::NotContains(_)),
                 matcher: Matcher::new(&Query::literal(value)).ok(),
             },
             other => CompiledRule::Direct(other),
@@ -790,6 +683,7 @@ fn text_field_value<'a>(item: &'a Item, field: TextRuleField, data: &'a EvalData
 }
 
 fn eval_direct_rule(project: &Project, item: &Item, rule: &Rule, data: &EvalData, now: Timestamp) -> bool {
+    let chars = || data.chars.get(&item.id).copied().unwrap_or(0);
     match rule {
         Rule::Text { .. } => unreachable!("handled by CompiledRule"),
         Rule::Label(op) => eval_ref_op(item.label.as_deref(), op),
@@ -804,23 +698,14 @@ fn eval_direct_rule(project: &Project, item: &Item, rule: &Rule, data: &EvalData
             KindRuleOp::Is => item.kind == *kind,
             KindRuleOp::IsNot => item.kind != *kind,
         },
-        Rule::Characters { op, value } => {
-            let chars = data.chars.get(&item.id).copied().unwrap_or(0);
-            match op {
-                NumCompareOp::Gt => chars > *value,
-                NumCompareOp::Lt => chars < *value,
-            }
-        }
+        Rule::Characters { op, value } => match op {
+            NumCompareOp::Gt => chars() > *value,
+            NumCompareOp::Lt => chars() < *value,
+        },
         Rule::Target(op) => match op {
             TargetRuleOp::IsSet => item.target.is_some(),
-            TargetRuleOp::IsMet => item.target.is_some_and(|t| {
-                let chars = data.chars.get(&item.id).copied().unwrap_or(0);
-                chars >= t.chars()
-            }),
-            TargetRuleOp::IsNotMet => item.target.is_some_and(|t| {
-                let chars = data.chars.get(&item.id).copied().unwrap_or(0);
-                chars < t.chars()
-            }),
+            TargetRuleOp::IsMet => item.target.is_some_and(|t| chars() >= t.chars()),
+            TargetRuleOp::IsNotMet => item.target.is_some_and(|t| chars() < t.chars()),
         },
         Rule::Timestamp { field, op } => {
             let ts = match field {
@@ -833,12 +718,7 @@ fn eval_direct_rule(project: &Project, item: &Item, rule: &Rule, data: &EvalData
             match op {
                 TimeRuleOp::Before(day) => t.local_date() < *day,
                 TimeRuleOp::After(day) => t.local_date() > *day,
-                TimeRuleOp::WithinDays(days) => {
-                    let now_secs = now.datetime().unix_timestamp();
-                    let t_secs = t.datetime().unix_timestamp();
-                    let cutoff = now_secs.saturating_sub(i64::from(*days) * 86_400);
-                    t_secs >= cutoff && t_secs <= now_secs
-                }
+                TimeRuleOp::WithinDays(days) => active_seconds(t, *days).contains(&now.datetime().unix_timestamp()),
             }
         }
         Rule::Location { op, container } => {
@@ -910,21 +790,59 @@ fn eval_custom_rule(project: &Project, item: &Item, field_id: &str, op: &CustomR
     }
 }
 
-/// Evaluates `rules` over all non-trash, non-root items in tree order.
+fn active_seconds(at: Timestamp, days: u32) -> std::ops::RangeInclusive<i64> {
+    let start = at.datetime().unix_timestamp();
+    start..=start + i64::from(days) * 86_400
+}
+
+/// The next second when a time window can change membership without an edit.
+pub fn next_rule_change(
+    project: &Project,
+    rules: &[Rule],
+    modified: &HashMap<ItemId, Timestamp>,
+    now: Timestamp,
+) -> Option<i64> {
+    let now = now.datetime().unix_timestamp();
+    let mut next = None;
+    for rule in rules {
+        let Rule::Timestamp { field, op: TimeRuleOp::WithinDays(days) } = rule else { continue };
+        for id in non_trash_items(project) {
+            let at = match field {
+                TimeRuleField::Created => project.item(&id).and_then(|i| i.created),
+                TimeRuleField::Modified => modified.get(&id).copied(),
+            };
+            let Some(at) = at else { continue };
+            let when = active_seconds(at, *days);
+            let change = if now < *when.start() { *when.start() } else { when.end() + 1 };
+            if change > now && next.is_none_or(|t| change < t) {
+                next = Some(change);
+            }
+        }
+    }
+    next
+}
+
+/// Evaluates in tree order. With an unchanged tree and rules, only the
+/// changed items need their fields read; the rest keep their membership.
 pub fn evaluate_rules(
     project: &Project,
     match_mode: MatchMode,
     rules: &[Rule],
     data: &EvalData,
     now: Timestamp,
+    previous: Option<(&[ItemId], &HashSet<ItemId>)>,
 ) -> Vec<ItemId> {
     if rules.is_empty() {
         return Vec::new();
     }
+    let mut members = previous.map_or(&[][..], |(items, _)| items).iter().peekable();
     let compiled: Vec<CompiledRule<'_>> = rules.iter().map(CompiledRule::compile).collect();
     non_trash_items(project)
-        .into_iter()
         .filter(|id| {
+            let was_member = members.next_if(|old| *old == id).is_some();
+            if previous.is_some_and(|(_, dirty)| !dirty.contains(id)) {
+                return was_member;
+            }
             let Some(item) = project.item(id) else {
                 return false;
             };
@@ -936,25 +854,18 @@ pub fn evaluate_rules(
         .collect()
 }
 
-/// Returns up to `limit` non-trash documents sorted by `modified` descending,
-/// tie-breaking by [`ItemId`] descending.
-pub fn recently_edited(
-    project: &Project,
-    modified: &HashMap<ItemId, Timestamp>,
-    limit: usize,
-) -> Vec<ItemId> {
+/// Recently edited documents outside the trash, newest first, breaking ties by descending ID.
+pub fn recently_edited(project: &Project, modified: &HashMap<ItemId, Timestamp>) -> Vec<ItemId> {
     let mut entries: Vec<(&ItemId, Timestamp)> = modified
         .iter()
         .filter(|(id, _)| project.is_document(id) && !project.in_trash(id))
         .map(|(id, &ts)| (id, ts))
         .collect();
     entries.sort_by(|(a_id, a_ts), (b_id, b_ts)| b_ts.cmp(a_ts).then_with(|| b_id.cmp(a_id)));
-    entries.truncate(limit);
+    entries.truncate(RECENTLY_EDITED_LIMIT);
     entries.into_iter().map(|(id, _)| id.clone()).collect()
 }
 
-/// Result of converting a project search query and scope into rule-based
-/// collection conditions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchRules {
     pub match_mode: MatchMode,
@@ -962,8 +873,6 @@ pub struct SearchRules {
     pub root_scope_omitted: bool,
 }
 
-/// Converts a project search query and scope switches into a rule-based
-/// collection definition.
 pub fn rules_from_search(
     query: &Query,
     fields: &[Field],
@@ -971,14 +880,10 @@ pub fn rules_from_search(
     project: &Project,
 ) -> SearchRules {
     let text_op = if query.opts.regex { TextRuleOp::Matches } else { TextRuleOp::Contains };
-    let mut seen_fields = HashSet::new();
     let mut field_rules = Vec::new();
 
     if !query.text.is_empty() {
         for &field in fields {
-            if !seen_fields.insert(field) {
-                continue;
-            }
             let field = match field {
                 Field::Title => TextRuleField::Title,
                 Field::Text => TextRuleField::Text,
@@ -1000,29 +905,21 @@ pub fn rules_from_search(
         }
     }
 
-    let trash = &project.manifest().trash;
-    let active_roots: Vec<ItemId> = project.roots().into_iter().filter(|r| r != trash).collect();
-    let excluded: Vec<ItemId> = active_roots.iter().filter(|r| skip_roots.contains(*r)).cloned().collect();
-    let included: Vec<ItemId> = active_roots.iter().filter(|r| !skip_roots.contains(*r)).cloned().collect();
-
-    if excluded.is_empty() || field_rules.is_empty() {
-        let match_mode = if field_rules.len() > 1 { MatchMode::Any } else { MatchMode::All };
-        return SearchRules { match_mode, rules: field_rules, root_scope_omitted: false };
-    }
-
-    if field_rules.len() <= 1 {
-        let mut rules = field_rules;
-        if included.len() == 1 {
-            rules.push(Rule::Location { op: LocationRuleOp::Inside, container: included[0].clone() });
+    let (excluded, included): (Vec<_>, Vec<_>) =
+        project.roots_without_trash().into_iter().partition(|r| skip_roots.contains(r));
+    let several = field_rules.len() > 1;
+    let root_scope_omitted = several && !excluded.is_empty();
+    if field_rules.len() == 1 && !excluded.is_empty() {
+        if let [root] = included.as_slice() {
+            field_rules.push(Rule::Location { op: LocationRuleOp::Inside, container: root.clone() });
         } else {
-            for root in excluded {
-                rules.push(Rule::Location { op: LocationRuleOp::NotInside, container: root });
-            }
+            field_rules.extend(
+                excluded.into_iter().map(|container| Rule::Location { op: LocationRuleOp::NotInside, container }),
+            );
         }
-        return SearchRules { match_mode: MatchMode::All, rules, root_scope_omitted: false };
     }
-
-    SearchRules { match_mode: MatchMode::Any, rules: field_rules, root_scope_omitted: true }
+    let match_mode = if several { MatchMode::Any } else { MatchMode::All };
+    SearchRules { match_mode, rules: field_rules, root_scope_omitted }
 }
 
 /// The visible order of a manual collection after `items` are dropped into
@@ -1055,6 +952,7 @@ mod tests {
 
     use super::*;
     use crate::i18n::Lang;
+    use crate::project::tests::new_project;
     use crate::project::{CustomFieldType, MANIFEST, MetaChange, Place, StoreError, Template, ValueKind, WritingMode};
     use crate::targets::DocumentTarget;
     use crate::watch::Batch;
@@ -1068,7 +966,7 @@ mod tests {
     }
 
     fn ts_on_local_day(d: Day, hour: u8) -> Timestamp {
-        let dt = d.with_hms(hour, 0, 0).unwrap().assume_offset(timestamp::local_offset());
+        let dt = d.with_hms(hour, 0, 0).unwrap().assume_offset(Timestamp::now().to_local().offset());
         Timestamp::from_unix(dt.unix_timestamp()).unwrap()
     }
 
@@ -1180,7 +1078,9 @@ query = "x > 1"
         assert_eq!(loaded.collections.len(), 2);
         assert_eq!(loaded.next_id(), "col-04");
         loaded.collections[0].name = "回想シーン改".into();
+        loaded.collections.reverse();
         let rewritten = loaded.to_toml();
+        assert_eq!(CollectionsFile::from_toml(&rewritten).unwrap().collections, loaded.collections);
         assert!(rewritten.contains("future_top = \"keep-me\""), "{rewritten}");
         assert!(rewritten.contains("future_badge = \"star\""), "{rewritten}");
         assert!(rewritten.contains("回想シーン改"), "{rewritten}");
@@ -1191,9 +1091,7 @@ query = "x > 1"
 
     #[test]
     fn evaluate_rules_covers_all_fields_operators_match_modes_and_trash() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = Project::create(dir.path(), "Novel", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
-        let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+        let (_dir, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let rs = p.manifest().research.clone();
 
@@ -1218,60 +1116,29 @@ query = "x > 1"
         p.set_meta(std::slice::from_ref(&ep1), MetaChange::Label(Some("lbl-01".into()))).unwrap();
         p.set_meta(std::slice::from_ref(&ep1), MetaChange::Status(Some("st-04".into()))).unwrap();
         p.set_meta(std::slice::from_ref(&ep2), MetaChange::Status(Some("st-02".into()))).unwrap();
-        p.set_meta(std::slice::from_ref(&ep1), MetaChange::Keywords(vec![kw_a.clone()])).unwrap();
-        p.set_meta(std::slice::from_ref(&ep2), MetaChange::Keywords(vec![kw_a.clone(), kw_b.clone()])).unwrap();
+        p.set_meta(std::slice::from_ref(&ep1), MetaChange::AddKeyword(kw_a.clone())).unwrap();
+        for key in [kw_a.clone(), kw_b.clone()] {
+            p.set_meta(std::slice::from_ref(&ep2), MetaChange::AddKeyword(key)).unwrap();
+        }
         p.set_meta(std::slice::from_ref(&ep1), MetaChange::Target(DocumentTarget::new(1000, None))).unwrap();
         p.set_meta(std::slice::from_ref(&ep2), MetaChange::Target(DocumentTarget::new(1000, None))).unwrap();
         p.set_meta(std::slice::from_ref(&note), MetaChange::IncludeInExport(false)).unwrap();
 
         let d_early = day(2025, Month::March, 10);
         let d_late = day(2026, Month::August, 20);
-        p.set_meta(
-            std::slice::from_ref(&ep1),
-            MetaChange::Custom { field: cf_text.clone(), value: Some(CustomValue::Text("東京駅 ＡＢＣ".into())) },
-        )
-        .unwrap();
-        p.set_meta(
-            std::slice::from_ref(&ep1),
-            MetaChange::Custom {
-                field: cf_num.clone(),
-                value: Some(CustomValue::Number(CustomNumber::new(10.0).unwrap())),
-            },
-        )
-        .unwrap();
-        p.set_meta(
-            std::slice::from_ref(&ep2),
-            MetaChange::Custom {
-                field: cf_num.clone(),
-                value: Some(CustomValue::Number(CustomNumber::new(25.5).unwrap())),
-            },
-        )
-        .unwrap();
-        p.set_meta(
-            std::slice::from_ref(&ep1),
-            MetaChange::Custom { field: cf_date.clone(), value: Some(CustomValue::Date(d_early)) },
-        )
-        .unwrap();
-        p.set_meta(
-            std::slice::from_ref(&ep2),
-            MetaChange::Custom { field: cf_date.clone(), value: Some(CustomValue::Date(d_late)) },
-        )
-        .unwrap();
-        p.set_meta(
-            std::slice::from_ref(&ep1),
-            MetaChange::Custom { field: cf_check.clone(), value: Some(CustomValue::Checkbox(true)) },
-        )
-        .unwrap();
-        p.set_meta(
-            std::slice::from_ref(&ep1),
-            MetaChange::Custom { field: cf_choice.clone(), value: Some(CustomValue::Choice(opt_1.clone())) },
-        )
-        .unwrap();
-        p.set_meta(
-            std::slice::from_ref(&ep2),
-            MetaChange::Custom { field: cf_choice.clone(), value: Some(CustomValue::Choice(opt_2.clone())) },
-        )
-        .unwrap();
+        for (id, field, value) in [
+            (&ep1, &cf_text, CustomValue::Text("東京駅 ＡＢＣ".into())),
+            (&ep1, &cf_num, CustomValue::Number(CustomNumber::new(10.0).unwrap())),
+            (&ep2, &cf_num, CustomValue::Number(CustomNumber::new(25.5).unwrap())),
+            (&ep1, &cf_date, CustomValue::Date(d_early)),
+            (&ep2, &cf_date, CustomValue::Date(d_late)),
+            (&ep1, &cf_check, CustomValue::Checkbox(true)),
+            (&ep1, &cf_choice, CustomValue::Choice(opt_1.clone())),
+            (&ep2, &cf_choice, CustomValue::Choice(opt_2.clone())),
+        ] {
+            let change = MetaChange::Custom { field: field.clone(), value: Some(value) };
+            p.set_meta(std::slice::from_ref(id), change).unwrap();
+        }
 
         let now = ts_on_local_day(day(2026, Month::June, 15), 12);
         let mod_recent = ts_on_local_day(day(2026, Month::June, 12), 12);
@@ -1280,7 +1147,7 @@ query = "x > 1"
 
         let mut data = EvalData::default();
         data.texts.insert(ep1.clone(), "雨が降る夜、Ｈｅｌｌｏの世界".into());
-        data.texts.insert(ep2.clone(), "晴れた朝".into());
+        data.texts.insert(ep2.clone(), "晴れた朝\n第一の鐘".into());
         data.synopses.insert(ep1.clone(), "主人公が旅立つ\n\n続き\n".into());
         data.notes.insert(note.clone(), "重要メモ: 42".into());
         data.chars.insert(ep1.clone(), 1200);
@@ -1289,284 +1156,92 @@ query = "x > 1"
         data.modified.insert(ep2.clone(), mod_old);
         data.modified.insert(note.clone(), mod_future);
 
-        let eval = |mode, rules: &[Rule]| evaluate_rules(&p, mode, rules, &data, now);
+        let eval = |mode, rules: &[Rule]| evaluate_rules(&p, mode, rules, &data, now, None);
 
         assert!(eval(MatchMode::All, &[]).is_empty());
         assert!(eval(MatchMode::Any, &[]).is_empty());
 
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::Text { field: TextRuleField::Title, op: TextRuleOp::Contains, value: "ｅｐｉｓｏｄｅ".into() }],
-            ),
-            vec![ep1.clone(), ep2.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::Text { field: TextRuleField::Text, op: TextRuleOp::Contains, value: "hello".into() }],
-            ),
-            vec![ep1.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::Text { field: TextRuleField::Synopsis, op: TextRuleOp::Contains, value: "旅立つ".into() }],
-            ),
-            vec![ep1.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::Text { field: TextRuleField::Notes, op: TextRuleOp::Matches, value: r":\s*\d+$".into() }],
-            ),
-            vec![note.clone()]
-        );
-        assert!(
-            eval(
-                MatchMode::All,
-                &[Rule::Text { field: TextRuleField::Title, op: TextRuleOp::Matches, value: "[invalid".into() }],
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::Text { field: TextRuleField::Title, op: TextRuleOp::Matches, value: r"^episode \d$".into() }],
-            ),
-            vec![ep1.clone(), ep2.clone()],
-            "a regular expression matches as Find's does by default, ignoring case"
-        );
-        assert_eq!(
-            eval(MatchMode::All, &[Rule::Text { field: TextRuleField::Synopsis, op: TextRuleOp::Matches, value: "^$".into() }]),
-            vec![ch1.clone(), ep2.clone(), note.clone(), img.clone()],
-            "an empty match finds only empty fields, not synopses containing blank lines"
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[
-                    Rule::Location { op: LocationRuleOp::Inside, container: ch1.clone() },
-                    Rule::Text { field: TextRuleField::Text, op: TextRuleOp::NotContains, value: "雨".into() },
-                ],
-            ),
-            vec![ep2.clone()]
-        );
+        let is = |rules: &[Rule], want: &[&ItemId]| {
+            let found = eval(MatchMode::All, rules);
+            assert_eq!(found.iter().collect::<Vec<_>>(), want, "{rules:?}");
+        };
+        let text = |field, op, value: &str| Rule::Text { field, op, value: value.into() };
+        let custom = |field: &str, op| Rule::CustomField { field_id: field.into(), op };
+        let inside = |container: &ItemId| Rule::Location { op: LocationRuleOp::Inside, container: container.clone() };
+        let kind = |op, kind| Rule::Kind { op, kind };
+        let modified = |op| Rule::Timestamp { field: TimeRuleField::Modified, op };
 
-        assert_eq!(eval(MatchMode::All, &[Rule::Label(RefRuleOp::Is("lbl-01".into()))]), vec![ep1.clone()]);
-        assert_eq!(
-            eval(MatchMode::All, &[Rule::Label(RefRuleOp::IsEmpty)]),
-            vec![ch1.clone(), ep2.clone(), note.clone(), img.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[
-                    Rule::Location { op: LocationRuleOp::Inside, container: ms.clone() },
-                    Rule::Status(RefRuleOp::IsNot("st-04".into())),
-                ],
-            ),
-            vec![ch1.clone(), ep2.clone()]
-        );
+        is(&[text(TextRuleField::Title, TextRuleOp::Contains, "ｅｐｉｓｏｄｅ")], &[&ep1, &ep2]);
+        is(&[text(TextRuleField::Text, TextRuleOp::Contains, "hello")], &[&ep1]);
+        is(&[text(TextRuleField::Text, TextRuleOp::Matches, "^第")], &[&ep2]);
+        is(&[text(TextRuleField::Synopsis, TextRuleOp::Contains, "旅立つ")], &[&ep1]);
+        is(&[text(TextRuleField::Notes, TextRuleOp::Matches, r":\s*\d+$")], &[&note]);
+        is(&[text(TextRuleField::Title, TextRuleOp::Matches, "[invalid")], &[]);
+        is(&[text(TextRuleField::Title, TextRuleOp::Matches, r"^episode \d$")], &[&ep1, &ep2]);
+        is(&[text(TextRuleField::Synopsis, TextRuleOp::Matches, "^$")], &[&ch1, &ep2, &note, &img]);
+        is(&[inside(&ch1), text(TextRuleField::Text, TextRuleOp::NotContains, "雨")], &[&ep2]);
 
-        assert_eq!(
-            eval(MatchMode::All, &[Rule::Keywords(KeywordsRuleOp::Includes(kw_a.clone()))]),
-            vec![ep1.clone(), ep2.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[
-                    Rule::Keywords(KeywordsRuleOp::Includes(kw_a.clone())),
-                    Rule::Keywords(KeywordsRuleOp::NotIncludes(kw_b.clone())),
-                ],
-            ),
-            vec![ep1.clone()]
-        );
-        assert_eq!(
-            eval(MatchMode::All, &[Rule::Keywords(KeywordsRuleOp::IsEmpty)]),
-            vec![ch1.clone(), note.clone(), img.clone()]
-        );
+        is(&[Rule::Label(RefRuleOp::Is("lbl-01".into()))], &[&ep1]);
+        is(&[Rule::Label(RefRuleOp::IsEmpty)], &[&ch1, &ep2, &note, &img]);
+        is(&[inside(&ms), Rule::Status(RefRuleOp::IsNot("st-04".into()))], &[&ch1, &ep2]);
 
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::CustomField { field_id: cf_text.clone(), op: CustomRuleOp::Contains("abc".into()) }],
-            ),
-            vec![ep1.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::CustomField { field_id: cf_text.clone(), op: CustomRuleOp::Equals("東京駅 ＡＢＣ".into()) }],
-            ),
-            vec![ep1.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::CustomField { field_id: cf_num.clone(), op: CustomRuleOp::Gt("１５".into()) }],
-            ),
-            vec![ep2.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::CustomField { field_id: cf_num.clone(), op: CustomRuleOp::Lt("20".into()) }],
-            ),
-            vec![ep1.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::CustomField { field_id: cf_num.clone(), op: CustomRuleOp::Equals("25.5".into()) }],
-            ),
-            vec![ep2.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::CustomField {
-                    field_id: cf_date.clone(),
-                    op: CustomRuleOp::Before(day(2026, Month::January, 1)),
-                }],
-            ),
-            vec![ep1.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::CustomField {
-                    field_id: cf_date.clone(),
-                    op: CustomRuleOp::After(day(2026, Month::January, 1)),
-                }],
-            ),
-            vec![ep2.clone()]
-        );
-        assert_eq!(
-            eval(MatchMode::All, &[Rule::CustomField { field_id: cf_check.clone(), op: CustomRuleOp::IsChecked }]),
-            vec![ep1.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::CustomField { field_id: cf_check.clone(), op: CustomRuleOp::IsNotChecked }],
-            ),
-            vec![ch1.clone(), ep2.clone(), note.clone(), img.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::CustomField { field_id: cf_choice.clone(), op: CustomRuleOp::Is(opt_1.clone()) }],
-            ),
-            vec![ep1.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[
-                    Rule::Location { op: LocationRuleOp::Inside, container: ch1.clone() },
-                    Rule::CustomField { field_id: cf_choice.clone(), op: CustomRuleOp::IsNot(opt_1.clone()) },
-                ],
-            ),
-            vec![ep2.clone()]
-        );
-        assert_eq!(
-            eval(MatchMode::All, &[Rule::CustomField { field_id: cf_choice.clone(), op: CustomRuleOp::IsEmpty }]),
-            vec![ch1.clone(), note.clone(), img.clone()]
-        );
-        assert!(
-            eval(MatchMode::All, &[Rule::CustomField { field_id: "missing-cf".into(), op: CustomRuleOp::IsEmpty }])
-                .is_empty()
-        );
+        let has = |keyword: &str| Rule::Keywords(KeywordsRuleOp::Includes(keyword.into()));
+        is(&[has(&kw_a)], &[&ep1, &ep2]);
+        is(&[has(&kw_a), Rule::Keywords(KeywordsRuleOp::NotIncludes(kw_b.clone()))], &[&ep1]);
+        is(&[Rule::Keywords(KeywordsRuleOp::IsEmpty)], &[&ch1, &note, &img]);
 
-        assert_eq!(eval(MatchMode::All, &[Rule::Kind { op: KindRuleOp::Is, kind: ItemKind::Image }]), vec![img.clone()]);
-        assert_eq!(
-            eval(MatchMode::All, &[Rule::Kind { op: KindRuleOp::Is, kind: ItemKind::Folder }]),
-            vec![ch1.clone()]
-        );
-        assert_eq!(
-            eval(MatchMode::All, &[Rule::Kind { op: KindRuleOp::IsNot, kind: ItemKind::Text }]),
-            vec![ch1.clone(), img.clone()]
-        );
+        is(&[custom(&cf_text, CustomRuleOp::Contains("abc".into()))], &[&ep1]);
+        is(&[custom(&cf_text, CustomRuleOp::Equals("東京駅 ＡＢＣ".into()))], &[&ep1]);
+        is(&[custom(&cf_num, CustomRuleOp::Gt("１５".into()))], &[&ep2]);
+        is(&[custom(&cf_num, CustomRuleOp::Lt("20".into()))], &[&ep1]);
+        is(&[custom(&cf_num, CustomRuleOp::Equals("25.5".into()))], &[&ep2]);
+        is(&[custom(&cf_date, CustomRuleOp::Before(day(2026, Month::January, 1)))], &[&ep1]);
+        is(&[custom(&cf_date, CustomRuleOp::After(day(2026, Month::January, 1)))], &[&ep2]);
+        is(&[custom(&cf_check, CustomRuleOp::IsChecked)], &[&ep1]);
+        is(&[custom(&cf_check, CustomRuleOp::IsNotChecked)], &[&ch1, &ep2, &note, &img]);
+        is(&[custom(&cf_choice, CustomRuleOp::Is(opt_1.clone()))], &[&ep1]);
+        is(&[inside(&ch1), custom(&cf_choice, CustomRuleOp::IsNot(opt_1.clone()))], &[&ep2]);
+        is(&[custom(&cf_choice, CustomRuleOp::IsEmpty)], &[&ch1, &note, &img]);
+        is(&[custom("missing-cf", CustomRuleOp::IsEmpty)], &[]);
 
-        assert_eq!(
-            eval(MatchMode::All, &[Rule::Characters { op: NumCompareOp::Gt, value: 500 }]),
-            vec![ep1.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[
-                    Rule::Location { op: LocationRuleOp::Inside, container: ch1.clone() },
-                    Rule::Characters { op: NumCompareOp::Lt, value: 500 },
-                ],
-            ),
-            vec![ep2.clone()]
-        );
-        assert_eq!(eval(MatchMode::All, &[Rule::Target(TargetRuleOp::IsSet)]), vec![ep1.clone(), ep2.clone()]);
-        assert_eq!(eval(MatchMode::All, &[Rule::Target(TargetRuleOp::IsMet)]), vec![ep1.clone()]);
-        assert_eq!(eval(MatchMode::All, &[Rule::Target(TargetRuleOp::IsNotMet)]), vec![ep2.clone()]);
+        is(&[kind(KindRuleOp::Is, ItemKind::Image)], &[&img]);
+        is(&[kind(KindRuleOp::Is, ItemKind::Folder)], &[&ch1]);
+        is(&[kind(KindRuleOp::IsNot, ItemKind::Text)], &[&ch1, &img]);
 
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::Timestamp { field: TimeRuleField::Modified, op: TimeRuleOp::WithinDays(7) }],
-            ),
-            vec![ep1.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::Timestamp {
-                    field: TimeRuleField::Modified,
-                    op: TimeRuleOp::Before(day(2026, Month::June, 1)),
-                }],
-            ),
-            vec![ep2.clone()]
-        );
-        assert_eq!(
-            eval(
-                MatchMode::All,
-                &[Rule::Timestamp {
-                    field: TimeRuleField::Modified,
-                    op: TimeRuleOp::After(day(2026, Month::June, 15)),
-                }],
-            ),
-            vec![note.clone()]
-        );
+        is(&[Rule::Characters { op: NumCompareOp::Gt, value: 500 }], &[&ep1]);
+        is(&[inside(&ch1), Rule::Characters { op: NumCompareOp::Lt, value: 500 }], &[&ep2]);
+        is(&[Rule::Target(TargetRuleOp::IsSet)], &[&ep1, &ep2]);
+        is(&[Rule::Target(TargetRuleOp::IsMet)], &[&ep1]);
+        is(&[Rule::Target(TargetRuleOp::IsNotMet)], &[&ep2]);
 
-        assert_eq!(
-            eval(MatchMode::All, &[Rule::Location { op: LocationRuleOp::Inside, container: ch1.clone() }]),
-            vec![ep1.clone(), ep2.clone()]
-        );
-        assert_eq!(
-            eval(MatchMode::All, &[Rule::Location { op: LocationRuleOp::NotInside, container: ms.clone() }]),
-            vec![note.clone(), img.clone()]
-        );
+        is(&[modified(TimeRuleOp::WithinDays(7))], &[&ep1]);
+        let rolling = [modified(TimeRuleOp::WithinDays(7))];
+        let expires = next_rule_change(&p, &rolling, &data.modified, now);
+        assert_eq!(expires, Some(mod_recent.datetime().unix_timestamp() + 7 * 86_400 + 1));
+        let later = ts_on_local_day(day(2026, Month::June, 19), 13);
+        assert_eq!(next_rule_change(&p, &rolling, &data.modified, later), Some(mod_future.datetime().unix_timestamp()));
+        assert!(evaluate_rules(&p, MatchMode::All, &rolling, &data, later, None).is_empty());
+        is(&[modified(TimeRuleOp::Before(day(2026, Month::June, 1)))], &[&ep2]);
+        is(&[modified(TimeRuleOp::After(day(2026, Month::June, 15)))], &[&note]);
 
-        assert_eq!(eval(MatchMode::All, &[Rule::IncludeInExport(false)]), vec![note.clone()]);
+        is(&[inside(&ch1)], &[&ep1, &ep2]);
+        is(&[Rule::Location { op: LocationRuleOp::NotInside, container: ms.clone() }], &[&note, &img]);
 
-        assert_eq!(
-            eval(
-                MatchMode::Any,
-                &[
-                    Rule::IncludeInExport(false),
-                    Rule::Label(RefRuleOp::Is("lbl-01".into())),
-                    Rule::Kind { op: KindRuleOp::Is, kind: ItemKind::Image },
-                ],
-            ),
-            vec![ep1, note, img]
-        );
+        is(&[Rule::IncludeInExport(false)], &[&note]);
+
+        let any = [
+            Rule::IncludeInExport(false),
+            Rule::Label(RefRuleOp::Is("lbl-01".into())),
+            kind(KindRuleOp::Is, ItemKind::Image),
+        ];
+        assert_eq!(eval(MatchMode::Any, &any), vec![ep1, note, img]);
     }
 
     #[test]
     fn a_names_rule_lists_the_documents_that_name_its_page_while_it_is_one() {
         use crate::names::NameIndex;
         use crate::notation;
-        let dir = tempfile::tempdir().unwrap();
-        let root = Project::create(dir.path(), "Novel", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
-        let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+        let (_dir, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let rs = p.manifest().research.clone();
         let people = p.create_item(ItemKind::Folder, "登場人物", Place::LastIn(rs)).unwrap();
@@ -1586,7 +1261,7 @@ query = "x > 1"
         let data = EvalData { casts, ..EvalData::default() };
         let rule = Rule::Names { page: girl.clone() };
         let eval =
-            |p: &Project| evaluate_rules(p, MatchMode::All, std::slice::from_ref(&rule), &data, Timestamp::now());
+            |p: &Project| evaluate_rules(p, MatchMode::All, std::slice::from_ref(&rule), &data, Timestamp::now(), None);
         assert_eq!(eval(&p), [ep1.clone(), ep3.clone(), boy.clone()], "in tree order, name pages too");
         assert_eq!(
             EvalNeeds::for_rules(std::slice::from_ref(&rule)),
@@ -1613,9 +1288,7 @@ query = "x > 1"
 
     #[test]
     fn recently_edited_orders_descending_tie_breaks_by_id_and_caps_at_limit() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = Project::create(dir.path(), "Recent", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
-        let mut p = Project::open_unlocked(&root, Lang::En).unwrap();
+        let (_dir, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let rs = p.manifest().research.clone();
 
@@ -1637,7 +1310,7 @@ query = "x > 1"
         modified.insert(img, Timestamp::from_unix(base + 5000).unwrap());
         modified.insert(trashed, Timestamp::from_unix(base + 5000).unwrap());
 
-        let top = recently_edited(&p, &modified, RECENTLY_EDITED_LIMIT);
+        let top = recently_edited(&p, &modified);
         assert_eq!(top.len(), 30);
         let mut tied = [docs[33].clone(), docs[34].clone()];
         tied.sort();
@@ -1649,9 +1322,7 @@ query = "x > 1"
 
     #[test]
     fn contains_rules_store_literal_paths_and_real_breaks() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = Project::create(dir.path(), "Search", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
-        let p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+        let (_dir, p) = new_project(Template::Blank);
         for text in [r"C:\new", r"\\server\notes", "一\n二"] {
             let query = Query::literal(text);
             let result = rules_from_search(&query, &[Field::Text], &HashSet::new(), &p);
@@ -1666,9 +1337,7 @@ query = "x > 1"
 
     #[test]
     fn rules_from_search_handles_fields_keywords_regex_and_excluded_roots() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = Project::create(dir.path(), "Search", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
-        let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+        let (_dir, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let rs = p.manifest().research.clone();
         let kw = p.add_value(ValueKind::Keyword, "回想シーン", "");
@@ -1707,10 +1376,7 @@ query = "x > 1"
             ]
         );
 
-        let wn_dir = tempfile::tempdir().unwrap();
-        let wn_root =
-            Project::create(wn_dir.path(), "WN", Template::WebNovel, WritingMode::Vertical, Lang::Ja).unwrap();
-        let wn = Project::open_unlocked(&wn_root, Lang::Ja).unwrap();
+        let (_wn_dir, wn) = new_project(Template::WebNovel);
         let wn_rs = wn.manifest().research.clone();
         let mut skip_wn_rs = HashSet::new();
         skip_wn_rs.insert(wn_rs.clone());
@@ -1757,12 +1423,12 @@ query = "x > 1"
             let _note = p.create_item(ItemKind::Text, "Note", Place::LastIn(rs)).unwrap();
 
             let CollectionKind::Rules { match_mode, rules } = &p.collections()[0].kind else { unreachable!() };
-            let got = evaluate_rules(&p, *match_mode, rules, &EvalData::default(), Timestamp::now());
+            let got = evaluate_rules(&p, *match_mode, rules, &EvalData::default(), Timestamp::now(), None);
             assert_eq!(got, vec![ch1.clone(), ep1.clone()]);
 
             p.set_meta(std::slice::from_ref(&ep1), MetaChange::Status(Some("st-04".into()))).unwrap();
             let CollectionKind::Rules { match_mode, rules } = &p.collections()[0].kind else { unreachable!() };
-            let got = evaluate_rules(&p, *match_mode, rules, &EvalData::default(), Timestamp::now());
+            let got = evaluate_rules(&p, *match_mode, rules, &EvalData::default(), Timestamp::now(), None);
             assert_eq!(got, vec![ch1]);
         }
 
@@ -1775,9 +1441,7 @@ query = "x > 1"
 
     #[test]
     fn manual_collections_crud_trash_restore_and_permanent_delete() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = Project::create(dir.path(), "Manual", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
-        let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
+        let (root, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let a = p.create_item(ItemKind::Text, "A", Place::LastIn(ms.clone())).unwrap();
         let b = p.create_item(ItemKind::Text, "B", Place::LastIn(ms.clone())).unwrap();
@@ -1812,11 +1476,11 @@ query = "x > 1"
         p.reorder_collection_items(&c1, &[c.clone(), a.clone()]).unwrap();
         assert_eq!(p.manual_collection_members(&c1), vec![c.clone(), a.clone()]);
 
-        p.restore_from_trash(&b).unwrap();
+        p.restore_from_trash(std::slice::from_ref(&b)).unwrap();
         assert_eq!(p.manual_collection_members(&c1), vec![c.clone(), b.clone(), a.clone()]);
 
         p.move_to_trash(std::slice::from_ref(&b)).unwrap();
-        assert_eq!(p.delete_from_trash(std::slice::from_ref(&b)).unwrap(), 1);
+        assert_eq!(p.delete_planned(Some(std::slice::from_ref(&b)), std::slice::from_ref(&b)).unwrap(), 1);
         flush(&p);
         let reopened = Project::open_unlocked(&root, Lang::Ja).unwrap();
         let CollectionKind::Manual { items } = &reopened.collection(&c1).unwrap().kind else { panic!("expected manual") };
@@ -1839,9 +1503,7 @@ query = "x > 1"
 
     #[test]
     fn rescan_reloads_external_collections_and_keeps_good_state_on_corruption() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = Project::create(dir.path(), "Rescan", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
-        let mut p = Project::open_unlocked(&root, Lang::En).unwrap();
+        let (root, mut p) = new_project(Template::Blank);
         let cpath = root.join(MANIFEST);
         let original = fs::read_to_string(&cpath).unwrap();
 
@@ -1856,14 +1518,14 @@ items = []
         let mut batch = Batch::default();
         batch.paths.insert(cpath.clone());
         let scan = p.scanner().scan(&batch);
-        let res = p.apply_scan(scan, Lang::En);
+        let res = p.apply_scan(scan);
         assert!(res.tree);
         assert_eq!(p.collections().len(), 1);
         assert_eq!(p.collections()[0].name, "External");
 
         fs::write(&cpath, "[[collection\nbroken = [").unwrap();
         let scan = p.scanner().scan(&batch);
-        let res = p.apply_scan(scan, Lang::En);
+        let res = p.apply_scan(scan);
         assert!(!res.tree);
         assert_eq!(p.collections().len(), 1);
 
@@ -1871,7 +1533,7 @@ items = []
         // A partial index must never replace the last valid set of collections.
         fs::write(&cpath, original).unwrap();
         let scan = p.scanner().scan(&batch);
-        let res = p.apply_scan(scan, Lang::En);
+        let res = p.apply_scan(scan);
         assert!(res.tree);
         assert!(p.collections().is_empty());
     }

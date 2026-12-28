@@ -171,12 +171,12 @@ fn settle(list: &mut [Spot], wants: &[Want], from: f32, to: f32) {
     let mut blocks: Vec<Vec<f32>> = Vec::new();
     for (s, offset) in list.iter().zip(&offsets) {
         blocks.push(vec![s.aim(wants) - offset]);
-        while blocks.len() > 1 && median(&blocks[blocks.len() - 2]) > median(&blocks[blocks.len() - 1]) {
-            let next = blocks.pop().unwrap_or_default();
-            if let Some(block) = blocks.last_mut() {
-                block.extend(next);
-                block.sort_by(f32::total_cmp);
-            }
+        while let [.., before, last] = &mut blocks[..]
+            && median(before) > median(last)
+        {
+            before.append(last);
+            before.sort_by(f32::total_cmp);
+            blocks.pop();
         }
     }
     let last = from.max(to - end);
@@ -427,13 +427,12 @@ pub(super) mod tests {
         for seed in 0..400 {
             let dice = &mut Dice::new(seed);
             let wants = made_up(dice, PITCH);
-            let bounds = Bounds { from: -6.0, ..ENDLESS };
             let known = wants.len() / 2;
             let before = place(&wants[..known], &ENDLESS, Vec::new());
             let sure = before.len().saturating_sub(3);
             let kept: Vec<Spot> = before[..sure].iter().map(|s| Spot { kept: true, ..s.clone() }).collect();
             let from = kept.first().map_or(-6.0, |s| s.pos.min(-6.0));
-            let bounds = Bounds { from, ..bounds };
+            let bounds = Bounds { from, ..ENDLESS };
             let list = place(&wants, &bounds, kept.clone());
             check(&list, &wants, &bounds, &format!("{seed}"));
             for s in &kept {

@@ -1,11 +1,10 @@
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::{
-    Anchor, AnyElement, App, Bounds, ClipboardItem, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Styled, WeakEntity, Window, canvas, div, fill, point, px, size,
+    Anchor, App, Bounds, ClipboardItem, Context, Div, Hsla, InteractiveElement, ParentElement, Styled, WeakEntity,
+    Window, canvas, div, fill, point, px, size,
 };
 
 use ruqoku_core::fsx;
@@ -35,7 +34,7 @@ pub(super) struct Label {
     pub book: Option<PathBuf>,
 }
 
-pub(super) fn element(label: Label, room: &Room, j: &Jacket, cx: &mut Context<StartScreen>) -> AnyElement {
+pub(super) fn element(label: Label, room: &Room, j: &Jacket, cx: &mut Context<StartScreen>) -> Div {
     let c = chrome(cx);
     let lang = cx.lang();
     let start = cx.weak_entity();
@@ -86,7 +85,6 @@ pub(super) fn element(label: Label, room: &Room, j: &Jacket, cx: &mut Context<St
         .right(room.px(right))
         .bottom(room.px(bottom))
         .child(widgets::tip("cover-number", menu, name))
-        .into_any_element()
 }
 
 pub(super) fn items(menu: PopupMenu, label: &Label, start: &WeakEntity<StartScreen>, cx: &App) -> PopupMenu {
@@ -145,7 +143,7 @@ fn save(label: &Label, window: &mut Window, cx: &mut App) {
     let asked = cx.prompt_for_new_path(&paths::documents_dir(), Some(&name));
     window
         .spawn(cx, async move |cx| {
-            let Ok(Ok(Some(path))) = asked.await else { return };
+            let Some(path) = crate::widgets::file_choice(asked.await, cx) else { return };
             let to = path.clone();
             let saved = cx.background_executor().spawn(async move { fsx::write_atomic(&to, picture.as_bytes()) }).await;
             let said = match saved {
@@ -158,7 +156,7 @@ fn save(label: &Label, window: &mut Window, cx: &mut App) {
 }
 
 fn barcode(code: Ean13, room: &Room, ink: Hsla) -> Div {
-    let bars: Rc<[_]> = code.bars().into();
+    let bars = code.bars();
     let drawn = canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {

@@ -18,6 +18,7 @@ pub struct PageMarkdown {
 
 #[rustfmt::skip]
 const BLOCKS: &[&str] = &[
+    "center", "details", "summary", "fieldset", "legend", "hgroup",
     "address", "article", "blockquote", "caption", "dd", "div", "dl", "dt", "figcaption", "figure", "h1", "h2", "h3",
     "h4", "h5", "h6", "header", "hr", "li", "main", "ol", "p", "pre", "section", "table", "tbody", "td", "tfoot",
     "th", "thead", "tr", "ul",
@@ -26,9 +27,20 @@ const BLOCKS: &[&str] = &[
 /// `page`, a saved page that passed the allow-list, as Markdown.
 /// A picture keeps its source as written; the viewer decides what loads.
 pub fn markdown(page: &str) -> PageMarkdown {
-    let nodes = tree::parse(page);
+    // HTML permits arbitrarily deep nesting. Keep the text below a safe
+    // depth without recursing through the rest of the page on the UI stack.
+    let mut nodes = tree::parse(page);
+    let mut stack = vec![(0, 0)];
+    while let Some((i, depth)) = stack.pop() {
+        if depth == 64 && !nodes[i].children.is_empty() {
+            nodes[i].kind = tree::Kind::Text(tree::text(&nodes, i));
+            nodes[i].children.clear();
+        } else {
+            stack.extend(nodes[i].children.iter().map(|&c| (c, depth + 1)));
+        }
+    }
     let mut walk = Walk { nodes: &nodes, pictures: Vec::new() };
-    let body = walk.find("body").unwrap_or(0);
+    let body = (0..nodes.len()).find(|&i| walk.tag(i) == Some("body")).unwrap_or(0);
     let markdown = walk.blocks(body).join("\n\n");
     PageMarkdown { markdown, pictures: walk.pictures }
 }
@@ -40,35 +52,21 @@ struct Walk<'a> {
 
 impl<'a> Walk<'a> {
     fn tag(&self, i: usize) -> Option<&'a str> {
-        let nodes: &'a [tree::Node] = self.nodes;
-        match &nodes[i].kind {
+        match &self.nodes[i].kind {
             tree::Kind::Element { name, .. } => Some(&name.local),
             _ => None,
         }
     }
 
     fn attr(&self, i: usize, name: &str) -> Option<&'a str> {
-        let nodes: &'a [tree::Node] = self.nodes;
-        match &nodes[i].kind {
+        match &self.nodes[i].kind {
             tree::Kind::Element { attrs, .. } => attrs.iter().find(|a| &*a.name.local == name).map(|a| &*a.value),
             _ => None,
         }
     }
 
     fn children(&self, i: usize) -> &'a [usize] {
-        let nodes: &'a [tree::Node] = self.nodes;
-        &nodes[i].children
-    }
-
-    fn find(&self, tag: &str) -> Option<usize> {
-        let mut stack = vec![0];
-        while let Some(i) = stack.pop() {
-            if self.tag(i) == Some(tag) {
-                return Some(i);
-            }
-            stack.extend(self.children(i).iter().rev());
-        }
-        None
+        &self.nodes[i].children
     }
 
     /// The Markdown blocks of what is under `parent`: runs of inline content
@@ -101,8 +99,7 @@ impl<'a> Walk<'a> {
             }
             "hr" => out.push("***".to_string()),
             "pre" => {
-                let mut code = String::new();
-                self.raw_text(i, &mut code);
+                let code = tree::text(self.nodes, i);
                 let code = code.strip_suffix('\n').unwrap_or(&code);
                 if !code.trim().is_empty() {
                     let fence = "`".repeat(longest_run(code, '`').max(2) + 1);
@@ -115,7 +112,10 @@ impl<'a> Walk<'a> {
                     out.push(prefixed(&inner, "> ", "> "));
                 }
             }
-            "ul" | "ol" => out.extend(self.list(i, tag == "ol")),
+            "ul" | "ol" => {
+                let previous = out.last().and_then(|block| last_marker(block));
+                out.extend(self.list(i, tag == "ol", previous));
+            }
             "table" => out.extend(self.table(i)),
             "dt" => {
                 let mut term = Inline::new(Mode::Paragraph);
@@ -126,32 +126,69 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn list(&mut self, i: usize, ordered: bool) -> Option<String> {
-        let mut n = self.attr(i, "start").and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(1);
-        let mut items = Vec::new();
+    fn list(&mut self, i: usize, ordered: bool, previous: Option<char>) -> Option<String> {
+        let reversed = ordered && self.attr(i, "reversed").is_some();
+        let mut n = self.attr(i, "start").and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or_else(|| {
+            if reversed { self.children(i).iter().filter(|&&c| self.tag(c) == Some("li")).count() as i64 } else { 1 }
+        });
+        // CommonMark ignores all but the first number in a list. A different
+        // delimiter starts a fresh list even beside one of the same kind.
+        let mut delimiter = match (ordered, previous) {
+            (true, Some('.')) => ')',
+            (true, _) => '.',
+            (false, Some('-')) => '*',
+            (false, _) => '-',
+        };
+        let mut items: Vec<String> = Vec::new();
+        let mut indent = String::new();
+        let mut last: Option<i64> = None;
+        let mut loose = false;
         for &c in self.children(i) {
-            let blocks = match self.tag(c) {
-                Some("li") => self.blocks(c),
-                Some(tag @ ("ul" | "ol")) => self.list(c, tag == "ol").into_iter().collect(),
-                _ => continue,
-            };
-            if blocks.is_empty() {
-                continue;
-            }
-            let marker = if ordered { format!("{n}. ") } else { "- ".to_string() };
-            n += 1;
-            let mut item = String::new();
-            for (k, b) in blocks.iter().enumerate() {
-                if k > 0 {
-                    // A list may follow the line before it; anything else
-                    // needs a blank line to stay in the item.
-                    item.push_str(if is_list(b) { "\n" } else { "\n\n" });
+            match self.tag(c) {
+                Some(tag @ ("ul" | "ol")) => {
+                    let Some(list) = self.list(c, tag == "ol", None) else { continue };
+                    if let Some(item) = items.last_mut() {
+                        item.push_str(separator(&list));
+                        item.push_str(&prefixed(&list, &indent, &indent));
+                    } else {
+                        items.push(list);
+                    }
+                    continue;
                 }
-                item.push_str(b);
+                Some("li") => {}
+                _ => continue,
             }
-            items.push(prefixed(&item, &marker, &" ".repeat(marker.len())));
+            let marker = if ordered {
+                if let Some(value) = self.attr(c, "value").and_then(|s| s.trim().parse().ok()) {
+                    n = value;
+                }
+                if last.is_some_and(|prev| prev.checked_add(1) != Some(n)) {
+                    delimiter = if delimiter == '.' { ')' } else { '.' };
+                    loose = true;
+                }
+                last = Some(n);
+                let marker = if (0..=999_999_999).contains(&n) {
+                    format!("{n}{delimiter} ")
+                } else {
+                    loose = true;
+                    format!("{n}\\. ")
+                };
+                n = n.saturating_add(if reversed { -1 } else { 1 });
+                marker
+            } else {
+                format!("{delimiter} ")
+            };
+            let mut item = String::new();
+            for block in self.blocks(c) {
+                if !item.is_empty() {
+                    item.push_str(separator(&block));
+                }
+                item.push_str(&block);
+            }
+            indent = " ".repeat(marker.len());
+            items.push(prefixed(&item, &marker, &indent));
         }
-        let tight = items.iter().all(|it| !it.contains("\n\n"));
+        let tight = !loose && items.iter().all(|it| !it.contains("\n\n"));
         (!items.is_empty()).then(|| items.join(if tight { "\n" } else { "\n\n" }))
     }
 
@@ -160,30 +197,13 @@ impl<'a> Walk<'a> {
     fn table(&mut self, i: usize) -> Vec<String> {
         let mut out = Vec::new();
         let mut rows: Vec<Vec<String>> = Vec::new();
-        let mut row_nodes = Vec::new();
         for &c in self.children(i) {
             match self.tag(c) {
                 Some("caption") => out.extend(self.blocks(c)),
-                Some("tr") => row_nodes.push(c),
-                Some("thead" | "tbody" | "tfoot") => {
-                    row_nodes.extend(self.children(c).iter().copied().filter(|&r| self.tag(r) == Some("tr")));
-                }
+                Some("tr") => self.table_rows(&[c], &mut rows),
+                Some("thead" | "tbody" | "tfoot") => self.table_rows(self.children(c), &mut rows),
                 _ => {}
             }
-        }
-        for r in row_nodes {
-            let mut row = Vec::new();
-            for &cell in self.children(r) {
-                if !matches!(self.tag(cell), Some("td" | "th")) {
-                    continue;
-                }
-                let mut text = Inline::new(Mode::Cell);
-                self.inline_children(cell, &mut text);
-                row.push(text.finish().unwrap_or_default());
-                let span = self.attr(cell, "colspan").and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(1);
-                row.extend(std::iter::repeat_n(String::new(), span.clamp(1, 100) - 1));
-            }
-            rows.push(row);
         }
         let width = rows.iter().map(Vec::len).max().unwrap_or(0);
         if width == 0 || rows.iter().all(|r| r.iter().all(String::is_empty)) {
@@ -204,6 +224,44 @@ impl<'a> Walk<'a> {
         out
     }
 
+    fn table_rows(&mut self, section: &[usize], rows: &mut Vec<Vec<String>>) {
+        // Each entry is the first row free after a spanning cell. Rowspan
+        // zero occupies the column through the end of this row group.
+        let mut occupied = Vec::new();
+        let mut index = 0;
+        for &r in section {
+            if self.tag(r) != Some("tr") {
+                continue;
+            }
+            let mut row = Vec::new();
+            for &cell in self.children(r) {
+                if !matches!(self.tag(cell), Some("td" | "th")) {
+                    continue;
+                }
+                while occupied.get(row.len()).is_some_and(|&until| index < until) {
+                    row.push(String::new());
+                }
+                let span = |name| self.attr(cell, name).and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(1);
+                let width = span("colspan").clamp(1, 100);
+                let until = match span("rowspan") {
+                    0 => section.len(),
+                    n => index + n.min(65534),
+                };
+                let mut text = Inline::new(Mode::Cell);
+                self.inline_children(cell, &mut text);
+                let start = row.len();
+                row.push(text.finish().unwrap_or_default());
+                row.resize(start + width, String::new());
+                if occupied.len() < row.len() {
+                    occupied.resize(row.len(), 0);
+                }
+                occupied[start..row.len()].fill(until);
+            }
+            rows.push(row);
+            index += 1;
+        }
+    }
+
     fn inline_children(&mut self, i: usize, to: &mut Inline) {
         for &c in self.children(i) {
             self.inline(c, to);
@@ -211,8 +269,7 @@ impl<'a> Walk<'a> {
     }
 
     fn inline(&mut self, i: usize, to: &mut Inline) {
-        let nodes: &'a [tree::Node] = self.nodes;
-        let tag: &'a str = match &nodes[i].kind {
+        let tag: &'a str = match &self.nodes[i].kind {
             tree::Kind::Text(t) => return to.text(t),
             tree::Kind::Other => return self.inline_children(i, to),
             tree::Kind::Element { name, .. } => &name.local,
@@ -228,7 +285,7 @@ impl<'a> Walk<'a> {
             }
             "a" => match self.attr(i, "href").and_then(super::WebUrl::parse) {
                 Some(url) => {
-                    let close = format!("](<{}>)", escape_destination(url.as_str()));
+                    let close = format!("](<{}>)", escape_destination(url.as_str(), to.mode));
                     to.wrap("[", &close, |to| self.inline_children(i, to));
                 }
                 None => self.inline_children(i, to),
@@ -240,11 +297,40 @@ impl<'a> Walk<'a> {
             "del" | "s" => to.wrap("<del>", "</del>", |to| self.inline_children(i, to)),
             "u" => to.wrap("<u>", "</u>", |to| self.inline_children(i, to)),
             "code" | "kbd" | "samp" | "pre" => {
-                let mut code = String::new();
-                self.raw_text(i, &mut code);
+                let code = tree::text(self.nodes, i);
                 to.code(&code);
             }
+            "sup" => to.wrap("<sup>", "</sup>", |to| self.inline_children(i, to)),
+            "sub" => to.wrap("<sub>", "</sub>", |to| self.inline_children(i, to)),
+            "q" => {
+                let mut lang = None;
+                let mut nested = false;
+                let mut node = Some(i);
+                while let Some(parent) = node {
+                    lang = lang.or_else(|| self.attr(parent, "lang"));
+                    if parent != i && self.tag(parent) == Some("q") {
+                        nested = !nested;
+                    }
+                    node = self.nodes[parent].parent;
+                }
+                let japanese = lang.map_or_else(
+                    || tree::text(self.nodes, i).chars().any(is_wide),
+                    |l| l.split('-').next().is_some_and(|base| base.eq_ignore_ascii_case("ja")),
+                );
+                let (open, close) = match (japanese, nested) {
+                    (true, false) => ("「", "」"),
+                    (true, true) => ("『", "』"),
+                    (false, false) => ("“", "”"),
+                    (false, true) => ("‘", "’"),
+                };
+                to.wrap(open, close, |to| self.inline_children(i, to));
+            }
             "ruby" => self.ruby(i, to),
+            _ if BLOCKS.contains(&tag) => {
+                to.boundary();
+                self.inline_children(i, to);
+                to.boundary();
+            }
             "rp" => {}
             _ => self.inline_children(i, to),
         }
@@ -255,40 +341,30 @@ impl<'a> Walk<'a> {
     fn ruby(&mut self, i: usize, to: &mut Inline) {
         for &c in self.children(i) {
             match self.tag(c) {
-                Some("rt") => {
-                    let mut reading = Inline::new(Mode::Line);
-                    self.inline_children(c, &mut reading);
-                    if reading.has_text() {
-                        to.text("（");
-                        self.inline_children(c, to);
-                        to.text("）");
-                    }
-                }
-                Some("rp") => {}
+                Some("rt") => to.wrap("（", "）", |to| self.inline_children(c, to)),
                 _ => self.inline(c, to),
             }
         }
     }
+}
 
-    /// The text under `i` as written, with `br` as a line break.
-    fn raw_text(&self, i: usize, out: &mut String) {
-        for &c in self.children(i) {
-            match &self.nodes[c].kind {
-                tree::Kind::Text(t) => out.push_str(t),
-                tree::Kind::Element { name, .. } if &*name.local == "br" => out.push('\n'),
-                _ => self.raw_text(c, out),
-            }
+fn last_marker(block: &str) -> Option<char> {
+    block.lines().rev().find_map(|line| {
+        let (prefix, _) = line.split_once(' ')?;
+        let marker = prefix.chars().next_back()?;
+        match marker {
+            '-' | '*' if prefix.len() == 1 => Some(marker),
+            '.' | ')' if prefix[..prefix.len() - 1].parse::<u32>().is_ok() => Some(marker),
+            _ => None,
         }
-    }
+    })
 }
 
-fn is_list(block: &str) -> bool {
-    block.starts_with("- ")
-        || block.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+fn separator(block: &str) -> &'static str {
+    // Only a bullet or the number 1 can interrupt a paragraph in CommonMark.
+    if ["- ", "* ", "1. ", "1) "].iter().any(|prefix| block.starts_with(prefix)) { "\n" } else { "\n\n" }
 }
 
-/// `text` with `first` before its first line and `rest` before each later
-/// one that is not empty.
 fn prefixed(text: &str, first: &str, rest: &str) -> String {
     let mut out = String::new();
     for (k, line) in text.split('\n').enumerate() {
@@ -317,10 +393,10 @@ fn longest_run(s: &str, c: char) -> usize {
 }
 
 /// A link or picture destination inside `<…>`.
-fn escape_destination(s: &str) -> String {
+fn escape_destination(s: &str, mode: Mode) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars().filter(|c| !c.is_control()) {
-        if matches!(c, '<' | '>' | '\\') {
+        if matches!(c, '<' | '>' | '\\') || (c == '|' && mode == Mode::Cell) {
             out.push('\\');
         }
         out.push(c);
@@ -344,6 +420,7 @@ enum Mode {
 struct Inline {
     s: String,
     mode: Mode,
+    opening: String,
     /// White space waits until something follows it; a line break in it
     /// between two wide characters vanishes, as in a browser.
     space: Option<bool>,
@@ -353,15 +430,25 @@ struct Inline {
 
 impl Inline {
     fn new(mode: Mode) -> Inline {
-        Inline { s: String::new(), mode, space: None, breaks: 0, last: None }
+        Inline { s: String::new(), mode, opening: String::new(), space: None, breaks: 0, last: None }
     }
 
-    fn has_text(&self) -> bool {
-        !self.s.is_empty()
+    fn boundary(&mut self) {
+        if self.mode == Mode::Paragraph {
+            self.breaks = self.breaks.max(1);
+        } else {
+            self.space = Some(false);
+        }
     }
 
     /// What goes before the next character: line breaks, or a space.
     fn lead(&mut self, next: Option<char>) {
+        self.separator(next);
+        self.s.push_str(&self.opening);
+        self.opening.clear();
+    }
+
+    fn separator(&mut self, next: Option<char>) {
         let space = self.space.take();
         if self.s.is_empty() {
             self.breaks = 0;
@@ -412,17 +499,15 @@ impl Inline {
     /// `open`, what `inner` writes, then `close`; nothing when it writes
     /// nothing.
     fn wrap(&mut self, open: &str, close: &str, inner: impl FnOnce(&mut Inline)) {
-        self.lead(None);
         let start = self.s.len();
-        self.s.push_str(open);
-        let (last, space) = (self.last, self.space);
+        let pending = self.opening.len();
+        self.opening.push_str(open);
         inner(self);
-        if self.s.len() == start + open.len() {
-            self.s.truncate(start);
-            (self.last, self.space) = (last, space.or(self.space));
-            return;
+        if self.s.len() == start {
+            self.opening.truncate(pending);
+        } else {
+            self.s.push_str(close);
         }
-        self.s.push_str(close);
     }
 
     fn picture(&mut self, alt: &str, src: &str) {
@@ -432,7 +517,7 @@ impl Inline {
         text.text(alt);
         self.s.push_str(&text.s);
         self.s.push_str("](<");
-        self.s.push_str(&escape_destination(src));
+        self.s.push_str(&escape_destination(src, self.mode));
         self.s.push_str(">)");
         self.last = None;
     }
@@ -445,7 +530,7 @@ impl Inline {
         if self.mode == Mode::Cell {
             code = code.replace('|', "\\|");
         }
-        self.lead(None);
+        self.lead(code.chars().next());
         let fence = "`".repeat(longest_run(&code, '`') + 1);
         let pad = if code.starts_with('`') || code.ends_with('`') { " " } else { "" };
         self.s.push_str(&format!("{fence}{pad}{code}{pad}{fence}"));
@@ -471,6 +556,42 @@ mod tests {
 
     fn md(html: &str) -> String {
         markdown(html).markdown
+    }
+
+    #[test]
+    fn deep_pages_keep_their_text_without_exhausting_the_stack() {
+        for tag in ["div", "span", "blockquote"] {
+            let page = format!("{}本文{}", format!("<{tag}>").repeat(2000), format!("</{tag}>").repeat(2000));
+            assert!(md(&page).contains("本文"));
+        }
+    }
+
+    #[test]
+    fn paths_and_blocks_keep_table_cells_in_their_columns() {
+        let page = r#"<table><thead><tr><th rowspan=0>A</th><th>B</th></tr></thead>
+            <tbody><tr><td rowspan=2>京都</td><td><ul><li>門</li><li>橋</li></ul></td></tr>
+            <tr><td><a href="https://site.jp/a|b">道</a></td></tr></tbody></table>"#;
+        assert_eq!(md(page), "| A | B |\n| --- | --- |\n| 京都 | 門 橋 |\n|  | [道](<https://site.jp/a\\|b>) |");
+        assert_eq!(md("<a href='https://site.jp'><h3>東京</h3><p>大阪</p></a>"), "[東京\\\n大阪](<https://site.jp/>)");
+    }
+
+    #[test]
+    fn visible_text_controls_spacing_at_inline_boundaries() {
+        assert_eq!(md("<p>文<br><b><br></b></p>"), "文");
+        assert_eq!(md("<p>羅生門の\n<b>下人</b>が\n<code>門</code></p>"), "羅生門の<strong>下人</strong>が`門`");
+        assert_eq!(md("<p>10<sup>5</sup>人 H<sub>2</sub>O</p>"), "10<sup>5</sup>人 H<sub>2</sub>O");
+        assert_eq!(md("<p lang='ja'><q>甲<q>乙</q></q></p>"), "「甲『乙』」");
+        assert_eq!(md("<q>yes</q>"), "“yes”");
+        let clean = super::super::sanitize_saved_page("<center>一</center>二<summary>三</summary>四");
+        assert_eq!(md(&clean), "一\n\n二\n\n三\n\n四");
+    }
+
+    #[test]
+    fn neighbouring_restarted_and_nested_lists_keep_their_numbers() {
+        assert_eq!(md("<ol><li>甲</li></ol><ol><li>乙</li></ol>"), "1. 甲\n\n1) 乙");
+        assert_eq!(md("<ol reversed><li>三<li value=8>八<li>七</ol>"), "3. 三\n\n8) 八\n\n7. 七");
+        assert_eq!(md("<ol><li>一</li><ul><li>注</li></ul><li>二</li></ol>"), "1. 一\n   - 注\n2. 二");
+        assert_eq!(md("<ul><li>目次<ol start=3><li>三</li></ol></li></ul>"), "- 目次\n\n  3. 三");
     }
 
     #[test]
@@ -508,6 +629,7 @@ mod tests {
     fn line_breaks_are_kept_only_between_text() {
         assert_eq!(md("<p><br>一行目<br>二行目<br><br>四行目<br></p>"), "一行目\\\n二行目\\\n\\\n四行目");
         assert_eq!(md("<h1>上<br>下</h1>"), "# 上 下");
+        assert_eq!(md("<p>上<br><mark></mark></p><p>下</p>"), "上\n\n下");
     }
 
     #[test]

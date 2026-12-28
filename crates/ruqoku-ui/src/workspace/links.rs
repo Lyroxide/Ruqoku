@@ -1,17 +1,15 @@
-
 use std::ops::Range;
 
 use gpui_kit::{App, Context, Entity, WeakEntity, Window};
 
 use ruqoku_core::comments::{Kind, Target};
 use ruqoku_core::doc::Pos;
-use ruqoku_core::links::Reach;
+use ruqoku_core::i18n::quoted;
 use ruqoku_core::project::{ItemId, ItemKind, display_title};
 use ruqoku_editor::{DocModel, DocPos, EditorView, Translate, ViewSelection};
 
 use super::Workspace;
 use crate::finder::FinderKind;
-use crate::inspector::quoted;
 
 pub(super) struct NewLink {
     editor: WeakEntity<EditorView>,
@@ -95,13 +93,9 @@ impl Workspace {
 
     fn describe(&mut self, target: &Target, cx: &mut Context<Self>) -> String {
         let lang = cx.lang();
-        let (_, note) = self.project.update(cx, |m, cx| m.end_of(target, cx));
+        let (reach, note) = self.project.update(cx, |m, cx| m.end_of(target, cx));
         let p = self.project.read(cx).project();
-        let title = p.item(target.doc()).map(|it| display_title(it, lang)).unwrap_or_default();
-        match note {
-            Some(n) => lang.t_args("link.to_note", &[("quote", &quoted(&n.quote, lang)), ("title", &title)]),
-            None => title,
-        }
+        crate::pane::end_name(p, target, reach, note.as_ref(), lang)
     }
 
     pub(crate) fn follow_link(
@@ -111,17 +105,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reach = self.project.update(cx, |m, cx| m.reach(target, cx));
-        let broken = match reach {
-            Reach::Whole => None,
-            Reach::Trashed => {
-                let p = self.project.read(cx).project();
-                let title = p.item(target.doc()).map(|it| display_title(it, cx.lang())).unwrap_or_default();
-                Some(cx.t_args("link.trashed", &[("title", &title)]))
-            }
-            Reach::Gone => Some(cx.t("link.gone")),
-        };
-        if let Some(msg) = broken {
+        let (target, reach) = self.project.update(cx, |m, cx| m.resolve_link(target, cx));
+        if reach.is_broken() {
+            let msg = crate::pane::end_name(self.project.read(cx).project(), &target, reach, None, cx.lang());
             self.notices.update(cx, |n, cx| n.text(msg, cx));
             return;
         }

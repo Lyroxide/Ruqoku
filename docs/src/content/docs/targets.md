@@ -28,9 +28,9 @@ A document target is the length you want one document to reach.
 2. Click the document's character count on the band along the bottom of the window. It is the last line at the end of the band away from the spine.
 3. Type the number of characters and press **Enter**.
 
-Press **Esc** to cancel. To remove the target, clear the field, or type 0, and press **Enter**.
+You can use half-width or full-width digits and commas: `10,000` and `１０，０００` set the same target. Press **Esc** to cancel. To remove the target, clear the field, or type 0, and press **Enter**.
 
-The inspector's **Details** tab has the same **Target** field under **Metadata**, and an **Upper limit** below it. Press **Ctrl+Shift+I** to open the inspector. The upper limit is the most the document may hold. Ruqoku ignores a limit lower than the target.
+The inspector's **Details** tab has the same **Target** field under **Metadata**, and an **Upper limit** below it. Press **Ctrl+Shift+I** to open the inspector. The upper limit is the most the document may hold. Ruqoku ignores a limit lower than the target. If a number is too long to fit beside its label, it appears on the line below.
 
 A low or slim band has no room for the document's count. Set the target in **Details** there, or make the band taller with **Height of the band** in **Settings > Appearance**.
 
@@ -74,7 +74,7 @@ You can share the manuscript count on Discord in [Settings > General](../setting
 
 ### Choose a session target
 
-- **Fixed** sets a number of characters for every session. It starts at 1,000. Type another number in the field below it.
+- **Fixed** sets a number of characters for every session. It starts at 1,000. Type another number beside **Fixed**. Switching to **None** or **Daily** hides the field.
 - **Daily** uses the daily figure from the deadline. It needs a manuscript target and a deadline, and shows the current figure below it.
 
 ## Follow the writing session
@@ -91,7 +91,7 @@ Active time adds up the time between your edits. A pause longer than two minutes
 
 ### When a writing day begins
 
-A writing day starts at 04:00 by default, so writing after midnight still counts toward the evening before. Change the hour in **Settings > Targets > Writing day starts at**.
+A writing day starts at 04:00 by default, so writing after midnight still counts toward the evening before. Change the hour in **Settings > Targets > Writing day starts at**. Earlier edits stay on the day they were recorded. If changing the hour returns you to that day, new edits add to its existing count.
 
 The session goes on across the change of day. Turn on **Restart session when the writing day changes** to start a new session at that hour instead.
 
@@ -130,7 +130,7 @@ Choose **Project > Writing history** to see every day you wrote in this project.
 
 - **Current streak** and **Longest streak** count writing days in a row. A day counts when you added at least one character. A day that is not one of your writing days doesn't break a streak, and today doesn't break it before you start.
 - **Average per writing day** and **Average active time** are taken over the days you wrote.
-- **Manuscript net** is a chart of what the manuscript gained or lost. Choose **Days**, **Weeks** or **Months** to see the last 30 days, 26 weeks or 12 months. A bar has its full colour when every day in it that had a target met it, and is pale otherwise. A grey bar under the line is a day, week or month that lost characters. In **Days**, a dashed line marks the daily target.
+- **Manuscript net** is a chart of what the manuscript gained or lost. Choose **Days**, **Weeks** or **Months** to see the last 30 days, 26 weeks or 12 months. A bar has its full colour when every day in it that had a target met it, and is pale otherwise. A grey bar under the line is a day, week or month that lost characters. In **Days**, a dashed line marks the target for the latest recorded day.
 - **Past year** is a calendar of this week and the 52 before it. Each column is a week, with Monday at the top. A square is empty when the manuscript gained nothing that day, and stronger the nearer the day came to its target. The key under it shows the colours for **Target met** and **Twice the target**. If you have never had a target, the squares compare each day with your average instead.
 - The table lists each day, newest first, with the characters gained in the **Manuscript**, the change **Outside** it, the characters **Added** and **Deleted**, the **Active** time and the **Target**.
 

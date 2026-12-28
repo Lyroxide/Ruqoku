@@ -9,10 +9,8 @@ use std::sync::{Arc, Weak};
 
 use super::Project;
 use super::commands::{Outcome, Place, StoreError};
-use super::images::read_capped;
 use super::item::{AssetName, Item, ItemId, ItemKind, WebPageRef};
 use crate::fsx;
-use crate::images;
 use crate::journal::Operation;
 use crate::save_queue::{Content, Folder, SaveQueue};
 use crate::timestamp::Timestamp;
@@ -29,7 +27,7 @@ pub struct WebPageSource {
 }
 
 impl WebPageSource {
-    /// The saved page, through the allow-list again, at most 15 MB.
+    /// The saved page, through the allow-list again, at most 60 MB.
     /// Its file is never read through a link, its own or its
     /// folder's; a copy still being written is read as it will be.
     pub fn read_page(&self) -> Result<String, PageError> {
@@ -41,26 +39,25 @@ impl WebPageSource {
         match self.pending(&path) {
             Some(bytes) => bytes.ok_or(PageError::Missing),
             None if fsx::redirected_in(&self.root, &path) => Err(PageError::Redirected),
-            None => read_capped(&path, Limits::CAPTURE.page_bytes)
-                .map_err(|too_large| if too_large { PageError::TooLarge } else { PageError::Missing }),
+            None => fsx::read_capped(&path, web::SAVED_PAGE_BYTES).map_err(|e| match e.kind() {
+                std::io::ErrorKind::FileTooLarge => PageError::TooLarge,
+                _ => PageError::Missing,
+            }),
         }
     }
 
     /// The bytes of the saved page's picture `name`, the one place its
     /// viewer loads pictures from: only a plain name in the item's
-    /// own `assets/`, never through a link, at most 10 MB,
-    /// and only a picture Ruqoku shows.
+    /// own `assets/`, never through a link, at most 10 MB.
     pub fn asset(&self, name: &str) -> Option<Vec<u8>> {
         let name = AssetName::parse(name)?;
         let assets = self.dir.join(ASSETS);
         let path = assets.join(name.as_str());
-        let bytes = match self.pending(&path) {
-            Some(bytes) => bytes?,
-            None if fsx::redirected_in(&self.root, &path) => return None,
-            None => read_capped(&path, Limits::CAPTURE.image_bytes).ok()?,
-        };
-        images::probe(&bytes).ok()?;
-        Some(bytes)
+        match self.pending(&path) {
+            Some(bytes) => bytes,
+            None if fsx::redirected_in(&self.root, &path) => None,
+            None => fsx::read_capped(&path, Limits::CAPTURE.image_bytes).ok(),
+        }
     }
 
     /// What `path` will hold once the queue has written it, when a write is
@@ -107,7 +104,7 @@ impl Project {
         })?;
         let subject = ids.first().cloned();
         self.record(subject.clone(), changed);
-        Ok(Outcome { subject, items: ids, texts: Vec::new() })
+        Ok(Outcome { subject, items: ids, ..Outcome::default() })
     }
 
     /// Takes what a capture of web-page item `id` made.
@@ -127,23 +124,18 @@ impl Project {
         let it = self.items.get(id).filter(|it| it.kind == ItemKind::Webpage).ok_or(StoreError::NoSuchItem)?;
         let derived = it.webpage.as_ref().and_then(|w| w.url.as_ref()).map(WebUrl::readable);
         let has_copy = it.webpage.as_ref().is_some_and(|w| !w.bookmark_only);
-        let (next, copy) = match captured {
-            Captured::Saved(page) => {
-                let next = WebPageRef {
-                    url: Some(page.final_url.clone()),
-                    page_title: page.title.clone(),
-                    captured: Some(Timestamp::now()),
-                    bookmark_only: false,
-                };
-                (next, Some(page))
-            }
+        let (url, page_title, copy) = match captured {
+            Captured::Saved(page) => (page.final_url.clone(), page.title.clone(), Some(page)),
             Captured::Bookmark { .. } if has_copy => return Ok(()),
-            Captured::Bookmark { final_url, title } => {
-                (WebPageRef { url: Some(final_url), page_title: title, captured: None, bookmark_only: true }, None)
-            }
+            Captured::Bookmark { final_url, title } => (final_url, title, None),
         };
-        let title =
-            next.page_title.clone().unwrap_or_else(|| next.url.as_ref().map(WebUrl::readable).unwrap_or_default());
+        let title = page_title.clone().unwrap_or_else(|| url.readable());
+        let next = WebPageRef {
+            url: Some(url),
+            page_title,
+            captured: copy.is_some().then(Timestamp::now),
+            bookmark_only: copy.is_none(),
+        };
         let apply = |it: &mut Item| {
             if derived.as_deref() == Some(it.title.as_str()) {
                 it.title.clone_from(&title);

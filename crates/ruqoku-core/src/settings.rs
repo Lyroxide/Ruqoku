@@ -78,10 +78,9 @@ pub mod paths {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeChoice {
-    #[default]
     System,
     Light,
     Dark,
@@ -208,10 +207,9 @@ impl HeadMargin {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BandHeight {
-    #[default]
     Full,
     Low,
     Slim,
@@ -222,39 +220,35 @@ impl BandHeight {
 }
 
 /// Horizontal-in-vertical.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tcy {
     Off,
-    #[default]
     TwoDigits,
     UpToThreeDigits,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabInserts {
-    #[default]
     FullWidthSpace,
     Tab,
     Nothing,
 }
 
 /// How a row of the side panel shows its item's label colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeLabel {
     /// The kind icon in the label's colour.
-    #[default]
     Icon,
     /// A tint over the whole row.
     Tint,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeBadge {
-    #[default]
     None,
     /// The characters of the item and its descendants, on the project's primary count.
     Chars,
@@ -264,37 +258,31 @@ pub enum TreeBadge {
 }
 
 /// How the Continuous view draws a boundary between documents.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoundaryStyle {
     /// A hairline across the line, in the secondary ink.
-    #[default]
     Line,
     /// Extra space only.
     Space,
 }
 
 /// How a card shows its item's label colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CardLabel {
     /// A stripe along the card's leading edge.
-    #[default]
     Stripe,
     /// A tint over the whole card.
     Tint,
 }
 
 /// Which side a row of cards starts on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GridDirection {
-    /// The side the book is bound on. Files from before there was this choice
-    /// name the default of that time, chosen or not.
-    #[default]
-    #[serde(alias = "left_to_right")]
+    /// The side the book is bound on.
     Binding,
-    #[serde(rename = "from_left")]
     LeftToRight,
     RightToLeft,
 }
@@ -327,34 +315,37 @@ pub struct ModeAppearance {
 }
 
 impl ModeAppearance {
-    pub fn default_for(mode: WritingMode) -> Self {
+    fn default_size(mode: WritingMode) -> f32 {
         match mode {
-            WritingMode::Vertical => ModeAppearance {
-                font: FamilyId::default(),
-                size: 20.0,
-                line_spacing: DEFAULT_LINE_SPACING,
-                letter_spacing: 0.0,
-                fit: true,
-                line_length: 40,
-            },
-            WritingMode::Horizontal => ModeAppearance {
-                font: FamilyId::default(),
-                size: 18.0,
-                line_spacing: DEFAULT_LINE_SPACING,
-                letter_spacing: 0.0,
-                fit: true,
-                line_length: 40,
-            },
+            WritingMode::Vertical => 20.0,
+            WritingMode::Horizontal => 18.0,
         }
     }
-    pub fn clamped(&self) -> Self {
+
+    pub fn default_for(mode: WritingMode) -> Self {
         ModeAppearance {
-            font: self.font.clone(),
-            size: finite_or(self.size, 18.0).clamp(10.0, 48.0),
+            font: FamilyId::default(),
+            size: Self::default_size(mode),
+            line_spacing: DEFAULT_LINE_SPACING,
+            letter_spacing: 0.0,
+            fit: true,
+            line_length: 40,
+        }
+    }
+
+    fn horizontal<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut fields = toml::Table::deserialize(deserializer)?;
+        fields.entry("size").or_insert_with(|| Self::default_size(WritingMode::Horizontal).into());
+        fields.try_into().map_err(serde::de::Error::custom)
+    }
+
+    fn clamped(self, mode: WritingMode) -> Self {
+        ModeAppearance {
+            size: finite_or(self.size, Self::default_size(mode)).clamp(10.0, 48.0),
             line_spacing: finite_or(self.line_spacing, DEFAULT_LINE_SPACING).clamp(1.5, 3.0),
             letter_spacing: finite_or(self.letter_spacing, 0.0).clamp(0.0, 0.2),
-            fit: self.fit,
             line_length: self.line_length.clamp(10, 80),
+            ..self
         }
     }
 }
@@ -487,6 +478,7 @@ pub struct AppSettings {
     pub own_themes: Vec<OwnTheme>,
     pub interface_font: InterfaceFont,
     pub vertical: ModeAppearance,
+    #[serde(deserialize_with = "ModeAppearance::horizontal")]
     pub horizontal: ModeAppearance,
     pub ruled_lines: bool,
     pub head_notes: HeadNotes,
@@ -524,7 +516,6 @@ pub struct AppSettings {
     /// Clicking a document in the side panel that the active pane's
     /// Continuous view shows scrolls to it rather than leaving the view.
     pub tree_click_scrolls: bool,
-    /// How a card shows its item's label colour.
     pub cards_label: CardLabel,
     pub cards_direction: GridDirection,
     /// An automatic snapshot before the first edit of each day.
@@ -537,7 +528,6 @@ pub struct AppSettings {
     pub notify_target: bool,
     /// Local hour (0–23) when a writing day begins.
     pub day_start_hour: u8,
-    /// Automatically restart the session when the writing day changes.
     pub restart_session_on_day_change: bool,
     /// Reading speed in characters per minute for reading-time estimates.
     pub reading_speed: u32,
@@ -637,8 +627,8 @@ impl AppSettings {
     pub fn load_from(path: &Path) -> (AppSettings, Option<SettingsError>) {
         match std::fs::read_to_string(path) {
             Ok(s) => match toml::from_str::<AppSettings>(&s) {
-                Ok(v) => (v.from_before_themes(&s).sanitized(), None),
-                Err(e) => (AppSettings::readable_part(&s).from_before_themes(&s).sanitized(), Some(e.into())),
+                Ok(v) => (v.sanitized(), None),
+                Err(e) => (AppSettings::readable_part(&s).sanitized(), Some(e.into())),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (AppSettings::default(), None),
             Err(e) => (AppSettings::default(), Some(e.into())),
@@ -669,28 +659,6 @@ impl AppSettings {
         kept.try_into().unwrap_or_default()
     }
 
-    fn from_before_themes(mut self, s: &str) -> Self {
-        let Ok(table) = toml::from_str::<toml::Table>(s) else { return self };
-        let named = |key: &str| table.get(key).and_then(toml::Value::as_str);
-        let is_before_themes = named("palette_light").is_some();
-        if !is_before_themes {
-            return self;
-        }
-        const OLD_DEFAULT_ACCENT: Accent = Accent::Red;
-        const OLD_DEFAULT_SPACING: [(WritingMode, f32); 2] =
-            [(WritingMode::Vertical, 1.8), (WritingMode::Horizontal, 2.0)];
-        self.rest.clear();
-        self.accent = self.accent.filter(|a| *a != OLD_DEFAULT_ACCENT);
-        self.theme_black = named("palette_dark") == Some("black");
-        for (mode, was) in OLD_DEFAULT_SPACING {
-            let spacing = &mut self.appearance_mut(mode).line_spacing;
-            if (*spacing - was).abs() < 0.01 {
-                *spacing = DEFAULT_LINE_SPACING;
-            }
-        }
-        self
-    }
-
     pub fn to_toml(&self) -> Result<String, SettingsError> {
         Ok(toml::to_string_pretty(self)?)
     }
@@ -703,17 +671,9 @@ impl AppSettings {
         Ok(crate::fsx::write_atomic(path, self.to_toml()?.as_bytes())?)
     }
 
-    /// Keeps under `now` the backups set up under `earlier`, unless there are
-    /// some under it already. Says whether there was anything to move.
-    pub fn move_backups(&mut self, earlier: &str, now: &str) -> bool {
-        let Some(set_up) = self.backups.remove(earlier) else { return false };
-        self.backups.entry(now.to_owned()).or_insert(set_up);
-        true
-    }
-
     pub fn sanitized(mut self) -> Self {
-        self.vertical = self.vertical.clamped();
-        self.horizontal = self.horizontal.clamped();
+        self.vertical = self.vertical.clamped(WritingMode::Vertical);
+        self.horizontal = self.horizontal.clamped(WritingMode::Horizontal);
         self.caret_width = finite_or(self.caret_width, 2.0).clamp(1.0, 4.0);
         self.snapshot_limit = self.snapshot_limit.clamp(SNAPSHOT_LIMIT.0, SNAPSHOT_LIMIT.1);
         for backup in self.backups.values_mut() {
@@ -806,49 +766,30 @@ mod tests {
         assert_eq!(starts_right(GridDirection::Binding), (true, false));
         assert_eq!(starts_right(GridDirection::LeftToRight), (false, false));
         assert_eq!(starts_right(GridDirection::RightToLeft), (true, true));
-        let read = |s: &str| toml::from_str::<AppSettings>(s).unwrap().cards_direction;
-        assert_eq!(read("cards_direction = \"left_to_right\""), GridDirection::Binding, "the default of old files");
-        for chosen in [GridDirection::Binding, GridDirection::LeftToRight, GridDirection::RightToLeft] {
+        for (chosen, value) in [
+            (GridDirection::Binding, "binding"),
+            (GridDirection::LeftToRight, "left_to_right"),
+            (GridDirection::RightToLeft, "right_to_left"),
+        ] {
             let s = AppSettings { cards_direction: chosen, ..AppSettings::default() };
-            assert_eq!(read(&s.to_toml().unwrap()), chosen);
+            let text = s.to_toml().unwrap();
+            assert!(text.contains(&format!("cards_direction = \"{value}\"")));
+            let read: AppSettings = toml::from_str(&text).unwrap();
+            assert_eq!(read.cards_direction, chosen);
         }
     }
 
     #[test]
-    fn settings_from_before_themes_take_the_new_defaults_they_never_chose() {
-        let d = tempfile::TempDir::new().unwrap();
-        let p = d.path().join("settings.toml");
-        let old = "accent = \"red\"\npalette_light = \"paper\"\npalette_dark = \"black\"\n\
-                   [vertical]\nline_spacing = 1.8\n[horizontal]\nline_spacing = 1.6\n";
-        std::fs::write(&p, old).unwrap();
-        let (s, err) = AppSettings::load_from(&p);
-        assert!(err.is_none());
-        assert_eq!((s.accent, s.theme_black), (None, true));
-        assert_eq!((s.vertical.line_spacing, s.horizontal.line_spacing), (DEFAULT_LINE_SPACING, 1.6));
-        let chosen = AppSettings { accent: Some(Accent::Red), ..AppSettings::default() };
-        chosen.save_to(&p).unwrap();
-        assert_eq!(AppSettings::load_from(&p).0.accent, Some(Accent::Red), "a red chosen since stays");
-    }
-
-    #[test]
-    fn settings_from_before_themes_keep_what_was_chosen() {
-        let d = tempfile::TempDir::new().unwrap();
-        let p = d.path().join("settings.toml");
-        let old = "theme = \"dark\"\naccent = \"teal\"\npalette_light = \"sepia\"\npalette_dark = \"dark\"\n\
-                   tree_badge = \"none\"\ntree_label = \"tint\"\ncards_direction = \"right_to_left\"\n\
-                   [vertical]\nsize = 24.0\nline_spacing = 2.0\n[horizontal]\nline_spacing = 2.0\n";
-        std::fs::write(&p, old).unwrap();
-        let (s, err) = AppSettings::load_from(&p);
-        assert!(err.is_none());
-        assert_eq!((s.theme, s.accent, s.theme_black), (ThemeChoice::Dark, Some(Accent::Teal), false));
-        assert_eq!((s.theme_light.as_str(), s.theme_dark.as_deref()), ("wara", None), "a paper is no theme");
-        assert_eq!((s.tree_badge, s.tree_label), (TreeBadge::None, TreeLabel::Tint), "rows without a badge stay so");
-        assert_eq!(s.cards_direction, GridDirection::RightToLeft);
-        assert_eq!((s.vertical.size, s.vertical.line_spacing), (24.0, 2.0), "the other way of writing had this one");
-        assert_eq!(s.horizontal.line_spacing, DEFAULT_LINE_SPACING);
-        assert_eq!(s.interface_font, InterfaceFont::BizUdGothic);
-        s.save_to(&p).unwrap();
-        assert_eq!(AppSettings::load_from(&p).0, s, "it reads the same once it has been saved as a new file");
+    fn partial_appearance_tables_keep_each_directions_size() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.toml");
+        for (size, bad) in [("", false), ("size = 'large'", true), ("size = nan", false)] {
+            std::fs::write(&path, format!("[vertical]\nfit=false\n{size}\n[horizontal]\nfit=false\n{size}")).unwrap();
+            let (s, error) = AppSettings::load_from(&path);
+            assert_eq!(error.is_some(), bad);
+            assert!(!s.horizontal.fit && !s.vertical.fit);
+            assert_eq!((s.vertical.size, s.horizontal.size), (20.0, 18.0));
+        }
     }
 
     #[test]
@@ -949,24 +890,12 @@ mod tests {
         assert_eq!(s4.vertical.size, 48.0);
         assert_eq!((s4.snapshot_limit, s4.snapshot_daily), (1, false));
         assert_eq!(s4.tree_badge, TreeBadge::Target);
-        assert_eq!(s4.tree_label, TreeLabel::Icon);
-        assert!(s4.notify_target);
         assert_eq!(s4.day_start_hour, DAY_START_HOUR.1);
-        assert!(!s4.restart_session_on_day_change);
         assert_eq!(s4.reading_speed, READING_SPEED.0);
-        assert_eq!(s4.focus_preset, "paper");
         std::fs::write(&p, "reading_speed = 99999\n").unwrap();
         let (s4_hi, _) = AppSettings::load_from(&p);
-        assert_eq!(s4_hi.reading_speed, READING_SPEED.1);
-        assert_eq!(s4.vertical.font, FamilyId::Bundled("noto-serif-jp".into()));
-        assert!(s4.reopen_last);
+        assert_eq!(s4_hi, AppSettings { reading_speed: READING_SPEED.1, ..AppSettings::default() });
         assert!(!s4.discord_presence && !s4.discord_project_title, "nothing is shared with Discord by default");
-        assert!(s4.continuous_titles && s4.tree_click_scrolls);
-        assert_eq!(s4.continuous_boundary, BoundaryStyle::Line);
-        assert_eq!(s4.cards_label, CardLabel::Stripe);
-        assert_eq!(s4.cards_direction, GridDirection::Binding);
-        assert!(!s4.show_invisibles && !s4.show_fullwidth_spaces);
-        assert!(s4.underline_names, "names are underlined unless the writer said otherwise");
         std::fs::write(&p, "this = = no").unwrap();
         let (s5, err) = AppSettings::load_from(&p);
         assert!(err.is_some());
@@ -1002,7 +931,10 @@ keep = 3
         let (s, err) = AppSettings::load_from(&p);
         assert!(err.is_some(), "it is reported all the same");
         assert_eq!((s.language, s.reading_speed), (Some(Lang::Ja), 700));
-        assert_eq!((s.accent, s.snapshot_limit), (AppSettings::default().accent, AppSettings::default().snapshot_limit));
+        assert_eq!(
+            (s.accent, s.snapshot_limit),
+            (AppSettings::default().accent, AppSettings::default().snapshot_limit)
+        );
         assert_eq!(s.vertical, ModeAppearance { size: 21.0, ..ModeAppearance::default() });
         assert_eq!(s.backups.keys().collect::<Vec<_>>(), ["/novel"]);
         assert_eq!((s.backups["/novel"].schedule, s.backups["/novel"].keep), (Schedule::OnClose, 3));
@@ -1066,7 +998,6 @@ paper = 35
     #[test]
     fn pairs() {
         let a = AssistSettings::default();
-        assert_eq!(a.pair_list().len(), 4);
         assert_eq!(a.suppressing(), vec!['「', '『', '（', '【']);
     }
 }

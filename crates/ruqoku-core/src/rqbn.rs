@@ -118,10 +118,8 @@ pub struct BookNumber {
 }
 
 impl BookNumber {
-    /// The number of a book begun at `created`, by the clock `created` was
-    /// written with: a new book's says where it was begun, an older one's is in
-    /// UTC. It never depends on the computer it is read on, so the same project
-    /// has the same number everywhere.
+    /// Use the clock offset recorded at creation so a book has the same
+    /// number on every computer.
     pub fn new(created: Timestamp) -> BookNumber {
         let begun = created.datetime();
         let (year, month, day) = begun.to_calendar_date();

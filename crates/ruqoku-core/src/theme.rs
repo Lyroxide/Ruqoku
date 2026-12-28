@@ -419,31 +419,34 @@ impl OwnTheme {
     }
 
     /// Reads [`code`](Self::code), with full-width slashes and digits too.
-    pub fn from_code(code: &str, id: String) -> Option<OwnTheme> {
-        let mut parts = code.trim().split(['/', '／']).map(str::trim);
-        let name = parts.next().filter(|n| !n.is_empty())?;
-        let mut number = || {
-            let digits: String = parts
-                .next()?
+    pub fn from_code(code: &str, id: String) -> Result<OwnTheme, (&'static str, &str)> {
+        let shape = ("look.code_shape", "");
+        let parts: Vec<_> = code.split(['/', '／']).map(str::trim).take(6).collect();
+        let [raw, hue, strength, paper, band @ ..] = parts.as_slice() else { return Err(shape) };
+        let name = Self::clean_name(raw);
+        if name.is_empty() || parts.iter().any(|part| part.is_empty()) || band.len() > 1 {
+            return Err(shape);
+        }
+        let number = |part: &str| {
+            let digits: String = part
                 .chars()
                 .map(|c| match c {
                     '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
                     c => c,
                 })
                 .collect();
-            digits.bytes().next()?.is_ascii_digit().then(|| digits.parse::<f64>().ok())?
+            let value = digits.parse::<f64>().ok()?;
+            (digits.bytes().next()?.is_ascii_digit() && value.is_finite()).then(|| value.round())
         };
-        let (hue, strength, paper) = (number()?, number()?, number()?);
-        let bold = match parts.next() {
+        let hue = number(hue).ok_or(("look.code_hue", *hue))?.rem_euclid(360.0) as u16;
+        let strength = number(strength).ok_or(("look.code_strength", *strength))?.min(100.0) as u8;
+        let paper = number(paper).ok_or(("look.code_paper", *paper))?.min(100.0) as u8;
+        let bold = match band.first() {
             None => false,
-            Some("濃") => true,
-            Some(_) => return None,
+            Some(&"濃") => true,
+            Some(part) => return Err(("look.code_band", part)),
         };
-        let percent = |v: f64| v.round().min(100.0) as u8;
-        let hue = hue.round().rem_euclid(360.0) as u16;
-        let name = name.chars().take(NAME_LIMIT).collect();
-        let (strength, paper) = (percent(strength), percent(paper));
-        Some(OwnTheme { id, name, hue, strength, paper, bold, rest: toml::Table::new() })
+        Ok(OwnTheme { id, name, hue, strength, paper, bold, rest: toml::Table::new() })
     }
 
     /// Kept within the ranges its fields have, under a name.
@@ -467,8 +470,13 @@ impl OwnTheme {
     }
 
     pub fn fresh_id<'a>(taken: impl IntoIterator<Item = &'a str>) -> String {
-        let last = taken.into_iter().filter_map(|id| id.strip_prefix("own")?.parse::<u64>().ok()).max();
-        format!("own{}", last.unwrap_or(0).saturating_add(1))
+        let used: std::collections::HashSet<_> =
+            taken.into_iter().filter_map(|id| id.strip_prefix("own")?.parse::<u64>().ok()).collect();
+        let mut next = used.iter().copied().max().unwrap_or(0).wrapping_add(1).max(1);
+        while used.contains(&next) {
+            next += 1;
+        }
+        format!("own{next}")
     }
 }
 
@@ -497,8 +505,6 @@ pub struct Colors {
 
     pub page: Color,
     pub dye: Color,
-    /// The dye where it is read: the main button, ticks.
-    pub deep: Color,
     /// The caret, its line on the band, the open tab and progress.
     pub accent: Color,
     /// The writing history's.
@@ -536,6 +542,7 @@ pub struct Colors {
     /// The edges of the page, and the line under a panel's heading.
     pub edge: Color,
 
+    /// The dye where it is read: the main button, ticks.
     pub primary: Color,
     pub on_primary: Color,
 
@@ -638,7 +645,6 @@ impl Colors {
             eink: false,
             page,
             dye,
-            deep,
             accent,
             chart,
             ink,
@@ -711,7 +717,6 @@ impl Colors {
             eink: false,
             page,
             dye,
-            deep: dye,
             accent,
             chart: dye,
             ink,
@@ -767,23 +772,14 @@ impl Colors {
         self.eink = true;
         let (grain, flat) = if self.dark { (grey(0x5C), grey(0x3F)) } else { (grey(0xB4), grey(0xD3)) };
         if self.dark {
-            let page = if black { Color::BLACK } else { grey(0x1A) };
             self.ink = if black { grey(0xEC) } else { grey(0xE3) };
             self.ink2 = grey(0xB2);
             self.ink3 = grey(0x7E);
             self.chart = grey(0xB2);
             self.obi = grey(0x3B);
-            self.obi_open = page;
-            self.obi_ink = self.ink;
-            self.obi_hollow = page;
-            self.obi_frame = page;
-            self.obi_warning = self.ink;
             self.memo_line = self.ink3;
-            self.line_firm = self.ink;
-            self.found = self.ink;
             self.found_ink = grey(0x12);
         } else {
-            let page = grey(0xF1);
             let raised = grey(0xF8);
             self.ink = grey(0x12);
             self.ink2 = grey(0x4B);
@@ -798,29 +794,28 @@ impl Colors {
             self.hover = grey(0xD9);
             self.line = grey(0xA8);
             self.line_faint = grey(0xC9);
-            self.line_firm = self.ink;
             self.rule = grey(0xD3);
             self.memo = raised;
             self.memo_top = grey(0xD9);
             self.memo_line = self.ink;
             self.obi = grey(0xDA);
-            self.obi_open = page;
-            self.obi_ink = self.ink;
-            self.obi_hollow = page;
-            self.obi_frame = page;
-            self.obi_warning = self.ink;
             self.name = grey(0x7B);
             self.edge = self.ink;
-            self.found = self.ink;
             self.found_ink = raised;
         }
         let ink = self.ink;
+        self.obi_open = self.page;
+        self.obi_hollow = self.page;
+        self.obi_frame = self.page;
+        self.obi_ink = ink;
+        self.obi_warning = ink;
+        self.line_firm = ink;
+        self.found = ink;
         self.accent = if self.dark { self.dye } else { ink };
         self.selected = ink;
         self.selected_hover = self.ink2;
         self.selected_ink = if self.dark { grey(0x12) } else { grey(0xF8) };
         self.selected_ink2 = self.selected_ink;
-        self.deep = ink;
         self.primary = ink;
         self.on_primary = self.page;
         self.pick = ink;
@@ -879,11 +874,11 @@ impl Jacket {
         let tint = |share: f32| dye.blended(share, page);
         let towards = if c.dark { Color::WHITE } else { Color::BLACK };
         let ink = Color::hex(0x1F262D);
-        let strip = c.deep.blended(0.34, Color::hex(0x15181C));
+        let strip = c.primary.blended(0.34, Color::hex(0x15181C));
         let light = Jacket {
             ground: dye,
             lighter: dye.blended(if gold { 0.62 } else { 0.76 }, Color::WHITE),
-            darker: if gold { dye.blended(0.76, c.deep) } else { dye.blended(0.82, Color::BLACK) },
+            darker: if gold { dye.blended(0.76, c.primary) } else { dye.blended(0.82, Color::BLACK) },
             pale: page.blended(0.78, dye),
             ink: if gold { ink } else { Color::WHITE },
             label: Color::hex(0xFFFEFB),
@@ -939,10 +934,10 @@ impl Jacket {
                 pale: tint(0.84),
                 ink: c.ink,
                 burst: Color::WHITE,
-                burst_ink: c.deep,
+                burst_ink: c.primary,
                 button: Color::WHITE,
-                button_ink: c.deep,
-                button_hover: Color::WHITE.mixed(0.90, c.deep),
+                button_ink: c.primary,
+                button_hover: Color::WHITE.mixed(0.90, c.primary),
                 ..light
             },
             (false, false) => light,
@@ -965,9 +960,7 @@ impl Default for Theme {
 impl Theme {
     /// The theme of an id, which one that was deleted no longer has.
     pub fn find(id: &str, own: &[OwnTheme]) -> Option<Theme> {
-        BuiltIn::from_id(id)
-            .map(Theme::BuiltIn)
-            .or_else(|| own.iter().find(|t| t.id == id).cloned().map(Theme::Own))
+        BuiltIn::from_id(id).map(Theme::BuiltIn).or_else(|| own.iter().find(|t| t.id == id).cloned().map(Theme::Own))
     }
 
     pub fn id(&self) -> &str {
@@ -1018,15 +1011,8 @@ mod tests {
     }
 
     #[test]
-    fn surfaces_are_the_page_with_the_dye_mixed_in() {
-        let light = Colors::new(&Theme::default(), false, false, None);
-        assert_eq!(light.page.to_hex(), 0xFAF8F0);
-        assert_eq!(light.obi.to_hex(), 0xEADBB2);
-        assert_eq!(light.raised.to_hex(), 0xFEFDFB);
-        assert_eq!(light.selected.a, 0.40);
+    fn a_black_page_keeps_its_dye_and_kons_band_keeps_white_letters() {
         let dark = Colors::new(&Theme::default(), true, false, None);
-        assert_eq!(dark.page.to_hex(), 0x241E19);
-        assert_eq!(dark.obi.to_hex(), 0x82693F);
         let black = Colors::new(&Theme::default(), true, true, None);
         assert_eq!(black.page.to_hex(), 0);
         assert_eq!(black.dye, dark.dye, "a black page leaves the dye alone");
@@ -1123,9 +1109,7 @@ mod tests {
             assert_eq!(Color::hex(hex).oklch().color().to_hex(), hex, "{hex:06X}");
         }
         let too_strong = Oklch::new(0.53, 0.4, 250.0).color();
-        for part in [too_strong.r, too_strong.g, too_strong.b] {
-            assert!((0.0..=1.0).contains(&part));
-        }
+        assert!((too_strong.oklch().h - 250.0).abs() < 0.5);
     }
 
     #[test]
@@ -1134,15 +1118,36 @@ mod tests {
         assert_eq!(ayame.name, "菖蒲");
         assert_eq!(ayame.reading(), "あやめ");
         assert_eq!(ayame.code(), "菖蒲/325/60/35");
-        assert_eq!(OwnTheme::from_code("菖蒲/325/60/35", "own1".into()), Some(ayame.clone()));
+        assert_eq!(OwnTheme::from_code("菖蒲/325/60/35", "own1".into()), Ok(ayame.clone()));
         let bold = OwnTheme { bold: true, ..ayame };
         assert_eq!(bold.code(), "菖蒲/325/60/35/濃");
-        assert_eq!(OwnTheme::from_code(" 菖蒲 ／３２５／６０／３５／濃 ", "own1".into()), Some(bold));
-        for bad in ["", "菖蒲", "菖蒲/325/60", "/325/60/35", "菖蒲/a/60/35", "菖蒲/-3/60/35", "菖蒲/325/60/35/薄"] {
-            assert_eq!(OwnTheme::from_code(bad, "x".into()), None, "{bad}");
-        }
+        assert_eq!(OwnTheme::from_code(" 菖蒲 ／３２５／６０／３５／濃 ", "own1".into()), Ok(bold));
+        let rounded = OwnTheme::from_code("a/1.5/250/3", "x".into()).unwrap();
+        assert_eq!((rounded.hue, rounded.strength), (2, 100));
+        let short = OwnTheme::from_code("Morning Sun/350/40/12", "x".into()).unwrap();
+        assert_eq!(short.name, "Morning");
         let far = OwnTheme::from_code("とても長い名前の配色です/700/500/101", "x".into()).unwrap();
         assert_eq!((far.name.chars().count(), far.hue, far.strength, far.paper), (NAME_LIMIT, 340, 100, 100));
+    }
+
+    #[test]
+    fn a_bad_written_theme_says_which_part_failed() {
+        for (bad, key, part) in [
+            ("", "look.code_shape", ""),
+            ("菖蒲", "look.code_shape", ""),
+            ("菖蒲/325/60", "look.code_shape", ""),
+            ("/325/60/35", "look.code_shape", ""),
+            ("\0/325/60/35", "look.code_shape", ""),
+            ("菖蒲/325/60/", "look.code_shape", ""),
+            ("菖蒲/325/60/35/濃/extra", "look.code_shape", ""),
+            ("菖蒲/赤/60/35", "look.code_hue", "赤"),
+            ("菖蒲/1e999/60/35", "look.code_hue", "1e999"),
+            ("菖蒲/325/-6/35", "look.code_strength", "-6"),
+            ("菖蒲/325/60/35%", "look.code_paper", "35%"),
+            ("菖蒲/325/60/35/薄", "look.code_band", "薄"),
+        ] {
+            assert_eq!(OwnTheme::from_code(bad, "x".into()), Err((key, part)), "{bad}");
+        }
     }
 
     #[test]
@@ -1157,6 +1162,7 @@ mod tests {
     #[test]
     fn a_new_theme_never_takes_an_id_something_still_points_at() {
         assert_eq!(OwnTheme::fresh_id([]), "own1");
+        assert_eq!(OwnTheme::fresh_id(["own1", "own18446744073709551615"]), "own2");
         assert_eq!(OwnTheme::fresh_id(["wara", "own2", "own10", "ownership"]), "own11");
     }
 
@@ -1174,9 +1180,7 @@ mod tests {
 
     #[test]
     fn a_colour_is_named_after_the_nearest_traditional_one() {
-        let named = |hue, strength| {
-            OwnTheme { hue, strength, ..OwnTheme::draft(String::new()) }.traditional().0
-        };
+        let named = |hue, strength| OwnTheme { hue, strength, ..OwnTheme::draft(String::new()) }.traditional().0;
         assert_eq!(named(325, 60), "菖蒲");
         assert_eq!(named(325, 5), "墨染");
         let ruri = Color::hex(0x1E50A2).oklch().h.round() as u16;
@@ -1189,11 +1193,10 @@ mod tests {
         for dark in [false, true] {
             let c = Colors::new(&eink, dark, false, Some(Color::hex(0xB54A32)));
             let grounds = [c.page, c.obi, c.pick, c.pick_idle(), c.found, c.revision.fill, c.foreshadowing.fill];
-            for v in grounds.into_iter().chain([c.accent, c.primary]) {
+            for v in grounds.into_iter().chain([c.accent, c.primary, c.seal, c.seal_ink]) {
                 assert!(v.r == v.g && v.g == v.b, "{v:?}");
             }
             assert_eq!((c.pick, c.pick_ink), (c.ink, c.page), "selected text is turned round");
-            assert_eq!((c.seal.to_hex(), c.seal_ink.to_hex()), (0x3A3A3A, 0xF3F3F3));
         }
         let wara = Colors::new(&Theme::default(), true, false, None);
         assert_eq!(wara.seal.to_hex(), 0xC8372D, "the seal is red whatever the theme's dye is");

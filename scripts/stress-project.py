@@ -9,12 +9,11 @@ Default output: /tmp/ruqoku-stress/project
 """
 
 import argparse
-import hashlib
 import html
 import json
 import os
 import re
-import shutil
+from itertools import cycle
 import sys
 import time
 import zipfile
@@ -131,16 +130,10 @@ def extract_epub(path: Path) -> tuple[str, list[str], int, int, int] | None:
                     empty = tag.endswith("/")
                     tname = tag.split(None, 1)[0].rstrip("/").lower() if tag else ""
 
-                    if tname == "p" and close:
+                    if tname in ("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th", "table", "body", "br"):
                         if in_emph > 0:
                             buf.append("》》")
-                        flush_para(True)
-                        if in_emph > 0:
-                            buf.append("《《")
-                    elif tname in ("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th", "table", "body", "br"):
-                        if in_emph > 0:
-                            buf.append("》》")
-                        flush_para(False)
+                        flush_para(tname == "p" and close)
                         if in_emph > 0:
                             buf.append("《《")
                     elif tname == "ruby":
@@ -314,7 +307,7 @@ trash = "root_trash"
 def main() -> None:
     ap = argparse.ArgumentParser(description="Build a heavy Aozora Bunko stress-test project for Ruqoku.")
     ap.add_argument("--corpus", default=DEFAULT_CORPUS, help="Directory of Aozora Bunko EPUB files")
-    ap.add_argument("--out", default=DEFAULT_OUT, help="Output project directory")
+    ap.add_argument("--out", default=DEFAULT_OUT, help="New or empty project directory, separate from the corpus")
     ap.add_argument("--layout", choices=["tiled", "continuous", "single"], default="tiled")
     ap.add_argument("--mega-a", type=int, default=3_000_000, help="Target chars for 長編A")
     ap.add_argument("--mega-b", type=int, default=2_000_000, help="Target chars for 長編B")
@@ -325,7 +318,14 @@ def main() -> None:
     args = ap.parse_args()
 
     t0 = time.monotonic()
-    corpus = Path(args.corpus)
+    corpus = Path(args.corpus).resolve()
+    out = Path(args.out).resolve()
+    if out == corpus or corpus in out.parents or out in corpus.parents:
+        ap.error("the output and corpus must be separate directories")
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        ap.error(f"output must be a new or empty directory: {out}")
+    if min(args.mega_a, args.mega_b, args.mega_c, args.chapters, args.chapter_chars, args.research) < 0:
+        ap.error("counts cannot be negative")
     if not corpus.is_dir():
         sys.exit(f"corpus directory not found: {corpus}")
 
@@ -334,26 +334,13 @@ def main() -> None:
     by_size = sorted(epubs, key=lambda p: (-p.stat().st_size, p.name))
     by_hash = sorted(epubs, key=lambda p: fnv1a(p.name.encode("utf-8")))
 
-    out = Path(args.out)
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    paths: dict[str, Path] = {}
-    (out / ".ruqoku").mkdir()
-
-    write_manifest(out, "青空文庫ストレステスト")
-    write_item(out, paths, "root_manuscript", "root", "原稿", None, order_key(0))
-    write_item(out, paths, "root_research", "root", "資料", None, order_key(1))
-    write_item(out, paths, "root_trash", "root", "ゴミ箱", None, order_key(2))
-
     # Extract enough large real Japanese works for mega-docs A, B, C + continuous chapters.
-    need_mega = args.mega_a + args.mega_b + args.mega_c + 100_000
+    need_mega = args.mega_a + args.mega_b + args.mega_c
     print(f"Scanning large EPUBs from {corpus} (need ~{need_mega:,} chars for mega docs)...", flush=True)
 
     mega_pool: list[tuple[str, list[str], int, int, int]] = []
     mega_total = 0
     used_files: set[str] = set()
-    # Focus on text-heavy EPUBs (100KB..4MB epubs tend to be pure long novels, skipping huge picture books).
     candidates = [p for p in by_size if 80_000 <= p.stat().st_size <= 3_500_000]
     for p in candidates:
         if mega_total >= need_mega:
@@ -367,15 +354,8 @@ def main() -> None:
             mega_total += chars
             used_files.add(p.name)
 
-    if mega_total < need_mega:
-        # Cycle through pool if corpus is smaller than requested.
-        orig = list(mega_pool)
-        while mega_total < need_mega and orig:
-            for item in orig:
-                mega_pool.append(item)
-                mega_total += item[2]
-                if mega_total >= need_mega:
-                    break
+    if need_mega and not mega_pool:
+        ap.error("no eligible long novels in corpus")
 
     print(
         f"Loaded {len(mega_pool)} long novels ({mega_total:,} chars, "
@@ -384,18 +364,51 @@ def main() -> None:
         flush=True,
     )
 
-    # Assemble mega documents from the pool.
-    pool_idx = 0
+    cont_need = args.chapters * args.chapter_chars
+    short_paras: list[tuple[str, list[str]]] = []
+    short_total = 0
+    research_works: list[tuple[str, list[str]]] = []
+
+    print(f"Scanning medium/short EPUBs for {args.chapters} chapters + {args.research} research items...", flush=True)
+    for p in by_hash:
+        if short_total >= cont_need and len(research_works) >= args.research:
+            break
+        sz = p.stat().st_size
+        if sz > 400_000 or sz < 4_000 or p.name in used_files:
+            continue
+        res = extract_epub(p)
+        if res is None:
+            continue
+        title, paras, chars, _, _ = res
+        if short_total < cont_need and chars >= 2_000:
+            short_paras.append((title, paras))
+            short_total += chars
+        elif len(research_works) < args.research and 500 <= chars <= 30_000:
+            research_works.append((title, paras))
+
+    if cont_need and not short_paras:
+        ap.error("no eligible works for chapters")
+    if args.research and not research_works:
+        ap.error("no eligible research works")
+
+    out.mkdir(parents=True, exist_ok=True)
+    paths: dict[str, Path] = {}
+    (out / ".ruqoku").mkdir()
+
+    write_manifest(out, "青空文庫ストレステスト")
+    write_item(out, paths, "root_manuscript", "root", "原稿", None, order_key(0))
+    write_item(out, paths, "root_research", "root", "資料", None, order_key(1))
+    write_item(out, paths, "root_trash", "root", "ゴミ箱", None, order_key(2))
+
+    books = cycle(mega_pool)
 
     def take_doc(target_chars: int) -> tuple[str, int, int, int, int]:
-        nonlocal pool_idx
         paras: list[str] = []
         chars = 0
         rubies = 0
         emphs = 0
-        while chars < target_chars and pool_idx < len(mega_pool):
-            title, wp, wc, wr, we = mega_pool[pool_idx]
-            pool_idx += 1
+        while chars < target_chars:
+            title, wp, wc, wr, we = next(books)
             paras.append(f"―― {title} ――")
             paras.extend(wp)
             paras.append("")
@@ -436,28 +449,6 @@ def main() -> None:
 
     # Continuous multi-chapter folder: args.chapters documents across sub-folders of 20 each.
     write_item(out, paths, cont_folder_id, "folder", "連作短編集", "root_manuscript", order_key(4))
-    cont_need = args.chapters * args.chapter_chars
-    short_paras: list[tuple[str, list[str]]] = []
-    short_total = 0
-    research_works: list[tuple[str, list[str]]] = []
-
-    print(f"Scanning medium/short EPUBs for {args.chapters} chapters + {args.research} research items...", flush=True)
-    for p in by_hash:
-        if short_total >= cont_need and len(research_works) >= args.research:
-            break
-        sz = p.stat().st_size
-        if sz > 400_000 or sz < 4_000 or p.name in used_files:
-            continue
-        res = extract_epub(p)
-        if res is None:
-            continue
-        title, paras, chars, _, _ = res
-        if short_total < cont_need and chars >= 2_000:
-            short_paras.append((title, paras))
-            short_total += chars
-        elif len(research_works) < args.research and 500 <= chars <= 30_000:
-            research_works.append((title, paras))
-
     # Slice short_paras cleanly into args.chapters chapters.
     flat_paras: list[str] = []
     for title, wp in short_paras:
@@ -491,8 +482,6 @@ def main() -> None:
     res_folder_id = "folder_research_archive"
     write_item(out, paths, res_folder_id, "folder", "青空資料集", "root_research", order_key(0))
     for i in range(args.research):
-        if not research_works:
-            break
         title, wp = research_works[i % len(research_works)]
         rid = f"res_{i + 1:04d}"
         write_item(out, paths, rid, "text", f"{title} ({i + 1})", res_folder_id, order_key(i), "\n".join(wp))
@@ -510,29 +499,15 @@ def main() -> None:
     }
     pane_c = {"item": doc_c_id, "view": "editor", "subject": [doc_c_id], "mode": "vertical", "zoom": 1.0, "carets": {}}
 
+    def split(axis, first, second):
+        return {"split": {"axis": axis, "ratio": 0.5, "first": first, "second": second}}
+
     if args.layout == "tiled":
-        layout = {
-            "split": {
-                "axis": "row",
-                "ratio": 0.5,
-                "first": {
-                    "split": {
-                        "axis": "column",
-                        "ratio": 0.5,
-                        "first": {"pane": pane_a},
-                        "second": {"pane": pane_cont},
-                    }
-                },
-                "second": {
-                    "split": {
-                        "axis": "column",
-                        "ratio": 0.5,
-                        "first": {"pane": pane_b},
-                        "second": {"pane": pane_c},
-                    }
-                },
-            }
-        }
+        layout = split(
+            "row",
+            split("column", {"pane": pane_a}, {"pane": pane_cont}),
+            split("column", {"pane": pane_b}, {"pane": pane_c}),
+        )
     elif args.layout == "continuous":
         layout = {"pane": pane_cont}
     else:
@@ -565,7 +540,7 @@ def main() -> None:
         "total_manuscript_chars": chars_a + chars_b + chars_c + lp_chars + cont_chars_total,
         "total_items": 3 + 4 + 1 + ((args.chapters + per_folder - 1) // per_folder) + args.chapters + 1 + args.research,
     }
-    meta_path = out.parent / "meta.json"
+    meta_path = out / ".ruqoku" / "stress.json"
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
     elapsed = time.monotonic() - t0

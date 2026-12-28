@@ -18,10 +18,6 @@ fn body(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> String {
     win.project(cx).read_with(cx, |m, cx| m.current_body(id, cx).unwrap().plain_text())
 }
 
-fn in_trash(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> bool {
-    win.project(cx).read_with(cx, |m, _| m.project().in_trash(id))
-}
-
 fn conflicts(cx: &mut TestAppContext, win: &Win) -> Vec<PathBuf> {
     flush(cx, win);
     win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts())
@@ -40,6 +36,70 @@ fn files(folder: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
     }
     found.sort();
     found
+}
+
+#[gpui::test]
+fn tree_undo_after_a_split_checks_stored_notes_not_reanchored_positions(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let note =
+        Comment::new(&notation::read_document("一二三"), Pos::default()..Pos::new(0, 3), Kind::REVISION, "A".into());
+    write_comments(&f, &[(&f.a, &[note])]);
+    let notes = attachments(&f, &f.a).join("comments.toml");
+    let original = fs::read(&notes).unwrap();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let path = text_path(&f, &f.a);
+    fs::write(&path, "前一二三\n").unwrap();
+    rescan(cx, &win, &[&path]);
+    win.settle(cx);
+    let shown = win.doc(cx, 0).read_with(cx, |m, _| m.comments()[0].clone());
+    assert_eq!(shown.range(), Pos::new(0, 3)..Pos::new(0, 6));
+    win.press(cx, "home right right secondary-k escape");
+    assert_eq!(body(cx, &win, &f.a), "前一");
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.undo_tree(false, cx)).unwrap().unwrap();
+    assert_eq!(body(cx, &win, &f.a), "前一二三");
+    project.update(cx, |m, cx| m.undo_tree(true, cx)).unwrap().unwrap();
+    flush(cx, &win);
+    assert_eq!(fs::read(&notes).unwrap(), original, "the split never rewrote the note");
+
+    fs::write(&notes, comments::to_toml(&[shown])).unwrap();
+    assert_eq!(
+        project.update(cx, |m, cx| m.undo_tree(false, cx)),
+        Some(Err(ruqoku_core::project::StoreError::Changed))
+    );
+    win.close(cx);
+}
+
+#[gpui::test]
+fn tree_undo_after_a_merge_keeps_reanchored_source_notes_on_disk(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let note = |text: &str| {
+        Comment::new(&notation::read_document(text), Pos::default()..Pos::new(0, 3), Kind::REVISION, text.into())
+    };
+    write_comments(&f, &[(&f.a, &[note("一二三")]), (&f.b, &[note("四五")])]);
+    let notes = || [&f.a, &f.b].map(|id| fs::read(attachments(&f, id).join("comments.toml")).unwrap());
+    let original = notes();
+    fs::write(text_path(&f, &f.a), "前一二三\n").unwrap();
+    fs::write(text_path(&f, &f.b), "前四五\n").unwrap();
+    let win = open(cx, &f.root);
+    let project = win.project(cx);
+    assert!(project.read_with(cx, |m, _| m.open_doc(&f.b).is_none()));
+    emit(cx, &win, TreeEvent::Run(TreeCommand::Merge, vec![f.a.clone(), f.b.clone()]));
+    win.settle(cx);
+    assert!(in_trash(cx, &win, &f.b));
+    let anchors = win.doc(cx, 0).read_with(cx, |m, _| m.comments().iter().map(Comment::range).collect::<Vec<_>>());
+    assert_eq!(anchors, [Pos::new(0, 3)..Pos::new(0, 6), Pos::new(2, 3)..Pos::new(2, 6)]);
+    project.update(cx, |m, cx| m.undo_tree(false, cx)).unwrap().unwrap();
+    assert!(!in_trash(cx, &win, &f.b));
+    assert_eq!(body(cx, &win, &f.b), "前四五");
+    flush(cx, &win);
+    assert_eq!(notes(), original);
+    project.update(cx, |m, cx| m.undo_tree(true, cx)).unwrap().unwrap();
+    assert!(in_trash(cx, &win, &f.b));
+    win.close(cx);
 }
 
 #[gpui::test]
@@ -167,10 +227,7 @@ fn documents_that_were_only_read_are_never_written(cx: &mut TestAppContext) {
     }
     p.queue().flush(Duration::from_secs(5)).unwrap();
     fs::write(p.text_path(&all[4]), "一行目\r\n\r\n二行目").unwrap();
-    let missing = p.text_path(&all[5]);
-    if missing.exists() {
-        ruqoku_core::fsx::remove_durable(&missing).unwrap();
-    }
+    ruqoku_core::fsx::remove_durable(&p.text_path(&all[5])).unwrap();
     drop(p);
     let win = open(cx, &f.root);
     let before = files(&f.root.join("原稿"));
@@ -183,6 +240,31 @@ fn documents_that_were_only_read_are_never_written(cx: &mut TestAppContext) {
     assert_eq!(files(&f.root.join("原稿")), before);
     win.close(cx);
     assert_eq!(files(&f.root.join("原稿")), before, "nor on closing");
+}
+
+#[gpui::test]
+fn losing_the_quoted_text_on_disk_does_not_rewrite_the_note(cx: &mut TestAppContext) {
+    let original = notation::read_document("雨だ。");
+    let f = fixture_with(cx, "雨だ。", "四五");
+    let range = original.start()..Pos::new(0, "雨".len());
+    let note = Comment::new(&original, range, Kind::REVISION, "あとで".into());
+    write_comments(&f, &[(&f.a, std::slice::from_ref(&note))]);
+    let file = attachments(&f, &f.a).join("comments.toml");
+    let saved = fs::read(&file).unwrap();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    let path = text_path(&f, &f.a);
+    fs::write(&path, "書き直し。\n").unwrap();
+    outside(cx, &win, std::slice::from_ref(&path));
+    assert!(doc.read_with(cx, |m, _| m.comments()[0].is_point()));
+    flush(cx, &win);
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    fs::write(&path, "雨だ。\n").unwrap();
+    outside(cx, &win, &[path]);
+    assert_eq!(doc.read_with(cx, |m, _| m.comments()[0].clone()), note);
+    win.close(cx);
+    assert_eq!(fs::read(file).unwrap(), saved);
 }
 
 #[gpui::test]
@@ -225,7 +307,7 @@ fn what_joins_the_trash_is_not_deleted_before_it_was_asked_about(cx: &mut TestAp
     let c = project
         .update(cx, |m, cx| m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(research))))
         .unwrap();
-    let (empty, cancel) = cx.update(|cx| (cx.t("tree.empty_trash"), cx.t("common.cancel")));
+    let (empty, cancel) = cx.update(|cx| (cx.t("cmd.empty_trash"), cx.t("common.cancel")));
     let asked = |cx: &mut TestAppContext| {
         win.settle(cx);
         cx.pending_prompt().expect("a question").0
@@ -301,7 +383,7 @@ fn their_version_in_another_encoding_opens_as_it_would_from_the_file(cx: &mut Te
     win.type_text(cx, "四");
     fs::write(&path, THEIRS).unwrap();
     assert_eq!(conflicts(cx, &win), [path.clone()]);
-    win.ws(cx, |ws, _, cx| ws.resolve_conflict(path.clone(), false, cx));
+    win.ws(cx, |ws, w, cx| ws.resolve_conflict(path.clone(), false, w, cx));
     win.settle(cx);
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "猫と犬");
@@ -322,30 +404,20 @@ fn their_version_in_another_encoding_opens_as_it_would_from_the_file(cx: &mut Te
 #[gpui::test]
 fn names_get_no_ruby_in_a_text_that_changed_under_their_review(cx: &mut TestAppContext) {
     use ruqoku_core::project::PageNames;
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "蒼穹を見た。", "蒼穹だ。");
+    let f = fixture_with(cx, "蒼穹を見た。", "蒼穹だ。");
     let (_, pages) = name_pages(&f, &["蒼穹"]);
-    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let names = PageNames { reading: Some("そら".into()), ruby: true, ..PageNames::default() };
-    p.set_meta(&pages, MetaChange::Names(names)).unwrap();
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
+    change_pages(&f, [(pages.as_slice(), MetaChange::Names(names))]);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::RubyNamesInManuscript), cx));
-    win.settle(cx);
+    win.dispatch_and_settle(cx, ruqoku_ui::actions::RubyNamesInManuscript);
     assert!(win.ws.read_with(cx, |ws, _| ws.ruby_review().is_some()));
     fs::write(text_path(&f, &f.a), "蒼穹、蒼穹、蒼穹。\n").unwrap();
     outside(cx, &win, &[text_path(&f, &f.a)]);
     assert!(win.ws.read_with(cx, |ws, _| ws.ruby_review().is_some()));
     win.press(cx, "enter");
     win.settle(cx);
-    let written = |cx: &mut TestAppContext, id: &ItemId| {
-        let doc = win.project(cx).read_with(cx, |m, cx| m.current_body(id, cx)).unwrap();
-        notation::write_document(&doc).trim_end().to_string()
-    };
-    assert_eq!(written(cx, &f.a), "蒼穹、蒼穹、蒼穹。");
-    assert_eq!(written(cx, &f.b), "｜蒼穹《そら》だ。");
+    assert_eq!(win.written(cx, &f.a), "蒼穹、蒼穹、蒼穹。");
+    assert_eq!(win.written(cx, &f.b), "｜蒼穹《そら》だ。");
     win.close(cx);
 }

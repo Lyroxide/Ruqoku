@@ -14,7 +14,6 @@ count.paper: {en: "400-character pages", ja: "原稿用紙換算"}
 count.reading: {en: "Reading time", ja: "読了時間"}
 
 # Emphasis marks
-mark.standard: {en: "Standard (sesame)", ja: "標準（ゴマ）"}
 mark.sesame_filled: {en: "Filled sesame", ja: "黒ゴマ"}
 mark.sesame_open: {en: "Open sesame", ja: "白ゴマ"}
 mark.dot_filled: {en: "Filled dot", ja: "小黒丸"}
@@ -54,18 +53,20 @@ ruby.err.multiple_paragraphs: {en: "Ruby cannot span paragraphs", ja: "ルビは
 ruby.err.cuts_through: {en: "The selection cuts through existing ruby", ja: "選択範囲が既存のルビにかかっています"}
 ruby.err.forbidden: {en: "The selection contains characters that cannot take ruby", ja: "ルビを付けられない文字が含まれています"}
 ruby.err.select_first: {en: "Select the text to add ruby to", ja: "ルビを付ける文字を選択してください"}
-ruby.err.invalid: {en: "Ruby text cannot contain line breaks or 《》｜", ja: "ルビに改行や《》｜は使えません"}
+ruby.err.invalid: {en: "Ruby text cannot contain line breaks or 《》", ja: "ルビに改行や《》は使えません"}
 ruby.title: {en: "Ruby", ja: "ルビ"}
 comment.kind: {en: "Kind of note", ja: "メモの種類"}
+comment.kind_illustration: {en: "Illustration", ja: "挿絵"}
 comment.kind_revision: {en: "Revision note", ja: "推敲メモ"}
 comment.kind_foreshadowing: {en: "Foreshadowing", ja: "伏線"}
 comment.placeholder: {en: "e.g. Check the tone, add a description…", ja: "例：口調を直す、描写を足す…"}
 comment.placeholder_foreshadowing: {en: "e.g. The key opens the cellar later", ja: "例：この鍵は後で地下室を開ける"}
-comment.hint: {en: "Enter to add · Tab for the kind · Esc to cancel", ja: "Enterで追加・Tabで種類・Escで閉じる"}
+comment.hint: {en: "Enter to add · Esc to cancel", ja: "Enterで追加・Escで閉じる"}
 comment.one_document: {en: "A note stays within one document", ja: "メモは1つの文書の中で付けてください"}
 ruby.placeholder: {en: "Reading", ja: "読み"}
 ruby.remove: {en: "Remove ruby", ja: "ルビを削除"}
 emphasis.skipped_ruby: {en: "Text with ruby was left without emphasis", ja: "ルビ付きの文字には傍点を付けませんでした"}
+span.changed: {en: "The passage changed. Copy your entry before closing this box.", ja: "対象の文章が変更されました。閉じる前に入力内容をコピーしてください。"}
 span.one_document: {en: "Select text within one document", ja: "一つの文書の中で選択してください"}
 
 # Tree roots, templates and defaults
@@ -127,8 +128,6 @@ template.world: {en: "World", ja: "世界観"}
 template.plot: {en: "Plot", ja: "プロット"}
 collection.unfinished: {en: "Unfinished", ja: "未完成"}
 item.untitled: {en: "Untitled", ja: "無題"}
-item.new_document: {en: "New document", ja: "新規文書"}
-item.new_folder: {en: "New folder", ja: "新規フォルダ"}
 field.label: {en: "Label", ja: "ラベル"}
 field.status: {en: "Status", ja: "ステータス"}
 field.keywords: {en: "Keywords", ja: "キーワード"}
@@ -154,6 +153,7 @@ repair.cycle: {en: "A loop in the tree was broken", ja: "ツリーの循環を�
 repair.root_recreated: {en: "A missing top-level folder was recreated", ja: "見つからない最上位フォルダを作り直しました"}
 repair.root_parent: {en: "A top-level folder found inside another item was moved back to the top level", ja: "他の項目の中にあった最上位フォルダを最上位に戻しました"}
 repair.invalid_utf8: {en: "A document is not valid UTF-8 and opened read-only", ja: "UTF-8として読めない文書を読み取り専用で開きました"}
+repair.kept_outside: {en: "An interrupted save found newer files. Copies are in .ruqoku/originals.", ja: "中断された保存の再開時に、外部で変更されたファイルを .ruqoku/originals にコピーしました。"}
 repair.operation_completed: {en: "An operation interrupted by a crash was completed", ja: "異常終了で中断した操作を完了しました"}
 repair.operation_rolled_back: {en: "An operation interrupted by a crash was undone; nothing was lost", ja: "異常終了で中断した操作を取り消しました。失われたものはありません"}
 repair.operation_unreadable: {en: "A record of an interrupted operation could not be read and was set aside", ja: "中断した操作の記録を読めなかったため、別に保管しました"}
@@ -232,6 +232,8 @@ about.contributors: {en: "All contributors", ja: "すべての貢献者"}
 about.contributors_hint: {en: "Everyone who has worked on Ruqoku's code", ja: "鏤刻のコードに関わったすべての人"}
 common.ok: {en: "OK", ja: "OK"}
 common.cancel: {en: "Cancel", ja: "キャンセル"}
+dialog.failed: {en: "The system file dialog could not open.", ja: "システムのファイル選択画面を開けませんでした。"}
+dialog.portal: {en: "Check that xdg-desktop-portal is running with a file chooser, such as xdg-desktop-portal-gtk.", ja: "xdg-desktop-portal が動作し、xdg-desktop-portal-gtk などのファイル選択機能が使えることを確認してください。"}
 common.close: {en: "Close", ja: "閉じる"}
 common.back: {en: "Back", ja: "戻る"}
 common.list_sep: {en: ", ", ja: "、"}
@@ -239,8 +241,6 @@ common.list_sep: {en: ", ", ja: "、"}
 # Start screen and new project
 start.recent: {en: "Recent projects", ja: "最近のプロジェクト"}
 start.none: {en: "No recent projects", ja: "最近開いたプロジェクトはありません"}
-start.new: {en: "New project", ja: "新規プロジェクト"}
-start.open: {en: "Open project", ja: "プロジェクトを開く"}
 open.window_failed: {en: "Could not open a new project window.", ja: "新しいプロジェクトウィンドウを開けませんでした。"}
 start.sample: {en: "Try the sample", ja: "サンプルを試す"}
 start.yesterday: {en: "Yesterday", ja: "昨日"}
@@ -270,6 +270,25 @@ open.failed: {en: "Could not open the project: {error}", ja: "プロジェクト
 open.recovery_occupied: {en: "Another file or folder is in the way. Move the destination shown below aside, then reopen the project. Keep .ruqoku in place.", ja: "移動先に別のファイルまたはフォルダがあります。下記の移動先を別の場所に移し、プロジェクトを開き直してください。.ruqoku は移動しないでください。"}
 open.recovery_failed: {en: "Could not finish saving. Check access to the path below, then reopen the project. Keep .ruqoku in place.", ja: "保存を完了できませんでした。下記のパスへのアクセスを確認し、プロジェクトを開き直してください。.ruqoku は移動しないでください。"}
 open.corrupt: {en: "The project file could not be read", ja: "プロジェクトファイルを読み込めませんでした"}
+open.invalid_format: {en: "The project format is missing or invalid.", ja: "プロジェクトの形式が指定されていないか、正しくありません。"}
+open.missing_root: {en: "The {root} entry is missing from [roots].", ja: "[roots] に {root} の指定がありません。"}
+open.invalid_root: {en: "The {root} entry in [roots] is not a valid item ID.", ja: "[roots] の {root} に指定された項目 ID が正しくありません。"}
+open.metadata_link: {en: "The project metadata is a link. Ruqoku does not follow it.", ja: "プロジェクトの管理ファイルがリンクになっているため読み込めません。"}
+open.encoding: {en: "The project file is not UTF-8.", ja: "プロジェクトファイルが UTF-8 ではありません。"}
+open.collection: {en: "Expected a [[collection]] table.", ja: "[[collection]] の形式が正しくありません。"}
+open.same_root: {en: "The top-level folders must have distinct IDs.", ja: "最上位フォルダの ID が重複しています。"}
+open.items: {en: "The [[items]] list is missing or invalid.", ja: "[[items]] の一覧がないか、形式が正しくありません。"}
+open.item_id: {en: "An item ID is missing or invalid.", ja: "項目 ID がないか、正しくありません。"}
+open.item_kind: {en: "{id}: the item type is missing or unknown.", ja: "{id}：項目の種類が指定されていないか、不明な種類です。"}
+open.duplicate_id: {en: "The item ID {id} is unsupported or used more than once.", ja: "項目 ID {id} は使用できないか、重複しています。"}
+open.missing_path: {en: "{id}: the path is missing.", ja: "{id}：パスがありません。"}
+open.invalid_path: {en: "{id}: the path is invalid.", ja: "{id}：パスが正しくありません。"}
+open.duplicate_path: {en: "{id}: unsafe or duplicate path: {path}", ja: "{id}：使用できないパスか、パスが重複しています：{path}"}
+open.absent_root: {en: "{id}: a top-level folder cannot be marked as missing.", ja: "{id}：最上位フォルダに欠落の印は付けられません。"}
+open.reserved_path: {en: "{id}: this path is reserved: {path}", ja: "{id}：このパスは予約されています：{path}"}
+open.item_location: {en: "{id}: expected a top-level folder or a file within one.", ja: "{id}：最上位フォルダまたはその中のファイルを指定してください。"}
+open.outside_tree: {en: "{id}: the path is outside the project tree.", ja: "{id}：パスがプロジェクトのツリーの外を指しています。"}
+open.extension: {en: "{id}: the extension does not match the item type.", ja: "{id}：拡張子が項目の種類と一致しません。"}
 open.lock_busy: {en: "The project could not be locked for editing. Try again in a moment.", ja: "編集用にプロジェクトをロックできませんでした。少し待ってからもう一度お試しください。"}
 load.repaired: {en: "Some files needed attention when opening the project.", ja: "プロジェクトを開くときに、確認が必要なファイルが見つかりました。"}
 load.save_repairs: {en: "Save repairs", ja: "修復を保存"}
@@ -310,12 +329,14 @@ save.use_theirs: {en: "Use theirs", ja: "外部の変更を使う"}
 save.tree_conflict: {en: "Using the outside index would discard unsaved files. Make a copy of the other project.toml, then choose Keep mine.", ja: "外部の索引を使うと未保存のファイルが失われます。外部の project.toml をコピーしてから「こちらを残す」を選んでください。"}
 save.compare: {en: "Compare", ja: "比較"}
 conflict.title: {en: "Changed outside Ruqoku: {title}", ja: "鏤刻の外で変更されました：{title}"}
-conflict.explain: {en: "Another program changed this file while this window had changes for it that were not yet saved. For a document's text, the version you give up is kept as a snapshot.", ja: "このウィンドウで未保存の変更があるあいだに、別のプログラムがこのファイルを変更しました。文書の本文では、選ばなかったほうがスナップショットとして残ります。"}
+conflict.snapshot: {en: "The version you give up will be kept as a snapshot.", ja: "選ばなかった版はスナップショットに残ります。"}
+conflict.original: {en: "Ruqoku keeps a copy of the version you give up in .ruqoku/originals unless it's empty.", ja: "選ばなかった版は、内容が空でない限り .ruqoku/originals に残ります。"}
+conflict.cannot_load: {en: "Ruqoku can’t load the outside file. Repair it before choosing Use theirs.", ja: "外部のファイルを読み込めません。ファイルを修復してから「外部の変更を使う」を選んでください。"}
+conflict.changed: {en: "The file changed again. Review the updated comparison before choosing.", ja: "ファイルが再度変更されました。最新の内容を確認してから選んでください。"}
 conflict.mine: {en: "Mine (this window)", ja: "こちら（このウィンドウ）"}
 conflict.theirs: {en: "Theirs (on disk)", ja: "外部の変更（ディスク上）"}
-conflict.close: {en: "Close", ja: "閉じる"}
 io.redirected: {en: "the folder is a link, which is not followed", ja: "フォルダがリンクのため、たどりません"}
-io.malformed_comments: {en: "Could not read comments.toml to check for illustrations", ja: "comments.toml を読み取れないため、挿絵を確認できません"}
+io.malformed_comments: {en: "Could not read comments.toml to check for notes or illustrations", ja: "comments.toml を読み取れないため、メモや挿絵を確認できません"}
 io.folder_removed: {en: "its folder was removed", ja: "フォルダが削除されています"}
 io.timed_out: {en: "the write did not finish in time", ja: "書き込みが時間内に終わりませんでした"}
 io.conflict: {en: "the file was changed outside Ruqoku", ja: "鏤刻の外でファイルが変更されています"}
@@ -338,20 +359,20 @@ pane.full_split: {en: "There can be four panes across all windows. Close one to 
 pane.window_failed: {en: "Could not open a new window. The pane is in the main window.", ja: "新しいウィンドウを開けなかったため、メインウィンドウにペインを表示しました。"}
 pane.cannot_move: {en: "Open an item in this pane before moving it to a new window.", ja: "新しいウィンドウに移すには、まずこのペインで項目を開いてください。"}
 pane.main_only: {en: "Return this pane to the main window to use this command.", ja: "このコマンドを使うには、ペインをメインウィンドウに戻してください。"}
-pane.close: {en: "Close pane", ja: "ペインを閉じる"}
+doc.in_trash: {en: "In Trash", ja: "ごみ箱内"}
 doc.read_only: {en: "Read-only", ja: "読み取り専用"}
 doc.rewrite_utf8: {en: "Rewrite as UTF-8", ja: "UTF-8として書き直す"}
 doc.rewrite_utf8_confirm: {en: "Rewrite this file as UTF-8?", ja: "このファイルをUTF-8として書き直しますか？"}
 doc.rewrite_utf8_detail: {en: "The file is saved with the text shown here, and you can edit it from then on. Any \uFFFD stands for characters that could not be read. The original file is kept in the project, in .ruqoku/originals.", ja: "ここに表示されている本文でファイルが保存され、編集できるようになります。\uFFFDは読み取れなかった文字です。元のファイルは、プロジェクトの .ruqoku/originals に残ります。"}
 doc.locked: {en: "Locked", ja: "ロック中"}
 doc.locked_hint: {en: "Unlock this document to edit it", ja: "編集するには文書のロックを解除してください"}
+doc.locked_named: {en: "Unlock “{title}” to edit it", ja: "編集するには「{title}」のロックを解除してください"}
 doc.unlock_tip: {en: "Locked: click to unlock", ja: "ロック中：クリックで解除"}
 doc.read_failed: {en: "The document could not be read: {error}", ja: "文書を読み込めませんでした：{error}"}
 mode.vertical: {en: "Vertical", ja: "縦書き"}
 mode.horizontal: {en: "Horizontal", ja: "横書き"}
 mode.toggle_v: {en: "縦", ja: "縦"}
 mode.toggle_h: {en: "横", ja: "横"}
-mode.toggle: {en: "Toggle vertical / horizontal", ja: "縦書き／横書きを切り替え"}
 count.selection_of: {en: "{n} selected", ja: "選択中 {n}"}
 status.manuscript: {en: "Manuscript {n}", ja: "原稿 {n}"}
 status.counting: {en: "Manuscript: counting…", ja: "原稿：集計中…"}
@@ -371,9 +392,10 @@ tree.error.manuscript_kind: {en: "Only documents and folders can go in the Manus
 tree.error.in_trash: {en: "Items in the trash must be restored first", ja: "ごみ箱の中の項目は、先に元に戻してください"}
 tree.error.bad_place: {en: "Items cannot be placed there", ja: "その位置には置けません"}
 tree.error.unknown_value: {en: "That label, status or keyword no longer exists", ja: "そのラベル・ステータス・キーワードはもうありません"}
-tree.error.changed: {en: "The item has changed since, so this step cannot be undone", ja: "その後に項目が変更されたため、この操作は取り消せません"}
+tree.error.changed: {en: "The item has changed, so this step can't be applied", ja: "項目が変更されたため、この操作は実行できません"}
 tree.error.not_siblings: {en: "Only documents at the same level can be merged", ja: "結合できるのは同じ階層の文書だけです"}
-tree.error.nothing_to_merge: {en: "There is no next document to merge with", ja: "結合する次の文書がありません"}
+tree.error.nothing_to_merge: {en: "Select at least two documents to merge", ja: "結合する文書を2つ以上選んでください"}
+tree.error.mixed_export: {en: "Choose documents with the same export setting to merge", ja: "書き出し設定が同じ文書を選んで結合してください"}
 tree.error.not_text: {en: "This item has no text", ja: "この項目には本文がありません"}
 tree.error.text_unavailable: {en: "A document's text could not be read", ja: "文書の本文を読めませんでした"}
 tree.error.not_duplicable: {en: "Images, PDFs and web pages cannot be duplicated", ja: "画像、PDF、ウェブページは複製できません"}
@@ -387,6 +409,7 @@ tree.error.not_utf8: {en: "The document's file is not valid UTF-8, so its text w
 # Images
 image.missing: {en: "The picture's file is missing or cannot be read", ja: "画像のファイルが見つからないか、読み込めません"}
 image.redirected: {en: "The picture's file is a link, which is not followed", ja: "画像のファイルがリンクのため、たどりません"}
+image.unconfirmed_link: {en: "Network and device links aren't opened automatically. Use Locate to choose a trusted picture.", ja: "ネットワークやデバイスへのリンクは自動で開きません。「場所を指定」で信頼できる画像を選んでください。"}
 image.too_large: {en: "The file is larger than 50 MB ({size})", ja: "ファイルが 50 MB を超えています（{size}）"}
 image.too_many_pixels: {en: "The picture has more than 100 megapixels ({width} × {height})", ja: "画像が 1 億画素を超えています（{width} × {height}）"}
 image.unsupported: {en: "Not a picture Ruqoku can show. Use PNG, JPEG, WebP, GIF, BMP or SVG", ja: "表示できない形式です。PNG・JPEG・WebP・GIF・BMP・SVG を使ってください"}
@@ -416,6 +439,7 @@ pdf.too_large: {en: "The PDF is larger than 100 MB", ja: "PDFが 100 MB を超�
 pdf.too_many_pages: {en: "The PDF has more than 5,000 pages", ja: "PDFが5,000ページを超えています"}
 pdf.password: {en: "Ruqoku cannot open a password-protected PDF", ja: "パスワードで保護されたPDFは開けません"}
 pdf.damaged: {en: "Not a readable PDF", ja: "読み込めるPDFではありません"}
+pdf.skipped: {en: "Find and copy skipped pages whose text couldn’t be read", ja: "文字を読み取れないページを除いて検索・コピーします"}
 pdf.text_limit: {en: "This PDF contains too much text to search", ja: "このPDFは文字数が多すぎるため検索できません"}
 pdf.page_error: {en: "This page cannot be displayed", ja: "このページは表示できません"}
 pdf.not_shown: {en: "This PDF cannot be shown", ja: "PDFを表示できません"}
@@ -429,7 +453,7 @@ webpage.error.timed_out: {en: "The page took longer than 30 seconds", ja: "ペ�
 webpage.error.cancelled: {en: "The capture was cancelled", ja: "取り込みを中止しました"}
 webpage.page_missing: {en: "The saved copy is missing or cannot be read", ja: "保存したページが見つからないか、読み込めません"}
 webpage.page_redirected: {en: "The saved copy is a link, which is not followed", ja: "保存したページがリンクのため、たどりません"}
-webpage.page_too_large: {en: "The saved copy is larger than 15 MB", ja: "保存したページが 15 MB を超えています"}
+webpage.page_too_large: {en: "The saved copy is larger than 60 MB", ja: "保存したページが 60 MB を超えています"}
 webpage.skipped.page_cut: {en: "Only the first 15 MB of the page was kept", ja: "ページの先頭 15 MB だけを保存しました"}
 webpage.skipped.over_count: {en: "{n} pictures past the first 200 were left out", ja: "201枚目以降の画像{n}枚を保存しませんでした"}
 webpage.skipped.over_count.one: {en: "{n} picture past the first 200 was left out", ja: "201枚目以降の画像{n}枚を保存しませんでした"}
@@ -483,7 +507,6 @@ copy.check: {en: "Check", ja: "確認"}
 copy.no_problems: {en: "No problems found", ja: "問題はありません"}
 copy.preview: {en: "The text as it is copied", ja: "コピーされる本文"}
 copy.confirm: {en: "Copy", ja: "コピー"}
-copy.selected: {en: "{n} selected items", ja: "選択した{n}項目"}
 export.done: {en: "Exported {n} files to {path} ({profile})", ja: "{path}に{n}個のファイルを書き出しました（{profile}）"}
 export.done.one: {en: "Exported {n} file to {path} ({profile})", ja: "{path}に{n}個のファイルを書き出しました（{profile}）"}
 export.failed: {en: "Could not export: {error}", ja: "書き出せませんでした：{error}"}
@@ -549,7 +572,6 @@ window.minimize: {en: "Minimize", ja: "最小化"}
 window.maximize: {en: "Maximize", ja: "最大化"}
 window.restore: {en: "Restore", ja: "元のサイズに戻す"}
 settings.title: {en: "Settings", ja: "設定"}
-settings.close: {en: "Close settings", ja: "設定を閉じる"}
 settings.unreadable: {en: "{path} could not be read in full. Settings that could not be read are at their defaults.", ja: "{path} の一部または全部を読み込めませんでした。読み込めなかった設定は既定値になっています。"}
 settings.unreadable_notice: {en: "Some settings could not be read and are at their defaults.", ja: "一部の設定を読み込めなかったため、既定値を使っています。"}
 settings.unreadable_no_backup: {en: "Some settings could not be read. This project is not being backed up automatically.", ja: "一部の設定を読み込めませんでした。このプロジェクトの自動バックアップは行われていません。"}
@@ -615,7 +637,6 @@ shortcuts.clear_keys: {en: "Search by name again", ja: "名前で検索に戻る
 shortcuts.press: {en: "Press keys… (Esc to cancel)", ja: "キーを押してください（Escで取り消し）"}
 shortcuts.add: {en: "Add shortcut", ja: "ショートカットを追加"}
 shortcuts.remove: {en: "Remove shortcut", ja: "ショートカットを削除"}
-shortcuts.reset: {en: "Reset to default", ja: "既定に戻す"}
 shortcuts.reset_all: {en: "Reset all shortcuts", ja: "すべてのショートカットを既定に戻す"}
 shortcuts.reset_all_confirm: {en: "Reset every shortcut to its default?", ja: "すべてのショートカットを既定に戻しますか？"}
 shortcuts.conflict: {en: "{keys} is used by {commands}.", ja: "{keys} は「{commands}」で使われています。"}
@@ -623,6 +644,12 @@ shortcuts.list_sep: {en: ", ", ja: "」「"}
 shortcuts.reassign: {en: "Reassign", ja: "割り当て直す"}
 shortcuts.nothing: {en: "No commands match", ja: "一致するコマンドはありません"}
 shortcuts.problems: {en: "Not applied from keymap.toml", ja: "keymap.toml のうち適用されなかった項目"}
+shortcuts.unreadable: {en: "Could not read keymap.toml: {error}", ja: "keymap.toml を読み込めません：{error}"}
+shortcuts.unknown_scope: {en: "Unknown scope: [{scope}]", ja: "適用範囲 [{scope}] が見つかりません。"}
+shortcuts.not_table: {en: "[{scope}] must be a table of commands", ja: "[{scope}] にはコマンドをテーブル形式で指定してください。"}
+shortcuts.unknown_command: {en: "[{scope}] Unknown command: {command}", ja: "[{scope}] コマンド「{command}」が見つかりません。"}
+shortcuts.bad_keys: {en: "[{scope}] {command}: invalid keys: {keys}", ja: "[{scope}] {command}：キーの指定「{keys}」が正しくありません。"}
+shortcuts.no_action: {en: "No action for {command}", ja: "「{command}」に対応する操作がありません。"}
 shortcuts.locked: {en: "keymap.toml could not be read. To change shortcuts here, fix or remove the file and restart Ruqoku.", ja: "keymap.toml を読み込めませんでした。ここでショートカットを変更するには、ファイルを直すか削除してから鏤刻を再起動してください。"}
 shortcuts.no_menu: {en: "Not in a menu", ja: "メニューにないもの"}
 settings.language: {en: "Interface language", ja: "表示言語"}
@@ -638,8 +665,6 @@ settings.size: {en: "Size", ja: "サイズ"}
 settings.line_spacing: {en: "Line spacing", ja: "行間"}
 settings.letter_spacing: {en: "Letter spacing", ja: "字間"}
 settings.line_length: {en: "Line length", ja: "1行の文字数"}
-settings.chars_n: {en: "{n} chars", ja: "{n}字"}
-settings.chars_n.one: {en: "{n} char", ja: "{n}字"}
 settings.fit: {en: "Shorten lines to fit the window", ja: "ウィンドウに合わせて行を短くする"}
 settings.project_paper: {en: "Editor backdrop (this project)", ja: "エディタの背景（このプロジェクト）"}
 settings.no_backdrop: {en: "None", ja: "なし"}
@@ -992,9 +1017,15 @@ layout.unreadable: {en: "Could not read this project’s layouts. Check .ruqoku/
 layout.panes: {en: "{n} panes", ja: "{n}ペイン"}
 layout.panes.one: {en: "{n} pane", ja: "{n}ペイン"}
 recovery.title: {en: "Recovered text", ja: "復旧したテキスト"}
-recovery.explain: {en: "Ruqoku stopped unexpectedly. This text was not yet saved. Using it keeps the text on disk as a snapshot.", ja: "鏤刻が予期せず終了しました。保存前のテキストが見つかりました。使用すると、ディスク上のテキストはスナップショットとして残ります。"}
+recovery.explain: {en: "Ruqoku stopped unexpectedly. This text was not yet saved.", ja: "鏤刻が予期せず終了しました。保存前のテキストが見つかりました。"}
+recovery.snapshot: {en: " Restoring a document keeps its current text as a snapshot.", ja: "本文を復旧するとディスク上の版はスナップショットに残ります。"}
+recovery.original: {en: " Restoring notes or a synopsis keeps the old file in .ruqoku/originals.", ja: "メモやあらすじを復旧すると元のファイルは .ruqoku/originals に残ります。"}
 recovery.recovered: {en: "Recovered", ja: "復旧したテキスト"}
 recovery.on_disk: {en: "On disk", ja: "ディスク上"}
+recovery.unavailable: {en: "Can’t read file", ja: "読み込み不可"}
+recovery.read_failed: {en: "Ruqoku couldn’t read the version on disk. Check the file and try again, or decide the next time you open this project.", ja: "ディスク上のファイルを読み込めません。ファイルを確認してやり直すか、次回プロジェクトを開いたときに選んでください。"}
+recovery.busy: {en: "This item moved or has unsaved changes. Save your work and reopen the project to compare again.", ja: "この項目は移動されたか、未保存の変更があります。作業を保存してプロジェクトを開き直してから比較してください。"}
+recovery.later: {en: "Decide later", ja: "あとで決める"}
 recovery.use: {en: "Use recovered text", ja: "復旧したテキストを使う"}
 recovery.discard: {en: "Discard", ja: "破棄"}
 recovery.item_kind: {en: "{title} — {kind}", ja: "{title}（{kind}）"}
@@ -1002,7 +1033,6 @@ recovery.item_kind: {en: "{title} — {kind}", ja: "{title}（{kind}）"}
 # Tree selection, drag and drop and context menu
 tree.n_items: {en: "{n} items", ja: "{n}項目"}
 tree.n_items.one: {en: "{n} item", ja: "{n}項目"}
-tree.empty_trash: {en: "Empty trash", ja: "ごみ箱を空にする"}
 tree.convert_folder: {en: "Convert to folder", ja: "フォルダに変換"}
 tree.convert_document: {en: "Convert to document", ja: "文書に変換"}
 tree.lock: {en: "Lock", ja: "ロック"}
@@ -1045,7 +1075,7 @@ name_ruby.summary: {en: "{n} places in {items}", ja: "{items}の{n}か所"}
 name_ruby.summary.one: {en: "{n} place in {items}", ja: "{items}の{n}か所"}
 name_ruby.confirm: {en: "Add ruby", ja: "ルビを振る"}
 name_ruby.other: {en: "Has other ruby", ja: "別のルビ"}
-name_ruby.nothing: {en: "Every name already has the ruby the project's rule calls for", ja: "ルビを振る名前はありません"}
+name_ruby.nothing: {en: "No ruby to add to the available text", ja: "ルビを振る名前はありません"}
 name_ruby.done: {en: "Added ruby to {n} places in {items}", ja: "{items}の{n}か所にルビを振りました"}
 name_ruby.done.one: {en: "Added ruby to {n} place in {items}", ja: "{items}の{n}か所にルビを振りました"}
 name_page.need_selection: {en: "Select the name in the text first", ja: "先に本文で名前を選択してください"}
@@ -1060,7 +1090,6 @@ tree.open_in_pane: {en: "Pane {n}: {title}", ja: "ペイン{n}：{title}"}
 tree.open_in_new_pane: {en: "New pane", ja: "新しいペイン"}
 tree.open_in_new_window: {en: "New window", ja: "新しいウィンドウ"}
 tree.pane_empty: {en: "empty", ja: "空"}
-tree.duplicate: {en: "Duplicate", ja: "複製"}
 tree.copy_title: {en: "{title} (copy)", ja: "{title}のコピー"}
 tree.delete_permanently: {en: "Delete permanently", ja: "完全に削除"}
 tree.exclude_descendants: {en: "Exclude from export with descendants", ja: "下位の項目ごと書き出しから除外"}
@@ -1082,6 +1111,7 @@ import.split.pattern: {en: "At lines matching…", ja: "一致する行で…"}
 import.pattern_hint: {en: "Regular expression, such as ^◆", ja: "正規表現（例：^◆）"}
 import.pattern_empty: {en: "Type the pattern of the lines to split at", ja: "分割する行のパターンを入力してください"}
 import.reading: {en: "Reading files…", ja: "ファイルを読み込み中…"}
+import.destination: {en: "Import into", ja: "読み込み先"}
 import.documents: {en: "{n} documents", ja: "{n}件の文書"}
 import.documents.one: {en: "{n} document", ja: "{n}件の文書"}
 import.unreadable: {en: "Could not be read: {error}", ja: "読めませんでした：{error}"}
@@ -1093,6 +1123,7 @@ import.numbered_title: {en: "{title} {n}", ja: "{title}（{n}）"}
 
 # Application menus
 menu.app: {en: "Menu", ja: "メニュー"}
+menu.services: {en: "Services", ja: "サービス"}
 menu.file: {en: "File", ja: "ファイル"}
 menu.open_recent: {en: "Open recent", ja: "最近開いたプロジェクト"}
 menu.copy_as: {en: "Copy as", ja: "形式を指定してコピー"}
@@ -1109,8 +1140,6 @@ tree.open_continuous: {en: "Open as continuous view", ja: "連続表示で開く
 tree.open_cards: {en: "Open in cards view", ja: "カード表示で開く"}
 tree.open_outline: {en: "Open in outline view", ja: "アウトライン表示で開く"}
 tree.reveal: {en: "Show in file manager", ja: "ファイルマネージャで表示"}
-tree.move_up: {en: "Move up", ja: "上へ移動"}
-tree.move_down: {en: "Move down", ja: "下へ移動"}
 tree.icon_of: {en: "Icon of “{title}”", ja: "「{title}」のアイコン"}
 tree.icon_of_n: {en: "Icon of {n} items", ja: "{n}項目のアイコン"}
 tree.icon_stamp: {en: "Make one from a character", ja: "文字で作る"}
@@ -1133,8 +1162,6 @@ cmd.tree_select_down: {en: "Extend selection down", ja: "選択を下に広げ�
 # Continuous view
 pane.n_items: {en: "{n} selected items", ja: "選択した{n}項目"}
 pane.n_items.one: {en: "{n} selected item", ja: "選択した{n}項目"}
-pane.n_gathered: {en: "{n} items", ja: "{n}項目"}
-pane.n_gathered.one: {en: "{n} item", ja: "{n}項目"}
 pane.view: {en: "View", ja: "表示"}
 pane.view_editor: {en: "Editor", ja: "エディタ"}
 pane.view_continuous: {en: "Continuous", ja: "連続"}
@@ -1221,8 +1248,6 @@ cards.apply_order_ltr: {en: "Reading order: top to bottom, left to right", ja: "
 cards.apply_order_rtl: {en: "Reading order: top to bottom, right to left", ja: "読み順：上から下、右から左"}
 cards.apply_order_unchanged: {en: "Cards are already in manuscript order.", ja: "カードはすでに原稿順です。"}
 cards.apply_order_confirm: {en: "Apply", ja: "反映"}
-cards.zoom_in: {en: "Zoom in", ja: "拡大"}
-cards.zoom_out: {en: "Zoom out", ja: "縮小"}
 cards.zoom_reset: {en: "Reset zoom", ja: "ズームを戻す"}
 cards.zoom_fit: {en: "Fit", ja: "全体を表示"}
 cards.apply_order_was: {en: "was {n}", ja: "元は{n}番目"}
@@ -1270,20 +1295,15 @@ outline.collapse_all: {en: "Collapse all", ja: "すべて折りたたむ"}
 outline.sorted_banner: {en: "Sorted by {col} — drag reordering is disabled", ja: "{col}で並べ替え中 — ドラッグによる並べ替えは無効です"}
 outline.restore_order: {en: "Restore manuscript order", ja: "原稿順に戻す"}
 outline.empty: {en: "No items here yet", ja: "項目はまだありません"}
-outline.n_items: {en: "{n} items", ja: "{n}項目"}
-outline.n_items.one: {en: "{n} item", ja: "{n}項目"}
 outline.n_selected: {en: "{n} selected", ja: "{n}件を選択中"}
 outline.open_in_other: {en: "Open selection in other pane", ja: "選択した項目を別のペインで開く"}
-outline.none: {en: "None", ja: "なし"}
 outline.clear_target: {en: "Clear target", ja: "目標を解除"}
 outline.edit_keywords: {en: "Edit keywords", ja: "キーワードを編集"}
 outline.add_keyword: {en: "Add keyword", ja: "キーワードを追加"}
 outline.expand: {en: "Expand", ja: "展開"}
 outline.collapse: {en: "Collapse", ja: "折りたたむ"}
-outline.open_other_pane: {en: "Open in other pane", ja: "別のペインで開く"}
 
 # Inspector
-inspector.toggle: {en: "Show or hide the inspector", ja: "インスペクタの表示を切り替え"}
 cmd.toggle_inspector: {en: "Show or hide the inspector", ja: "インスペクタの表示を切り替え"}
 inspector.synopsis: {en: "Synopsis", ja: "あらすじ"}
 inspector.details: {en: "Details", ja: "詳細"}
@@ -1297,15 +1317,13 @@ inspector.kind_revision: {en: "Revision notes", ja: "推敲メモ"}
 inspector.kind_foreshadowing: {en: "Foreshadowing", ja: "伏線"}
 inspector.kind_links: {en: "Links", ja: "リンク"}
 inspector.no_comments: {en: "No revision notes yet. Select a phrase and press {key} to anchor one.", ja: "推敲メモはまだありません。箇所を選んで {key} を押すと位置に紐づけて残せます。"}
-inspector.no_foreshadowing: {en: "No foreshadowing yet. Select a phrase, press {key}, then Tab to plant one.", ja: "伏線はまだありません。箇所を選んで {key} を押し、Tabで伏線に切り替えると張れます。"}
+inspector.no_foreshadowing: {en: "No foreshadowing yet. Select a phrase, press {key}, then choose Foreshadowing.", ja: "伏線はまだありません。箇所を選んで {key} を押し、「伏線」を選んでください。"}
 inspector.no_links: {en: "No links yet. Select a phrase and press {key} to link it to a document or to foreshadowing.", ja: "リンクはまだありません。箇所を選んで {key} を押すと、文書や伏線へつなげられます。"}
 inspector.no_comments_filtered: {en: "No notes match this filter", ja: "この絞り込みに一致するメモはありません"}
-inspector.no_comments_here: {en: "Notes are kept for documents", ja: "メモは文書ごとに保存されます"}
 inspector.link: {en: "Link", ja: "リンク"}
 inspector.follow_link: {en: "Follow link", ja: "リンク先を開く"}
 inspector.payoffs: {en: "Payoffs", ja: "回収箇所"}
 inspector.no_payoffs: {en: "No payoff yet", ja: "まだ回収されていません"}
-inspector.paid_off_badge: {en: "Paid off", ja: "回収済"}
 inspector.pay_off: {en: "Mark as paid off", ja: "回収済みにする"}
 inspector.reopen_foreshadowing: {en: "Reopen", ja: "未回収に戻す"}
 inspector.to_foreshadowing: {en: "Make it foreshadowing", ja: "伏線にする"}
@@ -1316,7 +1334,6 @@ link.gone: {en: "What this link pointed at no longer exists", ja: "リンク先�
 link.no_phrase: {en: "Select the words to link, or put the caret in a sentence", ja: "リンクにする語句を選ぶか、文の中にカーソルを置いてください"}
 link.made: {en: "{phrase} now links to {target}", ja: "{phrase}を{target}にリンクしました"}
 inspector.comment_empty_line: {en: "(Empty line)", ja: "（空行）"}
-inspector.comment_done_badge: {en: "Resolved", ja: "解決済"}
 inspector.resolve_comment: {en: "Mark as resolved", ja: "解決済みにする"}
 inspector.reopen_comment: {en: "Reopen", ja: "未完了に戻す"}
 inspector.edit_comment: {en: "Edit note", ja: "メモを編集"}
@@ -1333,7 +1350,6 @@ inspector.title_reading: {en: "Title reading", ja: "題名の読み"}
 inspector.aliases: {en: "Aliases", ja: "別名"}
 inspector.alias: {en: "Alias", ja: "別名"}
 inspector.alias_reading: {en: "Alias reading", ja: "別名の読み"}
-inspector.alias_hint: {en: "Alias", ja: "別名"}
 inspector.reading_hint: {en: "Reading", ja: "読み"}
 inspector.add_alias: {en: "Add alias", ja: "別名を追加"}
 inspector.remove_alias: {en: "Remove alias", ja: "別名を削除"}
@@ -1342,8 +1358,6 @@ name_card.about: {en: "About {name}", ja: "{name}について"}
 name_card.none_at_caret: {en: "No name or link at the caret", ja: "カーソル位置に名前もリンクもありません"}
 name_card.link: {en: "Link to {target}", ja: "{target}へのリンク"}
 name_card.on_band: {en: "Show on the band", ja: "帯で見る"}
-name_card.uses: {en: "{n} uses", ja: "{n}か所"}
-name_card.uses.one: {en: "{n} use", ja: "{n}か所"}
 name_card.hold: {en: "Holding {key} over the name shows it too", ja: "名前の上で{key}を押している間も見られます"}
 inspector.snapshots: {en: "Snapshots", ja: "スナップショット"}
 inspector.related: {en: "Related", ja: "関連"}
@@ -1352,7 +1366,6 @@ inspector.synopsis_hint: {en: "What happens here", ja: "ここで起こること
 inspector.notes_hint: {en: "Notes on this item", ja: "この項目についてのメモ"}
 inspector.nothing: {en: "Nothing selected", ja: "何も選択されていません"}
 inspector.several: {en: "Several items are selected", ja: "複数の項目が選択されています"}
-inspector.keywords: {en: "Keywords", ja: "キーワード"}
 inspector.add_keyword: {en: "Add a keyword", ja: "キーワードを追加"}
 inspector.remove_keyword: {en: "Remove keyword", ja: "キーワードを外す"}
 inspector.include: {en: "Include in export", ja: "書き出しに含める"}
@@ -1364,7 +1377,6 @@ inspector.chars_all: {en: "With contents", ja: "中身を含む文字数"}
 inspector.snapshot_title: {en: "Snapshot title (optional)", ja: "スナップショットの題（任意）"}
 inspector.snapshot_title_short: {en: "Snapshot title (optional)", ja: "スナショの題（任意）"}
 inspector.no_snapshots: {en: "No snapshots yet", ja: "スナップショットはまだありません"}
-inspector.no_snapshots_here: {en: "Snapshots are kept for documents", ja: "スナップショットは文書ごとに保存されます"}
 inspector.manual_snapshot: {en: "Snapshot", ja: "スナップショット"}
 inspector.same: {en: "same as now", ja: "現在と同じ"}
 inspector.snapshot_detail: {en: "{chars} · {kind}", ja: "{chars}・{kind}"}
@@ -1395,7 +1407,6 @@ compare.restore_detail: {en: "The current text is kept as a snapshot first", ja:
 compare.restore_older: {en: "Restore older", ja: "古い版に戻す"}
 compare.restore_newer: {en: "Restore newer", ja: "新しい版に戻す"}
 compare.restore_named: {en: "Restores {version}. The current text is kept as a snapshot first", ja: "{version}に戻します。現在の本文はスナップショットとして残ります"}
-compare.close: {en: "Close", ja: "閉じる"}
 compare.presentation: {en: "Presentation", ja: "表示のしかた"}
 compare.inline: {en: "Inline", ja: "まとめて表示"}
 compare.side_by_side: {en: "Side by side", ja: "並べて表示"}
@@ -1419,7 +1430,6 @@ find.with: {en: "Replace with", ja: "置換後の文字列"}
 find.count: {en: "{n} / {total}", ja: "{n} / {total}"}
 find.total: {en: "{total} found", ja: "{total}件"}
 find.none: {en: "No results", ja: "見つかりません"}
-find.error.empty: {en: "Type something to find", ja: "検索する文字列を入力してください"}
 find.error.invalid: {en: "Invalid regular expression", ja: "正規表現が正しくありません"}
 find.match_case: {en: "Match case", ja: "大文字と小文字を区別"}
 find.fold_width: {en: "Match full-width and half-width forms", ja: "全角と半角を区別しない"}
@@ -1431,8 +1441,8 @@ find.within_none: {en: "Select the text to search within first", ja: "検索す�
 find.previous: {en: "Previous match", ja: "前の一致"}
 find.next: {en: "Next match", ja: "次の一致"}
 find.show_replace: {en: "Show or hide replace", ja: "置換の表示を切り替え"}
-find.close: {en: "Close", ja: "閉じる"}
 find.replace: {en: "Replace", ja: "置換"}
+find.check_replace: {en: "Check the replacement before replacing all matches.", ja: "すべて置換する前に、置換後の文字列を確認してください。"}
 find.replace_all: {en: "Replace all", ja: "すべて置換"}
 find.replaced: {en: "Replaced {n}", ja: "{n}件を置換しました"}
 find.ruby_skipped: {en: "Matches in ruby text are not replaced", ja: "ルビの中の一致は置換しません"}
@@ -1525,8 +1535,6 @@ search.scope_project: {en: "Whole project", ja: "プロジェクト全体"}
 search.title: {en: "Search", ja: "検索"}
 search.placeholder: {en: "Search in project", ja: "プロジェクト内を検索"}
 related.appears: {en: "{times} in {documents}", ja: "{documents}に{times}"}
-related.documents: {en: "{n} documents", ja: "{n}件の文書"}
-related.documents.one: {en: "{n} document", ja: "{n}件の文書"}
 related.elsewhere: {en: "Elsewhere", ja: "そのほか"}
 related.find_link: {en: "Go to the link in the text", ja: "本文のリンクへ"}
 related.foreshadowing: {en: "{n} foreshadowing notes, {unpaid} open with no payoff yet", ja: "伏線{n}件、うち未回収で回収箇所のないもの{unpaid}件"}
@@ -1559,12 +1567,11 @@ search.field.synopsis: {en: "Synopsis", ja: "あらすじ"}
 search.field.notes: {en: "Notes", ja: "メモ"}
 search.field.keywords: {en: "Keywords", ja: "キーワード"}
 search.save_as_collection: {en: "Save as collection", ja: "コレクションに保存"}
-search.save_manual: {en: "Save results as manual collection", ja: "結果を静的コレクションとして保存"}
-search.save_rules: {en: "Save query as rule-based collection", ja: "条件をルールコレクションとして保存"}
+search.save_manual: {en: "Save results as manual collection", ja: "結果を手動コレクションとして保存"}
+search.save_rules: {en: "Save query as rule-based collection", ja: "検索条件を条件コレクションとして保存"}
 replace.title: {en: "Replace in project", ja: "プロジェクト内で置換"}
 replace.summary: {en: "{n} changes in {items}", ja: "{items}で{n}件を置換"}
 replace.summary.one: {en: "{n} change in {items}", ja: "{items}で{n}件を置換"}
-replace.cancel: {en: "Cancel", ja: "キャンセル"}
 replace.confirm: {en: "Replace", ja: "置換"}
 replace.nothing: {en: "Nothing to replace", ja: "置換するものがありません"}
 replace.locked: {en: "{n} locked documents keep their text", ja: "ロック中の文書{n}件は本文を置換しません"}
@@ -1573,6 +1580,8 @@ replace.not_utf8: {en: "{n} documents that are not valid UTF-8 keep their text",
 replace.not_utf8.one: {en: "{n} document that is not valid UTF-8 keeps its text", ja: "UTF-8ではない文書{n}件は本文を置換しません"}
 replace.changed: {en: "{n} items changed while the preview was open, so they were left alone. Open the preview again to include them.", ja: "プレビューを開いている間に変更された項目{n}件は、そのままにしました。もう一度プレビューを開いて確認してください。"}
 replace.changed.one: {en: "{n} item changed while the preview was open, so it was left alone. Open the preview again to include it.", ja: "プレビューを開いている間に変更された項目{n}件は、そのままにしました。もう一度プレビューを開いて確認してください。"}
+replace.unreadable_comments: {en: "Skipped {n} documents because comments.toml could not be read. Check their notes and illustrations before replacing.", ja: "comments.toml を読み取れない文書{n}件は置換しませんでした。メモや挿絵を確認してください。"}
+replace.unreadable_comments.one: {en: "Skipped {n} document because comments.toml could not be read. Check its notes and illustrations before replacing.", ja: "comments.toml を読み取れない文書{n}件は置換しませんでした。メモや挿絵を確認してください。"}
 replace.done: {en: "Replaced {n} in {items}", ja: "{items}で{n}件を置換しました"}
 replace.count: {en: "{n} changes", ja: "{n}件"}
 replace.count.one: {en: "{n} change", ja: "{n}件"}
@@ -1601,7 +1610,9 @@ fonts.collection_import: {en: "Import selected", ja: "選択した書体をイ�
 fonts.import_ok: {en: "Imported {name}", ja: "「{name}」をインポートしました"}
 fonts.import_refused: {en: "Could not import font: {reason}", ja: "フォントをインポートできませんでした：{reason}"}
 fonts.removed: {en: "Removed {name}", ja: "「{name}」を削除しました"}
-fonts.removed_fallback: {en: "Removed {name}; documents using it now use the default font", ja: "「{name}」を削除しました。使用中の文書は既定のフォントに戻ります"}
+fonts.removed_fallback: {en: "Removed {name}; the editor is back to its default font", ja: "「{name}」を削除し、エディタのフォントを既定に戻しました"}
+fonts.removed_presets: {en: "Removed {name}; focus presets using it now follow the editor", ja: "「{name}」を削除し、使用中の集中モードのプリセットを「エディタと同じ」に戻しました"}
+fonts.removed_both: {en: "Removed {name}; the editor and affected focus presets now use the default font", ja: "「{name}」を削除し、エディタのフォントを既定に、使用中の集中モードのプリセットを「エディタと同じ」に戻しました"}
 fonts.unreadable_startup: {en: "Skipped unreadable font file: {file}", ja: "読み込めないフォントファイルをスキップしました：{file}"}
 fonts.system_missing: {en: "System font “{name}” is not installed; using the default font", ja: "システムフォント「{name}」が見つからないため、既定のフォントを使用します"}
 fonts.validate.missing_japanese: {en: "Missing characters will be drawn in the fallback font", ja: "収録されていない文字は代替フォントで表示されます"}
@@ -1610,6 +1621,8 @@ fonts.validate.no_vmtx: {en: "Glyphs will be centred in vertical writing", ja: "
 fonts.validate.variable: {en: "The instance matching the chosen style will be used", ja: "選択したスタイルに対応するインスタンスが使用されます"}
 fonts.error.permission_denied: {en: "Permission denied", ja: "アクセス権がありません"}
 fonts.error.unreadable: {en: "Cannot read font file", ja: "フォントファイルを読み込めません"}
+fonts.error.unwritable: {en: "Cannot write to the imported fonts folder", ja: "インポート先のフォントフォルダに書き込めません"}
+fonts.error.import_manifest: {en: "Cannot read imported.toml. Check the file in the fonts folder.", ja: "imported.toml を読み込めません。フォントフォルダ内のファイルを確認してください。"}
 fonts.error.not_a_font: {en: "Not a valid font file", ja: "有効なフォントファイルではありません"}
 fonts.error.no_outlines: {en: "Font has no glyph outlines", ja: "グリフのアウトラインがありません"}
 
@@ -1741,7 +1754,6 @@ focus.make_default: {en: "Make default", ja: "既定にする"}
 focus.duplicate: {en: "Duplicate", ja: "複製"}
 focus.new_preset: {en: "New preset", ja: "新しいプリセット"}
 focus.duplicate_to_edit: {en: "Duplicate to edit", ja: "複製して編集"}
-focus.delete: {en: "Delete", ja: "削除"}
 focus.delete_confirm: {en: "Delete the preset “{name}”?", ja: "プリセット「{name}」を削除しますか？"}
 focus.built_in: {en: "Built in", ja: "組み込み"}
 focus.built_in_hint: {en: "Built-in presets can't be changed.", ja: "組み込みのプリセットは変更できません。"}
@@ -1759,7 +1771,6 @@ focus.frame_lantern: {en: "Lantern", ja: "灯籠"}
 focus.frame_veil: {en: "Veil", ja: "薄絹"}
 focus.trim: {en: "Frame and caret colour", ja: "飾り枠とカーソルの色"}
 focus.ruled: {en: "Ruled lines", ja: "罫線"}
-focus.name: {en: "Name", ja: "名前"}
 focus.text_colour: {en: "Text colour", ja: "文字の色"}
 focus.paper_colour: {en: "Paper colour", ja: "用紙の色"}
 focus.backdrop: {en: "Backdrop", ja: "背景"}
@@ -1800,7 +1811,6 @@ settings.custom_fields: {en: "Custom fields", ja: "カスタム項目"}
 settings.no_custom_fields: {en: "No custom fields yet.", ja: "カスタム項目はまだありません。"}
 settings.add_custom_field: {en: "Add custom field", ja: "カスタム項目を追加"}
 settings.new_custom_field: {en: "New field", ja: "新しい項目"}
-settings.custom_field_name: {en: "Field name", ja: "項目名"}
 settings.add_option: {en: "Add option", ja: "選択肢を追加"}
 settings.new_option: {en: "New option", ja: "新しい選択肢"}
 settings.option_name: {en: "Option name", ja: "選択肢の名前"}
@@ -1827,7 +1837,7 @@ collection.choose_cover: {en: "Choose cover image…", ja: "表紙画像を選�
 collection.remove_cover: {en: "Remove cover", ja: "表紙を外す"}
 collection.prev_characters: {en: "Previous characters", ja: "前の登場人物"}
 collection.next_characters: {en: "Next characters", ja: "次の登場人物"}
-search.saved: {en: "Rule collections", ja: "ルールコレクション"}
+search.saved: {en: "Rule collections", ja: "条件コレクション"}
 search.hits.one: {en: "{n} result", ja: "{n}件"}
 collection.recently_edited: {en: "Recently edited", ja: "最近の編集"}
 collection.search_results: {en: "Search results", ja: "検索結果"}
@@ -1839,7 +1849,6 @@ collection.new_name: {en: "New collection", ja: "新しいコレクション"}
 collection.edit: {en: "Edit collection", ja: "コレクションを編集"}
 collection.delete: {en: "Delete collection", ja: "コレクションを削除"}
 collection.name_placeholder: {en: "Collection name", ja: "コレクション名"}
-collection.save: {en: "Save", ja: "保存"}
 collection.match_all: {en: "Match all", ja: "すべてに一致"}
 collection.match_any: {en: "Match any", ja: "いずれかに一致"}
 collection.add_rule: {en: "Add rule", ja: "条件を追加"}
@@ -1953,8 +1962,6 @@ memo.no_room: {en: "Tucked {n} memos into the band: no room on the page", ja: "�
 memo.no_room.one: {en: "Tucked {n} memo into the band: no room on the page", ja: "置ききれないメモ{n}枚を帯に挟みました"}
 memo.enlarge: {en: "View the image large", ja: "画像を大きく見る"}
 memo.image: {en: "Image on a memo", ja: "メモの画像"}
-memo.zoom_out: {en: "Zoom out", ja: "縮小"}
-memo.zoom_in: {en: "Zoom in", ja: "拡大"}
 memo.not_restored: {en: "The memo could not be put back", ja: "メモを元に戻せませんでした"}
 spine.more: {en: "More", ja: "ほか"}
 spine.more_n: {en: "{n} more folders", ja: "ほか{n}個のフォルダ"}
@@ -1962,10 +1969,6 @@ spine.more_n.one: {en: "{n} more folder", ja: "ほか{n}個のフォルダ"}
 spine.icons: {en: "Show the spine as icons", ja: "背をアイコンで表示"}
 spine.project_menu: {en: "Project menu", ja: "プロジェクトのメニュー"}
 head_notes.title: {en: "Head notes", ja: "頭注"}
-head_notes.synopsis: {en: "Synopsis", ja: "あらすじ"}
-head_notes.revisions: {en: "Revision notes", ja: "推敲メモ"}
-head_notes.foreshadowing: {en: "Foreshadowing", ja: "伏線"}
-head_notes.links: {en: "Links", ja: "リンク"}
 head_notes.margin: {en: "Height of the head notes", ja: "頭注の高さ"}
 head_notes.full: {en: "Full", ja: "標準"}
 head_notes.low: {en: "Low", ja: "低め"}
@@ -2099,7 +2102,6 @@ thread.go: {en: "Go to this passage", ja: "この箇所へ移る"}
 thread.gone: {en: "This passage was deleted", ja: "この箇所は削除されました"}
 thread.gone_detail: {en: "It read {quote}", ja: "{quote}と書かれていた箇所です"}
 thread.failed: {en: "The text could not be read", ja: "本文を読み込めませんでした"}
-thread.again: {en: "Read again", ja: "もう一度読み込む"}
 thread.open: {en: "Not paid off yet", ja: "まだ回収していません"}
 thread.done: {en: "Marked as paid off, with no passage linked", ja: "回収済みですが、回収箇所が選ばれていません"}
 thread.hits: {en: "Where {quote} comes up after this", ja: "このあと{quote}が出てくる箇所"}

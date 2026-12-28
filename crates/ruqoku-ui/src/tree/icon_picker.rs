@@ -100,9 +100,8 @@ impl Render for IconPicker {
             .collect();
         let stamps: Vec<_> = self
             .letters
-            .clone()
-            .into_iter()
-            .map(|letter| self.cell(ItemIcon::Stamp(letter), letter.to_string(), letter.to_string(), cx))
+            .iter()
+            .map(|&letter| self.cell(ItemIcon::Stamp(letter), letter.to_string(), letter.to_string(), cx))
             .collect();
         let panel = div()
             .id("icon-picker")

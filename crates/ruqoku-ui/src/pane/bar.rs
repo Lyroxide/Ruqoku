@@ -1,10 +1,11 @@
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Div, Empty, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Pixels, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
+use ruqoku_core::buffer::TextLock;
 use ruqoku_editor::Translate;
 use ruqoku_editor::actions as ed;
 
@@ -109,22 +110,27 @@ impl Pane {
 
     fn badges(&self, ruler: &Ruler, cx: &mut Context<Self>) -> Vec<Part> {
         let (lang, c) = (cx.lang(), chrome(cx));
-        let (read_only, locked) = match self.editor() {
+        let (read_only, lock) = match self.editor() {
             Some(e) => {
                 let b = e.read(cx).caret_source().read(cx).buffer();
-                (b.is_read_only(), b.is_locked())
+                (b.is_read_only(), b.lock())
             }
-            None => (false, false),
+            None => (false, None),
         };
         let mut parts = Vec::new();
-        if locked {
+        if lock == Some(TextLock::Trash) {
+            let label = lang.t("doc.in_trash");
+            let badge =
+                div().debug_selector(|| "doc-in-trash".into()).ui_small().text_color(c.warning).child(label.clone());
+            parts.push(Part::new(ruler.word(&label), badge));
+        } else if lock == Some(TextLock::Manual) {
             let button = widgets::bar_icon("doc-locked")
                 .on_click(cx.listener(|this, _, _, cx| this.unlock(cx)))
                 .icon_tip(AssetIcon::Lock, lang.t("doc.unlock_tip"));
             let badge = div().debug_selector(|| "doc-locked".into()).child(button);
             parts.push(Part::new(scale::CONTROL.as_f32(), badge));
         }
-        if read_only {
+        if read_only && lock != Some(TextLock::Trash) {
             let label = lang.t("doc.read_only");
             let pane = cx.entity().downgrade();
             let badge = widgets::text_button("doc-read-only", label.clone())
@@ -161,12 +167,10 @@ impl Pane {
                 let mode = view.read(cx).keyboard_editor(cx).map(|e| e.read(cx).mode());
                 mode.map(|m| self.mode_part(m, ruler, cx)).into_iter().collect()
             }
-            PaneContent::Viewer { view, .. } => viewer_part(&view.clone(), ruler, window, cx).into_iter().collect(),
-            PaneContent::Editor { .. } | PaneContent::Continuous { .. } => match self.editor().cloned() {
-                Some(editor) => self.text_parts(&editor, ruler, cx),
-                None => Vec::new(),
-            },
-            PaneContent::Empty => Vec::new(),
+            PaneContent::Viewer { view, .. } => viewer_part(view, ruler, window, cx).into_iter().collect(),
+            PaneContent::Editor { .. } | PaneContent::Continuous { .. } | PaneContent::Empty => {
+                self.editor().map_or_else(Vec::new, |editor| self.text_parts(editor, ruler, cx))
+            }
         }
     }
 
@@ -207,7 +211,7 @@ impl Pane {
                     .hover(|d| d.bg(c.hover).text_color(c.fg))
                     .cursor_grab()
                     .tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx))
-                    .on_drag(drag, |d, _, _, cx| cx.new(|_| *d))
+                    .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
                     .child(Icon::from(AssetIcon::GripVertical).small()),
             )
             .child(
@@ -219,7 +223,7 @@ impl Pane {
                     .truncate()
                     .ui_body()
                     .text_color(if self.marked { c.fg } else { c.muted })
-                    .on_drag(drag, |d, _, _, cx| cx.new(|_| *d))
+                    .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
                     .child(name),
             )
             .child(
@@ -242,7 +246,7 @@ impl Pane {
             .child(
                 widgets::mini_icon("pane-close")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(super::PaneEvent::Close)))
-                    .icon_tip(IconName::Close, lang.t("pane.close")),
+                    .icon_tip(IconName::Close, lang.t("cmd.close_pane")),
             )
             .when(self.marked, |d| {
                 d.child(div().absolute().left_0().right_0().bottom(px(-1.0)).h(px(MARK)).bg(c.accent))

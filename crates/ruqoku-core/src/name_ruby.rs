@@ -12,9 +12,7 @@
 //! emphasis is left as it is, since ruby and emphasis marks share a side.
 
 use std::collections::HashSet;
-use std::hash::{Hash, Hasher};
 use std::ops::Range;
-use std::sync::Arc;
 
 use crate::doc::{Document, Paragraph, Pos, Span, SpanKind};
 use crate::edit::{self, RubyTarget};
@@ -56,16 +54,17 @@ enum Carried {
     Emphasis,
 }
 
-fn carried(p: &Paragraph, range: &Range<usize>, ruby: &str) -> Carried {
-    if p.spans.is_empty() {
-        return Carried::Nothing;
-    }
+fn covering<'a>(p: &'a Paragraph, range: &Range<usize>) -> &'a [Span] {
     let start = p.spans.partition_point(|s| s.end <= range.start);
     let end = start + p.spans[start..].partition_point(|s| s.start < range.end);
-    let over = &p.spans[start..end];
+    &p.spans[start..end]
+}
+
+fn carried(p: &Paragraph, range: &Range<usize>, ruby: &str) -> Carried {
+    let over = covering(p, range);
     match over {
         [] => Carried::Nothing,
-        _ if tiles_with_reading(over, range, ruby) => Carried::Its,
+        _ if reading_over(over, range).as_deref() == Some(ruby) => Carried::Its,
         _ if over.iter().all(|s| !s.kind.is_ruby()) => Carried::Emphasis,
         _ => {
             let lo = over.first().map_or(range.start, |s| s.start).min(range.start);
@@ -75,17 +74,17 @@ fn carried(p: &Paragraph, range: &Range<usize>, ruby: &str) -> Carried {
     }
 }
 
-fn tiles_with_reading(over: &[Span], range: &Range<usize>, ruby: &str) -> bool {
-    let (mut at, mut rest) = (range.start, ruby);
-    for s in over {
-        let SpanKind::Ruby(r) = &s.kind else { return false };
-        let Some(after) = rest.strip_prefix(r.as_str()) else { return false };
-        if s.start != at {
-            return false;
+fn reading_over(over: &[Span], range: &Range<usize>) -> Option<String> {
+    let (mut at, mut reading) = (range.start, String::new());
+    for span in over {
+        let SpanKind::Ruby(r) = &span.kind else { return None };
+        if span.start != at {
+            return None;
         }
-        (at, rest) = (s.end, after);
+        reading.push_str(r);
+        at = span.end;
     }
-    at == range.end && rest.is_empty()
+    (at == range.end).then_some(reading)
 }
 
 fn ruby_of(m: &NameMatch) -> Option<&str> {
@@ -125,65 +124,26 @@ fn might_carry(p: &Paragraph, ruby: &str, ends_before_at: impl Fn(usize) -> bool
         .any(|s| matches!(&s.kind, SpanKind::Ruby(r) if ruby.starts_with(r.as_str())) && ends_before_at(s.end))
 }
 
-struct Spelling(Arc<[Name]>);
-
-impl Spelling {
-    fn of(m: &NameMatch) -> Spelling {
-        Spelling(m.names.clone())
-    }
-}
-
-impl PartialEq for Spelling {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for Spelling {}
-
-impl Hash for Spelling {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        Arc::as_ptr(&self.0).cast::<()>().hash(state);
-    }
-}
-
 /// Every place in `doc` where `rule` calls for ruby on a name that lacks
 /// it, and every place a name with ruby carries other ruby, in order.
 /// Applying the first kind and reviewing again finds none of them.
 pub fn review(index: &NameIndex, doc: &Document, rule: RubyRule) -> Vec<RubyPlace> {
     let mut out = Vec::new();
-    let mut given: HashSet<Spelling> = HashSet::new();
+    let mut given = HashSet::new();
     for (para, p) in doc.paragraphs().iter().enumerate() {
         for m in index.find(&p.text) {
             let Some(ruby) = ruby_of(&m) else { continue };
-            let spelling = Spelling::of(&m);
-            match carried(p, &m.range, ruby) {
+            let kind = match carried(p, &m.range, ruby) {
                 Carried::Its => {
-                    given.insert(spelling);
+                    given.insert(m.names);
+                    continue;
                 }
-                Carried::Other(over, written) => {
-                    let text = p.text[m.range.clone()].to_string();
-                    out.push(RubyPlace {
-                        para,
-                        range: m.range.clone(),
-                        text,
-                        ruby: ruby.to_string(),
-                        kind: PlaceKind::Differs { over, written },
-                    });
-                }
-                Carried::Nothing if rule == RubyRule::Every || !given.contains(&spelling) => {
-                    let text = p.text[m.range.clone()].to_string();
-                    out.push(RubyPlace {
-                        para,
-                        range: m.range.clone(),
-                        text,
-                        ruby: ruby.to_string(),
-                        kind: PlaceKind::Missing,
-                    });
-                    given.insert(spelling);
-                }
-                Carried::Nothing | Carried::Emphasis => {}
-            }
+                Carried::Other(over, written) => PlaceKind::Differs { over, written },
+                Carried::Nothing if rule == RubyRule::Every || given.insert(m.names.clone()) => PlaceKind::Missing,
+                Carried::Nothing | Carried::Emphasis => continue,
+            };
+            let text = p.text[m.range.clone()].to_string();
+            out.push(RubyPlace { para, range: m.range.clone(), text, ruby: ruby.to_string(), kind });
         }
     }
     out
@@ -218,55 +178,25 @@ pub fn taken(p: &Paragraph, range: Range<usize>) -> Option<(String, Option<Strin
     if start >= end {
         return None;
     }
-    let mut rubies: Vec<&Span> = p.spans.iter().filter(|s| s.kind.is_ruby() && s.start < end && start < s.end).collect();
-    rubies.sort_by_key(|s| s.start);
-    let (mut at, mut reading) = (start, String::new());
-    for s in &rubies {
-        let SpanKind::Ruby(r) = &s.kind else { continue };
-        if s.start != at || s.end > end {
-            break;
-        }
-        reading.push_str(r);
-        at = s.end;
-    }
-    Some((p.text[start..end].to_string(), (at == end).then_some(reading)))
+    let range = start..end;
+    Some((p.text[range.clone()].to_string(), reading_over(covering(p, &range), &range)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::Lang;
+    use crate::names::tests::Cast;
     use crate::notation::{read_document, write_document, write_paragraph};
-    use crate::project::{Alias, ItemId, ItemKind, MetaChange, PageNames, Place, Project, Template, WritingMode};
-
-    struct Cast {
-        p: Project,
-        folder: ItemId,
-        _dir: tempfile::TempDir,
-    }
+    use crate::project::{Alias, ItemId, ItemKind, MetaChange, PageNames, Place};
 
     impl Cast {
-        fn new() -> Cast {
-            let dir = tempfile::tempdir().unwrap();
-            let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
-            let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
-            let research = p.manifest().research.clone();
-            let folder = p.create_item(ItemKind::Folder, "用語", Place::LastIn(research)).unwrap();
-            p.set_meta(std::slice::from_ref(&folder), MetaChange::RecogniseNames(true)).unwrap();
-            Cast { p, folder, _dir: dir }
-        }
-
-        fn page(&mut self, title: &str, reading: &str, ruby: bool, aliases: &[(&str, &str)]) -> ItemId {
+        fn ruby_page(&mut self, title: &str, reading: &str, ruby: bool, aliases: &[(&str, &str)]) -> ItemId {
             let id = self.p.create_item(ItemKind::Text, title, Place::LastIn(self.folder.clone())).unwrap();
             let aliases =
                 aliases.iter().map(|(t, r)| Alias { text: (*t).into(), reading: Some((*r).into()), ruby: true }).collect();
             let names = PageNames { reading: Some(reading.into()), ruby, aliases, ..PageNames::default() };
             self.p.set_meta(std::slice::from_ref(&id), MetaChange::Names(names)).unwrap();
             id
-        }
-
-        fn index(&self) -> NameIndex {
-            NameIndex::build(&self.p)
         }
     }
 
@@ -285,8 +215,8 @@ mod tests {
     #[test]
     fn a_name_is_inserted_with_its_ruby_where_the_rule_calls_for_it() {
         let mut c = Cast::new();
-        c.page("蒼穹", "そら", true, &[]);
-        c.page("田中", "たなか", false, &[]);
+        c.ruby_page("蒼穹", "そら", true, &[]);
+        c.ruby_page("田中", "たなか", false, &[]);
         let index = c.index();
         let first = RubyRule::First;
         assert_eq!(insert(&index, "|を見上げた。", "蒼穹", first), "｜蒼穹《そら》を見上げた。");
@@ -314,7 +244,7 @@ mod tests {
     #[test]
     fn an_alias_counts_apart_from_its_title() {
         let mut c = Cast::new();
-        c.page("蒼穹", "そら", true, &[("天", "あま")]);
+        c.ruby_page("蒼穹", "そら", true, &[("天", "あま")]);
         let index = c.index();
         assert_eq!(insert(&index, "｜蒼穹《そら》。|", "天", RubyRule::First), "｜蒼穹《そら》。｜天《あま》");
         assert_eq!(insert(&index, "天《あま》が|", "天", RubyRule::First), "｜天《あま》が天");
@@ -338,10 +268,19 @@ mod tests {
     }
 
     #[test]
+    fn first_ruby_groups_width_variants_but_not_aliases() {
+        let mut cast = Cast::new();
+        cast.ruby_page("ＡＢ", "えーびー", true, &[("CD", "しーでぃー")]);
+        let doc = read_document("ABとＡＢ。\nＣＤとCD。");
+        let places = review(&cast.index(), &doc, RubyRule::First);
+        assert_eq!(places.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["AB", "ＣＤ"]);
+    }
+
+    #[test]
     fn a_review_finds_where_the_rule_calls_for_ruby_and_applying_it_twice_changes_nothing() {
         let mut c = Cast::new();
-        c.page("蒼穹", "そら", true, &[("天", "あま")]);
-        c.page("田中", "たなか", false, &[]);
+        c.ruby_page("蒼穹", "そら", true, &[("天", "あま")]);
+        c.ruby_page("田中", "たなか", false, &[]);
         let index = c.index();
         let text = "蒼穹を田中と見た。蒼穹は青い。\n天の｜蒼穹《あおぞら》。\n天と《《蒼穹》》。";
         let doc = read_document(text);
@@ -380,7 +319,7 @@ mod tests {
     #[test]
     fn ruby_over_each_kanji_that_reads_as_the_name_is_its_own() {
         let mut c = Cast::new();
-        c.page("蒼井空", "あおいそら", true, &[]);
+        c.ruby_page("蒼井空", "あおいそら", true, &[]);
         let index = c.index();
         let s = |s: &str| s.to_string();
 
@@ -416,8 +355,8 @@ mod tests {
     #[test]
     fn a_name_takes_ruby_over_the_variation_selector_after_it() {
         let mut c = Cast::new();
-        c.page("綾辻", "あやつじ", true, &[]);
-        c.page("ｶﾞﾛｳ", "がろう", false, &[]);
+        c.ruby_page("綾辻", "あやつじ", true, &[]);
+        c.ruby_page("ｶﾞﾛｳ", "がろう", false, &[]);
         let index = c.index();
         let s = |s: &str| s.to_string();
         let name = "綾辻\u{E0100}";
@@ -441,7 +380,7 @@ mod tests {
     #[test]
     fn a_place_that_changed_since_the_review_is_left_alone() {
         let mut c = Cast::new();
-        c.page("蒼穹", "そら", true, &[]);
+        c.ruby_page("蒼穹", "そら", true, &[]);
         let index = c.index();
         let places = review(&index, &read_document("蒼穹だ。"), RubyRule::First);
         for later in ["｜蒼穹《あおぞら》だ。", "空だ。", "", "｜蒼《そう》穹だ。"] {
@@ -472,10 +411,10 @@ mod tests {
     #[test]
     fn two_pages_that_give_one_spelling_different_ruby_leave_it_alone() {
         let mut c = Cast::new();
-        c.page("先生", "せんせい", true, &[]);
+        c.ruby_page("先生", "せんせい", true, &[]);
         let index = c.index();
         assert_eq!(review(&index, &read_document("先生が来た。"), RubyRule::First).len(), 1);
-        c.page("広田", "ひろた", false, &[("先生", "せんせ")]);
+        c.ruby_page("広田", "ひろた", false, &[("先生", "せんせ")]);
         let index = c.index();
         assert!(review(&index, &read_document("先生が来た。"), RubyRule::First).is_empty());
     }

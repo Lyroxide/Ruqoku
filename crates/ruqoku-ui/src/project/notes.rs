@@ -1,4 +1,3 @@
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,7 +7,7 @@ use ruqoku_core::comments::{Comment, Target};
 use ruqoku_core::links::{self, Reach};
 use ruqoku_core::project::{CommentsFile, ItemId};
 
-use super::{ProjectModel, par_map};
+use super::{ProjectEvent, ProjectModel, par_map};
 
 const QUIET: Duration = Duration::from_millis(400);
 
@@ -29,8 +28,8 @@ pub(super) struct NoteIndex {
     derived: Option<((u64, u64), DerivedNotes)>,
 }
 
-#[derive(Default)]
 struct DerivedNotes {
+    owners: HashMap<String, ItemId>,
     arriving: HashMap<ItemId, Arc<[LinkFrom]>>,
     foreshadowing: Arc<[Planted]>,
 }
@@ -40,7 +39,6 @@ enum Source {
     File(CommentsFile),
 }
 
-/// A link, and the document it is in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkFrom {
     pub doc: ItemId,
@@ -68,11 +66,7 @@ impl ProjectModel {
     /// note in it, in the binder's order.
     pub fn links_arriving(&mut self, doc: &ItemId, cx: &mut Context<Self>) -> Arc<[LinkFrom]> {
         self.ensure_derived_notes(cx);
-        self.notes
-            .derived
-            .as_ref()
-            .and_then(|(_, d)| d.arriving.get(doc).cloned())
-            .unwrap_or_else(|| Arc::from([]))
+        self.notes.derived.as_ref().and_then(|(_, d)| d.arriving.get(doc).cloned()).unwrap_or_default()
     }
 
     /// The links that point at note `note` of `doc`: its payoffs.
@@ -88,21 +82,37 @@ impl ProjectModel {
     /// Every foreshadowing note outside the Trash, the Manuscript's first.
     pub fn foreshadowing(&mut self, cx: &mut Context<Self>) -> Arc<[Planted]> {
         self.ensure_derived_notes(cx);
-        self.notes.derived.as_ref().map(|(_, d)| d.foreshadowing.clone()).unwrap_or_else(|| Arc::from([]))
+        self.notes.derived.as_ref().map(|(_, d)| d.foreshadowing.clone()).unwrap_or_default()
+    }
+
+    fn resolve_note(&mut self, target: &Target, cx: &mut Context<Self>) -> Target {
+        if let Target::Note { note, .. } = target {
+            self.ensure_derived_notes(cx);
+            if let Some(doc) = self.notes.derived.as_ref().and_then(|(_, d)| d.owners.get(note)) {
+                return Target::Note { doc: doc.clone(), note: note.clone() };
+            }
+        }
+        target.clone()
     }
 
     /// Whether there is something at the end of a link to `target`. A note
     /// in a document whose notes are not read yet counts as there until
     /// they are.
     pub fn reach(&mut self, target: &Target, cx: &mut Context<Self>) -> Reach {
+        self.resolve_link(target, cx).1
+    }
+
+    pub fn resolve_link(&mut self, target: &Target, cx: &mut Context<Self>) -> (Target, Reach) {
+        let target = self.resolve_note(target, cx);
         let notes = self.project.is_document(target.doc()).then(|| self.notes_of(target.doc(), cx)).flatten();
-        links::reach(&self.project, notes.as_deref(), target)
+        let reach = links::reach(&self.project, notes.as_deref(), &target);
+        (target, reach)
     }
 
     /// What a link to `target` reaches, with the note it points at once the
     /// notes of its document are read.
     pub fn end_of(&mut self, target: &Target, cx: &mut Context<Self>) -> (Reach, Option<Comment>) {
-        let reach = self.reach(target, cx);
+        let (target, reach) = self.resolve_link(target, cx);
         let note = target.note().and_then(|id| {
             let notes = self.notes.found.get(target.doc())?;
             notes.iter().find(|c| c.id == id).cloned()
@@ -150,6 +160,7 @@ impl ProjectModel {
     }
 
     pub(super) fn notes_changed(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        cx.emit(ProjectEvent::CommentsChanged(id.clone()));
         let n = &mut self.notes;
         if !n.found.contains_key(id) && !n.queued.contains(id) && n.read.is_none() {
             return;
@@ -168,7 +179,6 @@ impl ProjectModel {
         n.asked_all = None;
         if n.found.remove(id).is_some() {
             n.version += 1;
-            n.derived = None;
         }
     }
 
@@ -186,24 +196,17 @@ impl ProjectModel {
         let found = &self.notes.found;
         let notes = links::Notes::new(&order, |id| found.get(id).map(|n| &n[..]));
         let mut by_doc: HashMap<ItemId, Vec<LinkFrom>> = HashMap::new();
-        for id in order.iter() {
-            let Some(list) = found.get(id) else { continue };
-            for c in list.iter() {
-                if let Some(target) = c.target() {
-                    by_doc
-                        .entry(target.doc().clone())
-                        .or_default()
-                        .push(LinkFrom { doc: id.clone(), link: c.clone() });
-                }
-            }
+        for t in notes.links() {
+            by_doc.entry(t.to.clone()).or_default().push(LinkFrom { doc: t.from.clone(), link: t.link.clone() });
         }
+        let owners = notes.owners().map(|(id, doc)| (id.to_owned(), doc.clone())).collect();
         let arriving = by_doc.into_iter().map(|(k, v)| (k, Arc::from(v))).collect();
         let foreshadowing: Arc<[Planted]> = notes
             .foreshadowing()
             .into_iter()
             .map(|p| Planted { doc: p.doc.clone(), note: p.note.clone(), payoffs: p.payoffs })
             .collect();
-        self.notes.derived = Some((key, DerivedNotes { arriving, foreshadowing }));
+        self.notes.derived = Some((key, DerivedNotes { owners, arriving, foreshadowing }));
     }
 
     fn notes_rested(&mut self, cx: &mut Context<Self>) {
@@ -247,9 +250,7 @@ impl ProjectModel {
                         })
                     })
                     .await;
-                if this.update(cx, |m, cx| m.take_notes(read, cx)).is_err() {
-                    break;
-                }
+                let _ = this.update(cx, |m, cx| m.take_notes(read, cx));
             }
         }));
     }
@@ -292,7 +293,6 @@ impl ProjectModel {
         }
         if changed {
             n.version += 1;
-            n.derived = None;
             cx.notify();
         }
     }

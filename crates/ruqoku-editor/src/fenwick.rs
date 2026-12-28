@@ -1,5 +1,3 @@
-//! A Fenwick tree: a list of values and their prefix sums.
-
 use std::ops::{AddAssign, Range, Sub, SubAssign};
 
 /// A list of values with O(log n) prefix sums, single-value updates and

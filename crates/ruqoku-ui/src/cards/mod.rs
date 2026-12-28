@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use ruqoku_core::cards::{self, CardArrangement, CardFace, CardForm, CardsBoardState, CardsLayout, GridMove};
-use ruqoku_core::collections::{self, CollectionKind, CollectionRef, Subject};
+use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::project::{
     CardPos, DropAt, ItemId, ItemKind, MetaChange, Place, StoreError, TextKind, WritingMode,
@@ -34,8 +34,6 @@ use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, act};
-
-pub(crate) use self::face::label_tone;
 
 use self::apply_order::OrderPreview;
 use self::arrows::Arrow;
@@ -61,16 +59,12 @@ enum CardEdit {
         input: Entity<InputState>,
         _sub: Subscription,
     },
-    Title {
-        item: ItemId,
-        input: Entity<InputState>,
-        _subs: Vec<Subscription>,
-    },
+    Title(widgets::TitleEdit),
     Synopsis {
         item: ItemId,
         input: Entity<TextareaState>,
         original: String,
-        _subs: Vec<Subscription>,
+        _sub: Subscription,
     },
 }
 
@@ -86,7 +80,6 @@ struct RubberBand {
     start: Point<Pixels>,
     current: Point<Pixels>,
     base: Vec<ItemId>,
-    additive: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -107,9 +100,8 @@ enum FreeformInteraction {
         start_pan: (f32, f32),
     },
     DraggingCards {
-        items: Vec<(ItemId, CardPos)>,
-        start_window: Point<Pixels>,
-        delta: (f32, f32),
+        items: HashMap<ItemId, CardPos>,
+        grab: (f32, f32),
     },
 }
 
@@ -126,10 +118,9 @@ struct FreeformState {
     fit: FreeformFit,
     space_held: bool,
     ephemeral: HashMap<ItemId, CardPos>,
-    grab: Option<(ItemId, Point<Pixels>)>,
+    grab: Option<(f32, f32)>,
     interaction: FreeformInteraction,
     arrow: Option<Arrow>,
-    external_drop_pos: Option<(f32, f32)>,
     order_preview: Option<OrderPreview>,
 }
 
@@ -144,7 +135,6 @@ impl Default for FreeformState {
             grab: None,
             interaction: FreeformInteraction::Idle,
             arrow: None,
-            external_drop_pos: None,
             order_preview: None,
         }
     }
@@ -185,7 +175,6 @@ pub struct CardsView {
     viewport_width: Rc<Cell<f32>>,
     viewport_height: Rc<Cell<f32>>,
     board_bounds: Rc<Cell<Bounds<Pixels>>>,
-    lanes_board_bounds: Rc<Cell<Bounds<Pixels>>>,
     freeform_bounds: Rc<Cell<Bounds<Pixels>>>,
     memo_bounds: Vec<Bounds<Pixels>>,
     _subs: Vec<Subscription>,
@@ -222,10 +211,13 @@ impl CardsView {
             cx.observe(&project, |this: &mut Self, _, cx| {
                 this.follow_binding(cx);
                 this.refresh_cards(cx);
+                if this.filter.is_some() {
+                    this.apply_filter(cx);
+                }
                 cx.notify();
             }),
-            cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| {
-                this.on_project_event(ev, cx);
+            cx.subscribe_in(&project, window, |this: &mut Self, _, ev: &ProjectEvent, window, cx| {
+                this.on_project_event(ev, window, cx);
             }),
             cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
                 this.follow_binding(cx);
@@ -262,7 +254,6 @@ impl CardsView {
             viewport_width: Rc::new(Cell::new(0.0)),
             viewport_height: Rc::new(Cell::new(0.0)),
             board_bounds: Rc::new(Cell::new(Bounds::default())),
-            lanes_board_bounds: Rc::new(Cell::new(Bounds::default())),
             freeform_bounds: Rc::new(Cell::new(Bounds::default())),
             memo_bounds: Vec::new(),
             _subs: subs,
@@ -327,7 +318,6 @@ impl CardsView {
                 if matches!(self.editing, Some(CardEdit::Arrow { .. })) {
                     self.editing = None;
                 }
-                self.freeform.external_drop_pos = None;
                 self.freeform.order_preview = None;
                 self.folding = None;
                 self.follow_binding(cx);
@@ -338,11 +328,7 @@ impl CardsView {
     }
 
     pub fn set_arrangement(&mut self, arr: CardArrangement, cx: &mut Context<Self>) {
-        if self.board.arrangement != arr {
-            let mut next = self.board.clone();
-            next.arrangement = arr;
-            self.set_board_state(next, cx);
-        }
+        self.set_board_state(CardsBoardState { arrangement: arr, ..self.board.clone() }, cx);
     }
 
     fn manual_collection_id(&self, cx: &App) -> Option<String> {
@@ -370,7 +356,6 @@ impl CardsView {
         self.rubber_band = None;
         self.freeform.interaction = FreeformInteraction::Idle;
         self.freeform.grab = None;
-        self.freeform.external_drop_pos = None;
         self.freeform.order_preview = None;
         self.apply_filter(cx);
         cx.notify();
@@ -422,7 +407,7 @@ impl CardsView {
 
     pub fn title_input(&self) -> Option<&Entity<InputState>> {
         match &self.editing {
-            Some(CardEdit::Title { input, .. }) => Some(input),
+            Some(CardEdit::Title(edit)) => Some(&edit.input),
             _ => None,
         }
     }
@@ -436,27 +421,23 @@ impl CardsView {
 
     /// Returns `(card_count, total_chars, selected_count)` for the band.
     pub fn footer_stats(&self, cx: &mut App) -> (usize, usize, usize) {
-        let is_collection = matches!(self.subject, Subject::Collection(_));
-        let total = self.project.update(cx, |m, cx| {
+        let total = self.count_cards(&self.all_cards, &mut HashSet::new(), cx);
+        (self.all_cards.len(), total, self.selection.len())
+    }
+
+    fn count_cards(&self, ids: &[ItemId], seen: &mut HashSet<ItemId>, cx: &mut App) -> usize {
+        self.project.update(cx, |m, cx| {
             let basis = m.project().manifest().primary_count;
-            let mut seen = HashSet::new();
-            let mut sum = 0;
-            for card in &self.all_cards {
-                if is_collection {
-                    if m.project().is_document(card) && seen.insert(card.clone()) {
-                        sum += m.counts(card, cx).unwrap_or_default().primary(basis);
-                    }
-                } else {
-                    for id in m.project().subtree(card) {
-                        if m.project().is_document(&id) && seen.insert(id.clone()) {
-                            sum += m.counts(&id, cx).unwrap_or_default().primary(basis);
-                        }
-                    }
-                }
-            }
-            sum
-        });
-        (self.all_cards.len(), total, self.selection().len())
+            let docs = if matches!(self.subject, Subject::Collection(_)) {
+                ids.iter().filter(|id| m.project().is_document(id)).cloned().collect()
+            } else {
+                crate::tree::with_descendants(m.project(), ids)
+            };
+            docs.into_iter()
+                .filter(|id| seen.insert(id.clone()))
+                .map(|id| m.counts(&id, cx).unwrap_or_default().primary(basis))
+                .sum()
+        })
     }
 
     /// The board's width and height: each as the viewport measured it, else
@@ -472,7 +453,6 @@ impl CardsView {
         )
     }
 
-    /// The number of cards in each of the grid's runs.
     fn run_sizes(&self) -> Vec<usize> {
         self.runs.iter().map(|(_, n)| *n).collect()
     }
@@ -488,27 +468,14 @@ impl CardsView {
                 cards::card_items(p, ids)
             }
             Subject::Collection(col) => {
-                let col = col.clone();
-                let cards = self.project.update(cx, |m, cx| m.collection_members(&col, cx));
+                let cards = self.project.update(cx, |m, cx| m.collection_members(col, cx));
                 if self.cards_at == Some(rev) && self.all_cards == cards && self.container.is_none() {
                     return;
                 }
                 (cards, None)
             }
         };
-        let docs = {
-            let p = self.project.read(cx).project();
-            let mut seen = HashSet::new();
-            let mut docs = Vec::new();
-            for card in &cards {
-                for id in p.subtree(card) {
-                    if p.is_document(&id) && seen.insert(id.clone()) {
-                        docs.push(id);
-                    }
-                }
-            }
-            docs
-        };
+        let docs = crate::tree::with_descendants(self.project.read(cx).project(), &cards);
         self.cards_at = Some(rev);
         self.all_cards = cards;
         self.container = container;
@@ -518,9 +485,7 @@ impl CardsView {
         self.loading_texts.retain(|id| card_set.contains(id));
         self.freeform.ephemeral.retain(|id, _| card_set.contains(id));
         self.apply_filter(cx);
-        if !docs.is_empty() {
-            self.project.update(cx, |m, cx| m.ensure_counted(&docs, cx));
-        }
+        self.project.update(cx, |m, cx| m.ensure_counted(&docs, cx));
         self.load_missing_texts(cx);
     }
 
@@ -541,7 +506,7 @@ impl CardsView {
             self.cards.clone_from(&self.all_cards);
         }
         self.runs = match &self.subject {
-            Subject::Items(ids) => cards::parent_runs(project, ids, &self.cards),
+            Subject::Items(_) => cards::parent_runs(project, &self.cards),
             Subject::Collection(_) => Vec::new(),
         };
         let card_set: HashSet<&ItemId> = self.cards.iter().collect();
@@ -576,17 +541,8 @@ impl CardsView {
                     continue;
                 }
                 let syn_file = p.plain_file(id, TextKind::Synopsis);
-                let (open_standin, body_file) = if p.is_document(id) {
-                    match m.open_doc(id) {
-                        Some(doc) => {
-                            let s = cards::text_standin(doc.read(cx).doc(), STANDIN_MAX_CHARS);
-                            (Some(s), None)
-                        }
-                        None => (None, Some(p.body_file(id))),
-                    }
-                } else {
-                    (None, None)
-                };
+                let open_standin = self.compute_open_standin(id, cx);
+                let body_file = (p.is_document(id) && m.open_doc(id).is_none()).then(|| p.body_file(id));
                 jobs.push((id.clone(), syn_file, open_standin, body_file));
             }
         }
@@ -599,19 +555,19 @@ impl CardsView {
         let read = cx.background_spawn(async move {
             jobs.into_iter()
                 .map(|(id, syn_file, open_standin, body_file)| {
-                    let synopsis = syn_file.read().unwrap_or_default();
-                    let standin = if synopsis.trim().is_empty() {
-                        let raw = match open_standin {
-                            Some(s) => Some(s),
-                            None => body_file
-                                .and_then(|f| f.read().ok())
-                                .map(|b| cards::text_standin(&b.doc, STANDIN_MAX_CHARS)),
+                    let text = syn_file.read().ok().map(|synopsis| {
+                        let standin = if synopsis.trim().is_empty() {
+                            open_standin.or_else(|| {
+                                let body = body_file?.read().ok()?;
+                                let s = cards::text_standin(&body.doc, STANDIN_MAX_CHARS);
+                                (!s.trim().is_empty()).then_some(s)
+                            })
+                        } else {
+                            None
                         };
-                        raw.filter(|s| !s.trim().is_empty())
-                    } else {
-                        None
-                    };
-                    (id, CardText { synopsis, standin })
+                        CardText { synopsis, standin }
+                    });
+                    (id, text)
                 })
                 .collect::<Vec<_>>()
         });
@@ -619,7 +575,9 @@ impl CardsView {
             let loaded = read.await;
             let _ = this.update(cx, |this: &mut CardsView, cx| {
                 for (id, text) in loaded {
-                    if this.loading_texts.remove(&id) {
+                    if this.loading_texts.remove(&id)
+                        && let Some(text) = text
+                    {
                         this.texts.entry(id).or_insert(text);
                     }
                 }
@@ -632,10 +590,18 @@ impl CardsView {
         .detach();
     }
 
-    fn on_project_event(&mut self, ev: &ProjectEvent, cx: &mut Context<Self>) {
+    fn on_project_event(&mut self, ev: &ProjectEvent, window: &mut Window, cx: &mut Context<Self>) {
         let is_collection = matches!(self.subject, Subject::Collection(_));
         match ev {
             ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.all_cards.contains(id) => {
+                if let Some(CardEdit::Synopsis { item, input, original, .. }) = &mut self.editing
+                    && item == id
+                    && original != text
+                    && input.read(cx).value().as_ref() == original.as_str()
+                {
+                    original.clone_from(text);
+                    input.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                }
                 if text.trim().is_empty() {
                     let standin = self.compute_open_standin(id, cx);
                     if standin.is_some() || !self.project.read(cx).project().is_document(id) {
@@ -656,22 +622,15 @@ impl CardsView {
                 }
                 cx.notify();
             }
-            ProjectEvent::PlainSaved(_) if is_collection => {
-                self.refresh_cards(cx);
-                cx.notify();
-            }
             ProjectEvent::TextChanged(id, _) => {
                 let mut changed = false;
                 if self.all_cards.contains(id) {
                     let needs_standin = self.texts.get(id).is_some_and(|t| t.synopsis.trim().is_empty());
                     if needs_standin {
-                        if let Some(standin) = self.compute_open_standin(id, cx) {
+                        if self.project.read(cx).open_doc(id).is_some() {
+                            let standin = self.compute_open_standin(id, cx);
                             if let Some(entry) = self.texts.get_mut(id) {
-                                entry.standin = Some(standin);
-                            }
-                        } else if self.project.read(cx).open_doc(id).is_some() {
-                            if let Some(entry) = self.texts.get_mut(id) {
-                                entry.standin = None;
+                                entry.standin = standin;
                             }
                         } else {
                             self.texts.remove(id);
@@ -732,12 +691,7 @@ impl CardsView {
             return;
         }
         self.freeform.arrow = None;
-        match self.selection.iter().position(|s| s == id) {
-            Some(i) => {
-                self.selection.remove(i);
-            }
-            None => self.selection.push(id.clone()),
-        }
+        widgets::toggle(&mut self.selection, id);
         self.cursor = Some(id.clone());
         self.anchor = Some(id.clone());
         cx.emit(CardsEvent::SelectionChanged);
@@ -745,7 +699,7 @@ impl CardsView {
     }
 
     pub fn select_range(&mut self, id: &ItemId, cx: &mut Context<Self>) {
-        let anchor = self.anchor.clone().unwrap_or_else(|| id.clone());
+        let anchor = self.anchor.get_or_insert_with(|| id.clone()).clone();
         let (Some(a), Some(b)) =
             (self.cards.iter().position(|c| *c == anchor), self.cards.iter().position(|c| c == id))
         else {
@@ -789,7 +743,7 @@ impl CardsView {
         if self.freeform.arrow.take().is_some() {
             cx.notify();
         }
-        if !self.selection.is_empty() {
+        if !self.selection.is_empty() || self.cursor.is_some() || self.anchor.is_some() {
             self.selection.clear();
             self.cursor = None;
             self.anchor = None;
@@ -824,7 +778,6 @@ impl CardsView {
             start: local,
             current: local,
             base: if additive { self.selection.clone() } else { Vec::new() },
-            additive,
         });
         cx.notify();
     }
@@ -850,7 +803,7 @@ impl CardsView {
 
     fn apply_rubber_band_indices(&mut self, indices: Vec<usize>, cx: &mut Context<Self>) {
         let Some(rb) = &self.rubber_band else { return };
-        let mut next: Vec<ItemId> = if rb.additive { rb.base.clone() } else { Vec::new() };
+        let mut next = rb.base.clone();
         for i in indices {
             if let Some(id) = self.cards.get(i)
                 && !next.contains(id)
@@ -861,7 +814,7 @@ impl CardsView {
         if self.selection != next {
             self.selection = next;
             self.cursor = self.selection.last().cloned();
-            if self.anchor.is_none() {
+            if self.anchor.as_ref().is_none_or(|a| !self.selection.contains(a)) {
                 self.anchor = self.selection.first().cloned();
             }
             cx.emit(CardsEvent::SelectionChanged);
@@ -872,24 +825,35 @@ impl CardsView {
         if self.cards.is_empty() {
             return;
         }
-        match self.board.arrangement {
+        let current = self.cursor.as_ref().and_then(|c| self.cards.iter().position(|id| id == c));
+        let index = match self.board.arrangement {
             CardArrangement::Grid => {
-                let cols = self.card_grid().cols;
-                let cur = self.cursor.as_ref().and_then(|c| self.cards.iter().position(|id| id == c));
-                let next_idx = match cur {
-                    Some(i) => cards::step_index(&self.run_sizes(), i, self.cards.len(), cols, dir, self.rtl),
-                    None => 0,
-                };
-                let id = self.cards[next_idx].clone();
-                self.scroll_card_into_view(next_idx);
-                if extend {
-                    self.select_range(&id, cx);
-                } else {
-                    self.select_only(&id, cx);
-                }
+                let index = current.map_or(0, |i| {
+                    cards::step_index(&self.run_sizes(), i, self.cards.len(), self.card_grid().columns(), dir, self.rtl)
+                });
+                self.scroll_card_into_view(index);
+                index
             }
-            CardArrangement::Lanes => self.step_lanes_selection(dir, extend, cx),
-            CardArrangement::Freeform => self.step_freeform_selection(dir, extend, cx),
+            CardArrangement::Lanes => {
+                let plan = self.lanes_plan(cx);
+                let index = current.map_or(0, |i| plan.step(i, dir));
+                self.scroll_lane_card_into_view(index, &plan);
+                index
+            }
+            CardArrangement::Freeform => {
+                let positions = self.resolve_freeform_positions(cx);
+                let index = current.map_or(0, |i| cards::freeform_step_index(i, &positions, dir));
+                if let Some(&pos) = positions.get(index) {
+                    self.pan_freeform_pos_into_view(pos, cx);
+                }
+                index
+            }
+        };
+        let id = self.cards[index].clone();
+        if extend {
+            self.select_range(&id, cx);
+        } else {
+            self.select_only(&id, cx);
         }
     }
 
@@ -977,7 +941,7 @@ impl CardsView {
                     if let Some(idx) = self.cards.iter().position(|c| c == &id) {
                         match self.board.arrangement {
                             CardArrangement::Grid => self.scroll_card_into_view(idx),
-                            CardArrangement::Lanes => self.scroll_lane_card_into_view(idx, cx),
+                            CardArrangement::Lanes => self.scroll_lane_card_into_view(idx, &self.lanes_plan(cx)),
                             CardArrangement::Freeform => {}
                         }
                     }
@@ -1005,51 +969,56 @@ impl CardsView {
             return;
         }
         let Some(title) = p.item(id).map(|it| it.title.clone()) else { return };
-        let placeholder = cx.t("item.untitled");
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title));
         let item = id.clone();
-        let subs =
-            vec![cx.subscribe_in(&input, window, move |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+        let edit =
+            widgets::TitleEdit::new(id.clone(), title, window, cx, move |this, input, ev, window, cx| match ev {
                 InputEvent::PressEnter { secondary: false, shift: false } if new_card => {
                     this.start_synopsis_edit(&item, window, cx);
                 }
                 InputEvent::PressEnter { .. } => this.commit_edit(true, window, cx),
-                InputEvent::Blur => this.commit_edit(false, window, cx),
+                InputEvent::Blur if !input.read(cx).focus_handle(cx).is_focused(window) => {
+                    this.commit_edit(false, window, cx);
+                }
                 _ => {}
-            })];
-        input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        self.editing = Some(CardEdit::Title { item: id.clone(), input, _subs: subs });
+            });
+        self.editing = Some(CardEdit::Title(edit));
         cx.notify();
+    }
+
+    pub(crate) fn dirty_synopsis(&self, cx: &App) -> Option<&ItemId> {
+        let CardEdit::Synopsis { item, input, original, .. } = self.editing.as_ref()? else { return None };
+        (input.read(cx).value().as_ref() != original.as_str()).then_some(item)
     }
 
     pub fn start_synopsis_edit(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(false, window, cx);
         let p = self.project.read(cx).project();
-        if p.item(id).is_none_or(|it| it.kind == ItemKind::Root) {
+        if p.item(id).is_none_or(|it| it.kind == ItemKind::Root) || p.in_trash(id) {
             return;
         }
         // A fast Enter can beat the board's background read of a new card.
-        let Some(original) =
-            self.texts.get(id).map(|t| t.synopsis.clone()).or_else(|| p.plain_file(id, TextKind::Synopsis).read().ok())
-        else {
-            self.focus.focus(window, cx);
-            return;
+        let original = match self.texts.get(id) {
+            Some(t) => t.synopsis.clone(),
+            None => match p.plain_file(id, TextKind::Synopsis).read() {
+                Ok(text) => text,
+                Err(e) => {
+                    self.notices.update(cx, |n, cx| n.error(e.message(cx.lang()), cx));
+                    self.focus.focus(window, cx);
+                    return;
+                }
+            },
         };
         let placeholder = cx.t("inspector.synopsis_hint");
         let initial = original.clone();
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).default_value(initial));
-        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::Blur) {
+        let sub = cx.subscribe_in(&input, window, |this: &mut Self, input, ev: &InputEvent, window, cx| {
+            // Losing window activation blurs a field without moving its focus.
+            if matches!(ev, InputEvent::Blur) && !input.read(cx).focus_handle(cx).is_focused(window) {
                 this.commit_edit(false, window, cx);
             }
-        })];
-        input.update(cx, |s, cx| {
-            s.focus(window, cx);
         });
-        self.editing = Some(CardEdit::Synopsis { item: id.clone(), input, original, _subs: subs });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.editing = Some(CardEdit::Synopsis { item: id.clone(), input, original, _sub: sub });
         cx.notify();
     }
 
@@ -1057,25 +1026,28 @@ impl CardsView {
         let edited = self.edited_card().cloned();
         let Some(edit) = self.editing.take() else { return };
         self.folding = edited;
+        let refocus = refocus
+            || match &edit {
+                CardEdit::Title(edit) => edit.input.read(cx).focus_handle(cx).is_focused(window),
+                CardEdit::Arrow { input, .. } => input.read(cx).focus_handle(cx).is_focused(window),
+                CardEdit::Synopsis { input, .. } => input.read(cx).focus_handle(cx).is_focused(window),
+            };
         match edit {
             CardEdit::Arrow { arrow, input, .. } => {
                 self.commit_arrow_label(arrow, input.read(cx).value().trim(), cx);
             }
-            CardEdit::Title { item, input, .. } => {
-                let new = input.read(cx).value().trim().to_string();
-                let old = self.project.read(cx).project().item(&item).map(|i| i.title.clone()).unwrap_or_default();
-                if new != old
-                    && let Err(e) = self.project.update(cx, |p, cx| p.command(cx, |s| s.rename(&item, &new)))
-                {
+            CardEdit::Title(edit) => {
+                if let Err(e) = edit.commit(&self.project, cx) {
                     self.refused(e, cx);
                 }
             }
             CardEdit::Synopsis { item, input, original, .. } => {
                 let new = input.read(cx).value().to_string();
                 if new != original {
+                    self.texts.entry(item.clone()).or_default().synopsis.clone_from(&new);
                     self.project.update(cx, |p, cx| p.save_plain(&item, TextKind::Synopsis, &new, cx));
-                } else if self.filter.is_some() {
-                    self.apply_filter(cx);
+                } else {
+                    self.check_synopsis(&item, cx);
                 }
             }
         }
@@ -1085,12 +1057,19 @@ impl CardsView {
         cx.notify();
     }
 
+    fn check_synopsis(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        self.project.update(cx, |m, _| m.look_again(m.project().content_path(id, TextKind::Synopsis)));
+        if self.filter.is_some() {
+            self.apply_filter(cx);
+        }
+    }
+
     pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let edited = self.edited_card().cloned();
         if let Some(edit) = self.editing.take() {
             self.folding = edited;
-            if self.filter.is_some() && matches!(edit, CardEdit::Synopsis { .. }) {
-                self.apply_filter(cx);
+            if let CardEdit::Synopsis { item, .. } = edit {
+                self.check_synopsis(&item, cx);
             }
             self.focus.focus(window, cx);
             cx.notify();
@@ -1100,6 +1079,13 @@ impl CardsView {
     pub fn trash_selected(&mut self, cx: &mut Context<Self>) {
         let ids = self.selection();
         self.trash(&ids, cx);
+    }
+
+    fn select_at_or_clear(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        match index.and_then(|i| self.cards.get(i.min(self.cards.len().saturating_sub(1)))).cloned() {
+            Some(id) => self.select_only(&id, cx),
+            None => self.clear_selection(cx),
+        }
     }
 
     fn trash(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
@@ -1112,13 +1098,7 @@ impl CardsView {
         match self.project.update(cx, |p, cx| p.command(cx, |s| s.move_to_trash(&ids))) {
             Ok(()) => {
                 self.refresh_cards(cx);
-                let next = first_idx
-                    .and_then(|i| self.cards.get(i.min(self.cards.len().saturating_sub(1))))
-                    .cloned();
-                match next {
-                    Some(n) => self.select_only(&n, cx),
-                    None => self.clear_selection(cx),
-                }
+                self.select_at_or_clear(first_idx, cx);
                 let step = self.project.read(cx).project().next_undo();
                 self.notices.update(cx, |n, cx| n.undoable(cx.t("tree.trashed"), step, cx));
             }
@@ -1150,24 +1130,25 @@ impl CardsView {
 
     pub fn remove_from_collection(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
         let Some(col_id) = self.manual_collection_id(cx) else { return };
-        if ids.is_empty() {
-            return;
-        }
         let first_idx = self.cards.iter().position(|c| ids.contains(c));
         match self.project.update(cx, |p, cx| p.remove_from_collection(&col_id, ids, cx)) {
             Ok(_) => {
                 self.refresh_cards(cx);
-                let next = first_idx
-                    .and_then(|i| self.cards.get(i.min(self.cards.len().saturating_sub(1))))
-                    .cloned();
-                match next {
-                    Some(n) => self.select_only(&n, cx),
-                    None => self.clear_selection(cx),
-                }
+                self.select_at_or_clear(first_idx, cx);
             }
             Err(e) => self.refused(e, cx),
         }
         cx.notify();
+    }
+
+    fn dropped<T>(&mut self, result: Result<T, StoreError>, items: &[ItemId], cx: &mut Context<Self>) {
+        match result {
+            Ok(_) => {
+                self.refresh_cards(cx);
+                self.select_kept(items, cx);
+            }
+            Err(e) => self.refused(e, cx),
+        }
     }
 
     /// Reorders or nests `items` on a single-container board, or reorders/adds
@@ -1180,34 +1161,12 @@ impl CardsView {
             return;
         }
         if let Some(col_id) = self.manual_collection_id(cx) {
-            let current = self.project.read(cx).project().manual_collection_members(&col_id);
-            let order = collections::drop_order(&current, items, |rest| match target {
-                Some((target_id, at)) => {
-                    let pos = rest.iter().position(|id| id == target_id)?;
-                    Some(match at {
-                        DropAt::Before => pos,
-                        DropAt::After | DropAt::Into => pos + 1,
-                    })
-                }
-                None => Some(rest.len()),
-            });
-            match self
-                .project
-                .update(cx, |p, cx| p.command(cx, |s| s.place_in_collection(&col_id, items, &order, &[])))
-            {
-                Ok(_) => {
-                    self.refresh_cards(cx);
-                    self.select_kept(items, cx);
-                }
-                Err(e) => self.refused(e, cx),
-            }
+            let result = self.project.update(cx, |p, cx| p.drop_in_collection(&col_id, target, items, cx));
+            self.dropped(result, items, cx);
             cx.notify();
             return;
         }
-        let Some(container) = self.container.clone() else {
-            cx.notify();
-            return;
-        };
+        let Some(container) = self.container.clone() else { return };
         let place = match target {
             Some((target_id, at)) => {
                 if items.contains(target_id) {
@@ -1226,13 +1185,8 @@ impl CardsView {
             }
             None => Place::LastIn(container),
         };
-        match self.project.update(cx, |p, cx| p.command(cx, |s| s.move_items(items, place))) {
-            Ok(()) => {
-                self.refresh_cards(cx);
-                self.select_kept(items, cx);
-            }
-            Err(e) => self.refused(e, cx),
-        }
+        let result = self.project.update(cx, |p, cx| p.command(cx, |s| s.move_items(items, place)));
+        self.dropped(result, items, cx);
         cx.notify();
     }
 
@@ -1248,9 +1202,7 @@ impl CardsView {
 
     fn card_click(&mut self, id: &ItemId, ev: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.freeform.grab = None;
-        if self.editing.is_some() {
-            self.commit_edit(false, window, cx);
-        }
+        self.commit_edit(false, window, cx);
         self.focus.focus(window, cx);
         let m = ev.modifiers();
         if m.secondary(cx) {
@@ -1315,10 +1267,7 @@ fn card_context_menu(
     if p.item(id).is_none() {
         return menu;
     }
-    let manifest = p.manifest().clone();
     let one = targets.len() == 1;
-    let label_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.label.clone()));
-    let status_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.status.clone()));
 
     let (id_open, id_other, id_rename, id_syn) = (id.clone(), id.clone(), id.clone(), id.clone());
     let mut menu = menu
@@ -1361,30 +1310,7 @@ fn card_context_menu(
     let pick = move |change: MetaChange, cx: &mut App| {
         let _ = view_meta.update(cx, |v, cx| v.set_meta(&ids_meta, change, cx));
     };
-    let none = lang.t("meta.none");
-    let (pick1, none1) = (pick.clone(), none.clone());
-    let labels: Vec<_> = manifest.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
-    menu = menu.submenu(manifest.label_title.clone(), window, cx, move |m, _, _| {
-        widgets::value_menu(
-            m,
-            &none1,
-            &labels,
-            widgets::MenuCheck::from_shared(label_now.as_ref()),
-            MetaChange::Label,
-            pick1.clone(),
-        )
-    });
-    let statuses: Vec<_> = manifest.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-    menu = menu.submenu(manifest.status_title.clone(), window, cx, move |m, _, _| {
-        widgets::value_menu(
-            m,
-            &none,
-            &statuses,
-            widgets::MenuCheck::from_shared(status_now.as_ref()),
-            MetaChange::Status,
-            pick.clone(),
-        )
-    });
+    menu = widgets::label_status_menus(menu, &project, &targets, pick, window, cx);
 
     let in_manual_collection = v.read(cx).manual_collection_id(cx).is_some();
     if in_manual_collection {
@@ -1402,18 +1328,12 @@ fn card_context_menu(
     )
 }
 
-fn visible_viewport_size(bounds: Bounds<Pixels>, window: &Window) -> (f32, f32) {
-    let visible = bounds.intersect(&window.content_mask().bounds);
-    (visible.size.width.as_f32(), visible.size.height.as_f32())
-}
-
 impl Render for CardsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_binding(cx);
         self.refresh_cards(cx);
         if !cx.has_active_drag() {
             self.drop = None;
-            self.freeform.external_drop_pos = None;
             if matches!(self.freeform.interaction, FreeformInteraction::DraggingCards { .. }) {
                 self.freeform.interaction = FreeformInteraction::Idle;
             }
@@ -1434,10 +1354,11 @@ impl Render for CardsView {
         let opening = freeform && self.freeform.fit == FreeformFit::Pending && !self.all_cards.is_empty();
         let viewport_probe = canvas(
             move |bounds, window, _| {
-                let (w, visible_h) = visible_viewport_size(bounds, window);
+                let shown = bounds.intersect(&window.content_mask().bounds).size;
+                let w = shown.width.as_f32();
                 // The pane rises into view. Its bottom is briefly clipped,
                 // but we want the fit for the full height, not that frame.
-                let h = if freeform { bounds.size.height.as_f32() } else { visible_h };
+                let h = if freeform { bounds.size.height.as_f32() } else { shown.height.as_f32() };
                 let w_changed = w > 0.0 && (vw_measure.get() - w).abs() > 0.5;
                 let h_changed = h > 0.0 && (vh_measure.get() - h).abs() > 0.5;
                 if w_changed {
@@ -1469,7 +1390,7 @@ impl Render for CardsView {
         let body = match self.board.arrangement {
             CardArrangement::Grid => self.render_grid(moves, all, &c, cx),
             CardArrangement::Lanes => self.render_lanes(moves, all, &c, cx),
-            CardArrangement::Freeform => self.render_freeform(moves, all, &c, cx),
+            CardArrangement::Freeform => self.render_freeform(moves, all, window.mouse_position(), &c, cx),
         };
         let modal = self.render_apply_order_modal(&c, cx);
 

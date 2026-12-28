@@ -18,6 +18,7 @@ pub struct Scan {
     disk: Option<Disk>,
     texts: Vec<Reload>,
     comments: Vec<CommentsReload>,
+    damaged_comments: Vec<PathBuf>,
 }
 
 /// A text that changed on disk with no write of Ruqoku's pending: an open
@@ -49,14 +50,12 @@ pub struct Rescan {
     /// An index write or move overtook this scan. Scan the whole tree again
     /// once the queue has settled; there may be no further watcher event.
     pub retry: bool,
-    /// Items whose folders went.
+    /// Items no longer in the index or whose file or folder is gone.
     pub removed: Vec<ItemId>,
-    /// Texts to reload where they are open.
     pub texts: Vec<Reload>,
-    /// Revision notes to reload where open or inspected.
     pub comments: Vec<CommentsReload>,
-    /// Repairs not reported before, for the report.
-    pub repairs: Vec<Repair>,
+    /// Keep the last readable notes in memory and refresh their warning.
+    pub comments_damaged: bool,
 }
 
 impl Project {
@@ -72,7 +71,7 @@ impl Project {
         }
     }
 
-    pub fn apply_scan(&mut self, scan: Scan, lang: Lang) -> Rescan {
+    pub fn apply_scan(&mut self, scan: Scan) -> Rescan {
         let seen = self.queue.fingerprints().clone();
         let busy = |path: &Path| self.queue.is_pending(path) || seen.noted_since(path, scan.epoch);
         let current_or_look_again = |found: &Found| {
@@ -82,7 +81,6 @@ impl Project {
             }
             !busy
         };
-        let reported = self.repairs.len();
         let mut out = Rescan::default();
         let take_tree = !busy(&self.root.join(MANIFEST));
         out.retry = !take_tree && (scan.disk.is_some() || scan.manifest.is_some());
@@ -90,6 +88,12 @@ impl Project {
         // for newer saves before doing so, not against our own transfer.
         let texts: Vec<_> = scan.texts.into_iter().filter(|r| current_or_look_again(&r.found)).collect();
         let comments: Vec<_> = scan.comments.into_iter().filter(|r| current_or_look_again(&r.found)).collect();
+        for path in scan.damaged_comments {
+            if !busy(&path) && !seen.unconfirmed(&path) {
+                seen.invalidate(&path);
+                out.comments_damaged = true;
+            }
+        }
         if take_tree && let Some((f, index)) = scan.manifest {
             let Some(index) = index else {
                 tracing::warn!("cannot reload the changed project index");
@@ -105,7 +109,7 @@ impl Project {
             self.missing = index.missing;
             self.next_item = self.next_item.max(index.next_item);
             self.recovered = None;
-            self.repair_structure(lang);
+            self.repair_structure();
             self.rebuild_children();
             self.fill_missing_paths();
             self.publish_files();
@@ -124,7 +128,6 @@ impl Project {
             })
             .collect();
         out.comments = comments.into_iter().filter(|r| self.items.contains_key(&r.id)).collect();
-        out.repairs = self.repairs[reported..].to_vec();
         out
     }
 
@@ -187,13 +190,14 @@ impl Reload {
 impl Scanner {
     pub fn scan(self, batch: &Batch) -> Scan {
         let all = batch.everything || batch.paths.contains(&self.root);
-        let peek = |path: &Path| -> Option<Found> {
+        let changed = |path: &Path| {
             if fsx::redirected_in(&self.root, path) {
-                return None;
+                return Ok(None);
             }
-            let found =
-                if batch.paths.contains(path) { self.seen.peek(path) } else { self.seen.peek_quickly(path) };
-            found.unwrap_or_else(|e| {
+            if batch.paths.contains(path) { self.seen.peek(path) } else { self.seen.peek_quickly(path) }
+        };
+        let peek = |path: &Path| {
+            changed(path).unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "cannot read a changed file");
                 None
             })
@@ -208,6 +212,7 @@ impl Scanner {
         let files = indexed.as_deref().unwrap_or(&self.files);
         let mut texts = Vec::new();
         let mut comments = Vec::new();
+        let mut damaged_comments = Vec::new();
         let mut unknown: HashSet<_> =
             batch.paths.iter().filter(|p| **p != global && !p.starts_with(self.root.join(".ruqoku"))).collect();
         let wanted = |p: &Path| batch.paths.contains(p) || (all && self.seen.is_tracked(p));
@@ -233,15 +238,14 @@ impl Scanner {
                 }
             }
             let path = dir.join(COMMENTS_FILE);
-            if wanted(&path)
-                && let Some(found) = peek(&path)
-            {
-                let parsed = match found.bytes.as_deref() {
-                    None => Ok(vec![]),
-                    Some(b) => comments::from_toml(&String::from_utf8_lossy(b)),
-                };
-                if let Ok(list) = parsed {
-                    comments.push(CommentsReload { id: id.clone(), comments: list, found });
+            if wanted(&path) {
+                match changed(&path) {
+                    Ok(None) => {}
+                    Ok(Some(found)) => match comments::from_bytes(found.bytes.as_deref().unwrap_or_default()) {
+                        Ok(list) => comments.push(CommentsReload { id: id.clone(), comments: list, found }),
+                        Err(_) => damaged_comments.push(path),
+                    },
+                    Err(_) => damaged_comments.push(path),
                 }
             }
         }
@@ -269,6 +273,6 @@ impl Scanner {
                 }
             }
         }
-        Scan { epoch: self.epoch, manifest, disk, texts, comments }
+        Scan { epoch: self.epoch, manifest, disk, texts, comments, damaged_comments }
     }
 }

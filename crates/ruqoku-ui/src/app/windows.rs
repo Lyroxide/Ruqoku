@@ -86,18 +86,7 @@ pub(super) fn install(cx: &mut App) {
     cx.observe_global::<fonts_ui::SystemCatalogue>(refresh_active).detach();
 
     // A modal can have focus outside the view's action subtree.
-    cx.on_action(|_: &Quit, cx| {
-        let active = cx.active_window();
-        cx.defer(move |cx| {
-            if quitting(cx) {
-                return;
-            }
-            if let Some(handle) = active {
-                let _ = handle.update(cx, |_, w, cx| w.close_all_dialogs(cx));
-            }
-            quit(cx);
-        });
-    });
+    cx.on_action(|_: &Quit, cx| quit(cx));
     cx.on_action(|_: &CloseWindow, cx| {
         let Some(active) = cx.active_window() else { return };
         cx.defer(move |cx| {
@@ -107,7 +96,6 @@ pub(super) fn install(cx: &mut App) {
             let Some(main) = owner(active, cx) else { return };
             main.update(cx, |app, w, cx| {
                 if main.handle == active {
-                    w.close_all_dialogs(cx);
                     app.close_window(&CloseWindow, w, cx);
                 } else if let Some(ws) = app.workspace() {
                     ws.update(cx, |ws, cx| ws.close_pane_window(active, w, cx));
@@ -291,7 +279,7 @@ pub(super) fn quitting(cx: &App) -> bool {
     cx.global::<Windows>().quitting
 }
 
-pub(super) fn quit(cx: &mut App) {
+fn quit(cx: &mut App) {
     let windows = cx.global_mut::<Windows>();
     if windows.quitting {
         return;

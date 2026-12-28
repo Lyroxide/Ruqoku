@@ -74,6 +74,5 @@ fn main() {
         p.save_text(&id, notation::read_document(&s), Vec::new());
     }
     p.queue().flush(Duration::from_secs(10)).unwrap();
-    drop(p);
     println!("{}", root.display());
 }

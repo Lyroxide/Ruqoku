@@ -1,32 +1,54 @@
+use gpui_kit::accesskit::Live;
 use gpui_kit::assets::{IconName as Glyph, IconNamed};
+use gpui_kit::base::input::{InputBaseState, InputModeKind};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::{Enter, Input, InputState, TextareaState};
+use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::{ScrollableMask, ScrollbarHandle};
 use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
-use gpui_kit::accesskit::Live;
 use gpui_kit::{
-    AnimationExt, AnyElement, App, Axis, Bounds, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Global,
-    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    PromptButton, PromptLevel, Render, RenderOnce, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Subscription, Task, WeakEntity, Window, deferred, div, prelude::*, px, relative,
+    AnimationExt, AnyElement, App, Axis, Bounds, ClickEvent, Context, Div, ElementId, Entity, EntityId, FocusHandle,
+    Focusable, Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    PathPromptOptions, Pixels, PromptButton, PromptLevel, Render, RenderOnce, Rgba, Role, SharedString, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, WeakEntity, Window, deferred, div,
+    prelude::*, px, relative,
 };
 
+use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui_kit::base::{FocusTrapElement, TooltipDefaults, TooltipPositioner};
 use gpui_kit::component::tooltip::Tooltip;
 use ruqoku_core::i18n;
 use ruqoku_core::keymap::{Keys, Platform};
-use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue, Item, ItemKind, MetaChange, Project, RootRole};
+use ruqoku_core::project::{
+    CustomFieldKind, CustomFieldType, CustomNumber, CustomValue, Item, ItemId, ItemKind, MetaChange, Project, RootRole,
+    StoreError,
+};
 use ruqoku_core::targets::{TargetStatus, Weekday};
 pub use ruqoku_core::timestamp::{Day, Month, month_grid, shift_month};
-use ruqoku_editor::keymap::ActiveKeymap;
+use ruqoku_editor::keymap::{ActiveKeymap, context::CHOOSER};
 use ruqoku_editor::{EditorConfig, Translate, Typeface, Typeset};
 
-use crate::actions::ChooserConfirm;
+use crate::actions::{ChooserCancel, ChooserConfirm};
 use crate::popup::{DropdownMenu, PopupMenu, PopupMenuItem};
+use crate::project::ProjectModel;
 use crate::scale::{self, TypeScale};
 use crate::theme::Chrome;
+
+/// Layout is already using the previous measurement. Redraw next frame
+/// only if these bounds change what the view will draw.
+pub fn measure(view: EntityId, changed: impl FnOnce(Bounds<Pixels>, &Window) -> bool + 'static) -> impl IntoElement {
+    gpui_kit::canvas(
+        move |bounds, window, _| {
+            if changed(bounds, window) {
+                window.on_next_frame(move |_, cx| cx.notify(view));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
 
 /// A button as tall as every other control, its label set on a line that
 /// centres in it. GPUI Kit sets a label on a line 1.25 times its size, which
@@ -80,6 +102,25 @@ pub fn confirm_unless_button_focused<V: 'static, F: Fn(&mut V, &mut Window, &mut
     })
 }
 
+pub fn arrows_move_focus(e: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    match e.keystroke.key.as_str() {
+        "down" => window.focus_next(cx),
+        "up" => window.focus_prev(cx),
+        _ => return,
+    }
+    cx.stop_propagation();
+}
+
+pub fn focus_and<V: Focusable + 'static>(
+    act: fn(&mut V, &mut Context<V>),
+    cx: &Context<V>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |view, _, window, cx| {
+        view.focus_handle(cx).focus(window, cx);
+        act(view, cx);
+    })
+}
+
 pub fn keep_focus_on_press(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
     window.prevent_default();
 }
@@ -105,21 +146,12 @@ pub fn tooltip(text: impl Into<SharedString>, cx: &App) -> Tooltip {
     style_tooltip(Tooltip::new(text.into()), cx)
 }
 
-pub fn tooltip_element<E, F>(builder: F, cx: &App) -> Tooltip
-where
-    E: IntoElement,
-    F: Fn(&mut Window, &mut App) -> E + 'static,
-{
-    style_tooltip(Tooltip::element(builder), cx)
-}
-
 fn style_tooltip(tip: Tooltip, cx: &App) -> Tooltip {
     let c = crate::theme::chrome(cx);
     let tip = tip.font(crate::app::interface_font(cx)).py(px(3.0)).line_height(px(20.0));
     if c.eink { tip.border(px(1.5)).border_color(c.fg).shadow(Vec::new()) } else { tip }
 }
 
-/// Wraps any trigger element in a styled tooltip drawn by [`tooltip_element`].
 pub fn tip(id: impl Into<ElementId>, trigger: impl IntoElement, label: impl Into<SharedString>) -> KeyTip {
     let id = id.into();
     KeyTip {
@@ -127,7 +159,6 @@ pub fn tip(id: impl Into<ElementId>, trigger: impl IntoElement, label: impl Into
         trigger: trigger.into_any_element(),
         label: label.into(),
         keys: None,
-        platform: Platform::Other,
         style: StyleRefinement::default(),
     }
 }
@@ -160,14 +191,7 @@ impl IconButton for Button {
     fn tip(mut self, tip: impl Into<SharedString>) -> KeyTip {
         let label = tip.into();
         let id = self.interactivity().element_id.clone().unwrap_or_else(|| ElementId::Name(label.clone()));
-        KeyTip {
-            id: ElementId::Name(format!("{id}-tip").into()),
-            trigger: self.into_any_element(),
-            label,
-            keys: None,
-            platform: Platform::Other,
-            style: StyleRefinement::default(),
-        }
+        self::tip(id, self, label)
     }
 
     fn icon_key_tip(self, icon: impl Into<Icon>, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip {
@@ -179,17 +203,8 @@ impl IconButton for Button {
         square(self).icon(icon.into()).accessibility_label(name).key_tip(label, cmd_id, cx)
     }
 
-    fn key_tip(mut self, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip {
-        let label = label.into();
-        let id = self.interactivity().element_id.clone().unwrap_or_else(|| ElementId::Name(label.clone()));
-        KeyTip {
-            id: ElementId::Name(format!("{id}-tip").into()),
-            trigger: self.into_any_element(),
-            label,
-            keys: shortcut(cx, cmd_id),
-            platform: key_platform(cx),
-            style: StyleRefinement::default(),
-        }
+    fn key_tip(self, label: impl Into<SharedString>, cmd_id: &str, cx: &App) -> KeyTip {
+        self.tip(label).with_keys(cmd_id, cx)
     }
 }
 
@@ -394,7 +409,7 @@ pub fn key_cap(name: impl Into<SharedString>, c: &Chrome, height: f32) -> Div {
         .border_b_2()
         .border_color(c.field_edge)
         .bg(c.raised)
-        .text_size(scale::KEY)
+        .ui_count()
         .text_color(c.muted)
         .child(CapName { name, inner: height - 3.0 })
 }
@@ -469,7 +484,6 @@ pub struct KeyTip {
     trigger: AnyElement,
     label: SharedString,
     keys: Option<Keys>,
-    platform: Platform,
     style: StyleRefinement,
 }
 
@@ -477,7 +491,6 @@ impl KeyTip {
     /// The live shortcut of `cmd_id` after what the tooltip says.
     pub fn with_keys(mut self, cmd_id: &str, cx: &App) -> Self {
         self.keys = shortcut(cx, cmd_id);
-        self.platform = key_platform(cx);
         self
     }
 }
@@ -491,7 +504,6 @@ impl Styled for KeyTip {
 #[derive(Default)]
 struct KeyTipState {
     bounds: Bounds<Pixels>,
-    hovered: bool,
     shown: bool,
     /// Pressed since the pointer came in: the tip stays away until it leaves.
     pressed: bool,
@@ -506,7 +518,6 @@ impl Global for KeyTipClosed {}
 
 impl KeyTipState {
     fn hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        self.hovered = hovered;
         if !hovered {
             self.pressed = false;
             self.hide(cx);
@@ -524,10 +535,8 @@ impl KeyTipState {
         self.show = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(defaults.show_delay()).await;
             let _ = this.update(cx, |s, cx| {
-                if s.hovered && !s.pressed {
-                    s.shown = true;
-                    cx.notify();
-                }
+                s.shown = true;
+                cx.notify();
             });
         }));
     }
@@ -549,10 +558,10 @@ impl RenderOnce for KeyTip {
             (s.shown, s.bounds)
         };
         let tip = shown.then(|| {
-            let (label, keys, platform) = (self.label, self.keys, self.platform);
+            let (label, keys) = (self.label, self.keys);
             let selector = if keys.is_some() { "key-tip" } else { "ui-tip" };
-            let view = tooltip_element(
-                move |_, cx| {
+            let view = style_tooltip(
+                Tooltip::element(move |_, cx| {
                     let c = crate::theme::chrome(cx);
                     div()
                         .debug_selector(move || selector.into())
@@ -560,8 +569,8 @@ impl RenderOnce for KeyTip {
                         .items_center()
                         .gap_3()
                         .child(label.clone())
-                        .when_some(keys.as_ref(), |d, k| d.child(key_caps(k, platform, &c)))
-                },
+                        .when_some(keys.as_ref(), |d, k| d.child(key_caps(k, key_platform(cx), &c)))
+                }),
                 cx,
             )
             .build(window, cx);
@@ -602,13 +611,12 @@ impl RenderOnce for KeyTip {
 pub fn modal(
     id: &'static str,
     top: f32,
-    occlude: bool,
     dim: bool,
     on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     panel: impl IntoElement,
 ) -> Div {
     let body = div().absolute().inset_0().flex().justify_center().items_start().child(panel);
-    overlay(id, occlude, dim, on_cancel).child(
+    overlay(id, dim, on_cancel).child(
         Sheet { id, body }.with_animation((ElementId::from(id), "sheet"), crate::motion::popover(), move |d, t| {
             let offset = px(8.0 * (1.0 - t));
             d.top(px(top) - offset).bottom(offset).opacity(t)
@@ -624,7 +632,7 @@ pub fn centred_modal(
     panel: impl IntoElement,
 ) -> Div {
     let body = div().absolute().inset_0().py(px(40.0)).flex().justify_center().items_center().child(panel);
-    overlay(id, true, true, on_cancel).child(
+    overlay(id, true, on_cancel).child(
         Sheet { id, body }.with_animation((ElementId::from(id), "sheet"), crate::motion::popover(), |d, t| {
             let offset = px(10.0 * (1.0 - t));
             d.top(offset).bottom(-offset).opacity(t)
@@ -656,7 +664,6 @@ impl RenderOnce for Sheet {
 
 fn overlay(
     id: &'static str,
-    occlude: bool,
     dim: bool,
     on_cancel: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
@@ -671,7 +678,7 @@ fn overlay(
         .id(id)
         .absolute()
         .inset_0()
-        .when(occlude, |d| d.occlude())
+        .occlude()
         .when(dim, |d| {
             d.child(veil.absolute().inset_0().size_full().with_animation("dim", crate::motion::popover(), |v, t| {
                 v.opacity(t)
@@ -738,7 +745,7 @@ pub const FIELD_NAME_WIDTH: f32 = 128.0;
 pub fn field_row(name: impl Into<SharedString>, control: impl IntoElement, c: &Chrome) -> Div {
     let line = || div().min_h(scale::CONTROL).flex().items_center();
     let name = name.into();
-    let name = line().flex_none().w(px(FIELD_NAME_WIDTH)).line_height(px(20.0)).text_color(label_ink(c)).child(name);
+    let name = line().flex_none().w(px(FIELD_NAME_WIDTH)).line_height(px(20.0)).text_color(c.muted).child(name);
     div().flex().items_start().gap(px(12.0)).ui_body().child(name).child(line().flex_1().min_w_0().child(control))
 }
 
@@ -814,10 +821,14 @@ pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
     bold(div().ui_heading().line_height(px(28.0)), cx).child(text.into())
 }
 
-/// A dialog's title bar, with `close` (a [`close_button`]) at its end. The
-/// command that opened it may end in an ellipsis; the title doesn't.
+pub fn command_title(mut label: String) -> String {
+    if label.ends_with('…') {
+        label.pop();
+    }
+    label
+}
+
 pub fn header(c: &Chrome, title: String, close: impl IntoElement, cx: &App) -> Div {
-    let title = title.trim_end_matches(['…', '.']).to_string();
     div()
         .flex_none()
         .pl(px(20.0))
@@ -842,11 +853,59 @@ pub fn close_button(
     bar_icon(id).on_click(on_click).icon_tip(IconName::Close, cx.lang().t("common.close"))
 }
 
+pub(crate) struct Form<'a, V: 'static> {
+    pub title: String,
+    pub focus: &'a FocusHandle,
+    pub cancel_id: &'static str,
+    pub accept: Button,
+    pub confirm: fn(&mut V, &mut Window, &mut Context<V>),
+    pub cancel: fn(&mut V, &mut Window, &mut Context<V>),
+}
+
+pub(crate) fn primary_button(id: &'static str, label: String) -> Button {
+    button(id).debug_selector(move || id.into()).primary().named(label)
+}
+
+impl<V: 'static> Form<'_, V> {
+    pub fn show(
+        self,
+        backdrop: &'static str,
+        panel: Stateful<Div>,
+        body: impl IntoElement,
+        (summary, error): (String, bool),
+        c: &Chrome,
+        cx: &Context<V>,
+    ) -> Div {
+        let Self { title, focus, cancel_id, accept, confirm, cancel } = self;
+        let close = close_button("form-close", cx, cx.listener(move |v, _, w, cx| cancel(v, w, cx)));
+        let dismiss = button(cancel_id)
+            .debug_selector(move || cancel_id.into())
+            .named(cx.t("common.cancel"))
+            .on_click(cx.listener(move |v, _, w, cx| cancel(v, w, cx)));
+        let accept = accept.on_click(cx.listener(move |v, _, w, cx| confirm(v, w, cx)));
+        let panel = panel
+            .key_context(CHOOSER)
+            .track_focus(focus)
+            .on_action(confirm_unless_button_focused(focus, confirm, cx))
+            .on_action(cx.listener(move |v, _: &ChooserCancel, w, cx| cancel(v, w, cx)))
+            .on_action(cx.listener(move |v, _: &Escape, w, cx| cancel(v, w, cx)))
+            .on_action(keep_enter_in_field)
+            .child(header(c, title, close, cx))
+            .child(body)
+            .child(footer(c, summary, error, dismiss, accept));
+        centred_modal(backdrop, cx.listener(move |v, _, w, cx| cancel(v, w, cx)), panel)
+    }
+}
+
 pub fn footer(c: &Chrome, summary: String, error: bool, cancel: Button, confirm: Button) -> Div {
     let tone = if error { c.danger } else { c.muted };
     let said = (!summary.is_empty())
         .then(|| readout("summary", summary, error).line_height(px(20.0)).text_color(tone));
     footer_bar(c).child(div().flex_1().min_w_0().children(said)).child(cancel).child(confirm)
+}
+
+pub fn strip(c: &Chrome, x: f32, y: f32) -> Div {
+    div().flex_none().flex().items_center().px(px(x)).py(px(y)).border_b_1().border_color(c.border).bg(c.bg)
 }
 
 /// The strip a dialog ends in. Its answers stand at its end, the one Enter
@@ -865,33 +924,7 @@ pub fn footer_bar(c: &Chrome) -> Div {
         .ui_body()
 }
 
-/// [`choices`] in body-size type, for a form or dialog whose labels and
-/// fields are set at that size, so the control isn't a step under them.
-pub fn form_choices<V: 'static, T: Copy + PartialEq + 'static>(
-    id: &str,
-    options: impl IntoIterator<Item = (T, String, bool)>,
-    current: T,
-    cx: &Context<V>,
-    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
-) -> Stateful<Div> {
-    let options = options.into_iter().map(|(v, label, enabled)| (v, label, None, enabled));
-    segmented(id, options, current, Span::Form, cx, on)
-}
-
-/// [`form_choices`] at the settings page's size: segments on a track as
-/// tall as the page's other controls, their labels in the page's type.
-pub fn page_choices<V: 'static, T: Copy + PartialEq + 'static>(
-    id: &str,
-    options: impl IntoIterator<Item = (T, String, bool)>,
-    current: T,
-    cx: &Context<V>,
-    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
-) -> Stateful<Div> {
-    let options = options.into_iter().map(|(v, label, enabled)| (v, label, None, enabled));
-    segmented(id, options, current, Span::Page, cx, on)
-}
-
-/// [`page_choices`] with a name for each segment, shown as its tooltip and
+/// [`choices`] with a name for each segment, shown as its tooltip and
 /// read out in place of its label.
 pub fn page_named_choices<V: 'static, T: Copy + PartialEq + 'static>(
     id: &str,
@@ -900,11 +933,9 @@ pub fn page_named_choices<V: 'static, T: Copy + PartialEq + 'static>(
     cx: &Context<V>,
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
-    segmented(id, options, current, Span::Page, cx, on)
+    segmented(id, options, current, false, cx, on)
 }
 
-/// Segments in the chrome's control size, as wide as their labels: for a
-/// header, a toolbar or a sidebar.
 pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
     id: &str,
     options: impl IntoIterator<Item = (T, String, bool)>,
@@ -913,14 +944,14 @@ pub fn choices<V: 'static, T: Copy + PartialEq + 'static>(
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
     let options = options.into_iter().map(|(v, label, enabled)| (v, label, None, enabled));
-    segmented(id, options, current, Span::Chrome, cx, on)
+    segmented(id, options, current, false, cx, on)
 }
 
-/// [`choices`] spanning the width it is given, in body-size type: for a
+/// [`choices`] spanning the width it is given: for a
 /// form whose fields all run to one edge, where a control as wide as its
 /// labels would leave that edge ragged. Each segment is as wide as its
 /// label and a share of the rest, so a long label is never cut short.
-pub fn wide_choices<V: 'static, T: Copy + PartialEq + 'static>(
+pub fn wide_choices<V: 'static, T: Clone + PartialEq + 'static>(
     id: &str,
     options: impl IntoIterator<Item = (T, String, bool)>,
     current: T,
@@ -928,29 +959,17 @@ pub fn wide_choices<V: 'static, T: Copy + PartialEq + 'static>(
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
     let options = options.into_iter().map(|(v, label, enabled)| (v, label, None, enabled));
-    segmented(id, options, current, Span::Wide, cx, on)
+    segmented(id, options, current, true, cx, on)
 }
 
-/// How a segmented control sits: in the chrome's control size, in a form's
-/// body size, in that size spanning the width it is given, or in the
-/// settings page's larger size.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Span {
-    Chrome,
-    Form,
-    Wide,
-    Page,
-}
-
-fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
+fn segmented<V: 'static, T: Clone + PartialEq + 'static>(
     id: &str,
     options: impl IntoIterator<Item = (T, String, Option<String>, bool)>,
     current: T,
-    span: Span,
+    wide: bool,
     cx: &Context<V>,
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
-    let wide = span == Span::Wide;
     let c = crate::theme::chrome(cx);
     let mut d = segment_track(&c)
         .id(SharedString::from(id.to_string()))
@@ -958,7 +977,7 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
         .flex_wrap()
         .when(wide, |d| d.w_full());
     let options: Vec<_> = options.into_iter().collect();
-    let values: std::rc::Rc<[T]> = options.iter().map(|(value, ..)| *value).collect();
+    let values: std::rc::Rc<[T]> = options.iter().map(|(value, ..)| value.clone()).collect();
     let live: std::rc::Rc<[bool]> = options.iter().map(|(.., enabled)| *enabled).collect();
     // Choices of one character each, as the emphasis marks are, in equal
     // cells, so the row reads as a set of like choices whatever each
@@ -989,11 +1008,11 @@ fn segmented<V: 'static, T: Copy + PartialEq + 'static>(
                 let (on, values, live) = (on.clone(), values.clone(), live.clone());
                 move |this, key: &KeyDownEvent, window, cx| {
                     if let Some(to) = choice_beside(key, i, &live, window, cx) {
-                        on(this, values[to], window, cx);
+                        on(this, values[to].clone(), window, cx);
                     }
                 }
             }))
-            .on_click(cx.listener(move |this, _, window, cx| on(this, v, window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| on(this, v.clone(), window, cx)));
         d = d.child(match name {
             Some(name) => btn.tip(name).into_any_element(),
             None => btn.into_any_element(),
@@ -1038,59 +1057,87 @@ pub fn common_value<I, T: PartialEq>(items: &[I], f: impl Fn(&I) -> T) -> Option
     rest.iter().all(|it| f(it) == value).then_some(value)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuCheck<'a> {
-    Mixed,
-    Selected(Option<&'a str>),
+pub(crate) enum ChoiceField {
+    Label,
+    Status,
+    Custom(String),
 }
 
-impl<'a> MenuCheck<'a> {
-    pub fn from_shared(shared: Option<&'a Option<String>>) -> Self {
-        match shared {
-            None => MenuCheck::Mixed,
-            Some(v) => MenuCheck::Selected(v.as_deref()),
+impl ChoiceField {
+    pub fn menu(
+        &self,
+        mut menu: PopupMenu,
+        project: &Project,
+        targets: &[ItemId],
+        pick: impl Fn(MetaChange, &mut App) + Clone + 'static,
+        cx: &App,
+    ) -> PopupMenu {
+        let m = project.manifest();
+        let shared = common_value(targets, |id| {
+            let item = project.item(id)?;
+            match self {
+                Self::Label => item.label.clone(),
+                Self::Status => item.status.clone(),
+                Self::Custom(field) => match item.custom_value(m.custom_field(field)?)? {
+                    CustomValue::Choice(id) => Some(id),
+                    _ => None,
+                },
+            }
+        });
+        let c = crate::theme::chrome(cx);
+        let add = |menu: PopupMenu, id: Option<&str>, name: &str, color: Option<&str>| {
+            let id = id.map(str::to_owned);
+            let checked = shared.as_ref() == Some(&id);
+            let change = match self {
+                Self::Label => MetaChange::Label(id),
+                Self::Status => MetaChange::Status(id),
+                Self::Custom(f) => MetaChange::Custom { field: f.clone(), value: id.map(CustomValue::Choice) },
+            };
+            let dot = color.and_then(crate::theme::parse_hex).map(|ink| c.label(ink));
+            let item = PopupMenuItem::new(name.to_owned()).dot(dot).checked(checked);
+            let pick = pick.clone();
+            menu.item(item.on_click(move |_, _, cx| pick(change.clone(), cx)))
+        };
+        menu = add(menu, None, &cx.t("meta.none"), None);
+        match self {
+            Self::Label => {
+                for v in &m.labels {
+                    menu = add(menu, Some(&v.id), &v.name, Some(&v.color));
+                }
+            }
+            Self::Status => {
+                for v in &m.statuses {
+                    menu = add(menu, Some(&v.id), &v.name, None);
+                }
+            }
+            Self::Custom(field) => {
+                if let Some(CustomFieldKind::Choice(options)) = m.custom_field(field).map(|f| &f.kind) {
+                    for v in options {
+                        menu = add(menu, Some(&v.id), &v.name, v.color.as_deref());
+                    }
+                }
+            }
         }
+        menu
     }
 }
 
-pub fn value_menu(
+pub(crate) fn label_status_menus(
     menu: PopupMenu,
-    none: &str,
-    values: &[(String, String)],
-    checked: MenuCheck<'_>,
-    kind: fn(Option<String>) -> MetaChange,
+    project: &Entity<ProjectModel>,
+    targets: &[ItemId],
     pick: impl Fn(MetaChange, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let p = pick.clone();
-    let none = PopupMenuItem::new(none.to_string()).checked(checked == MenuCheck::Selected(None));
-    let mut menu = menu.item(none.on_click(move |_, _, cx| p(kind(None), cx)));
-    for (id, name) in values {
-        let (pick, value) = (pick.clone(), Some(id.clone()));
-        let item = PopupMenuItem::new(name.clone()).checked(checked == MenuCheck::Selected(Some(id.as_str())));
-        menu = menu.item(item.on_click(move |_, _, cx| pick(kind(value.clone()), cx)));
-    }
-    menu
-}
-
-/// A popup menu for a `Choice` custom field, showing an optional colour dot
-/// beside each option name.
-pub fn choice_menu(
-    menu: PopupMenu,
-    none: &str,
-    options: &[(String, String, Option<Hsla>)],
-    checked: MenuCheck<'_>,
-    pick: impl Fn(Option<String>, &mut App) + Clone + 'static,
-) -> PopupMenu {
-    let p = pick.clone();
-    let none_item = PopupMenuItem::new(none.to_string()).checked(checked == MenuCheck::Selected(None));
-    let mut menu = menu.item(none_item.on_click(move |_, _, cx| p(None, cx)));
-    for (id, name, color) in options {
-        let (pick, value) = (pick.clone(), Some(id.clone()));
-        let is_checked = checked == MenuCheck::Selected(Some(id.as_str()));
-        let item = PopupMenuItem::new(name.clone()).dot(*color);
-        menu = menu.item(item.checked(is_checked).on_click(move |_, _, cx| pick(value.clone(), cx)));
-    }
-    menu
+    let m = project.read(cx).project().manifest();
+    let (label, status) = (m.label_title.clone(), m.status_title.clone());
+    menu.submenu(label, window, cx, |menu, _, cx| {
+        ChoiceField::Label.menu(menu, project.read(cx).project(), targets, pick.clone(), cx)
+    })
+    .submenu(status, window, cx, |menu, _, cx| {
+        ChoiceField::Status.menu(menu, project.read(cx).project(), targets, pick, cx)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1228,6 +1275,52 @@ pub fn date_picker_panel(
         .child(footer)
 }
 
+pub(crate) fn ask_paths<V: 'static>(
+    options: PathPromptOptions,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, Vec<PathBuf>, &mut Window, &mut Context<V>) + 'static,
+) {
+    let rx = cx.prompt_for_paths(options);
+    cx.spawn_in(window, async move |view, cx| {
+        if let Some(paths) = file_choice(rx.await, cx) {
+            let _ = view.update_in(cx, |view, window, cx| then(view, paths, window, cx));
+        }
+    })
+    .detach();
+}
+
+pub(crate) fn ask_path<V: 'static>(
+    options: PathPromptOptions,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, PathBuf, &mut Window, &mut Context<V>) + 'static,
+) {
+    ask_paths(options, window, cx, move |view, paths, window, cx| {
+        if let Some(path) = paths.into_iter().next() {
+            then(view, path, window, cx);
+        }
+    });
+}
+
+pub(crate) fn file_choice<T>(
+    answer: Result<gpui_kit::Result<Option<T>>, impl std::fmt::Display>,
+    cx: &mut gpui_kit::AsyncWindowContext,
+) -> Option<T> {
+    match answer {
+        Ok(Ok(selection)) => return selection,
+        Ok(Err(e)) => tracing::warn!(error = %e, "file chooser failed"),
+        Err(e) => tracing::warn!(error = %e, "file chooser disconnected"),
+    }
+    let _ = cx.update(|window, cx| {
+        let msg = cx.t("dialog.failed");
+        let detail = cfg!(target_os = "linux").then(|| cx.t("dialog.portal"));
+        let ok = PromptButton::ok(cx.t("common.ok"));
+        drop(window.prompt(PromptLevel::Warning, &msg, detail.as_deref(), &[ok], cx));
+    });
+    None
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Confirm {
     Destroy,
@@ -1252,37 +1345,80 @@ pub fn confirm(
     async move { rx.await == Ok(0) }
 }
 
-pub trait Placeholder: Sized + 'static {
-    fn show_placeholder(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>);
+pub(crate) fn once_confirmed<V: 'static>(
+    answer: impl Future<Output = bool> + 'static,
+    cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, &mut Context<V>) + 'static,
+) {
+    cx.spawn(async move |this, cx| {
+        if answer.await {
+            let _ = this.update(cx, then);
+        }
+    })
+    .detach();
 }
 
-impl Placeholder for InputState {
-    fn show_placeholder(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_placeholder(text, window, cx);
+pub(crate) struct TitleEdit {
+    pub item: ItemId,
+    pub input: Entity<InputState>,
+    original: String,
+    _sub: Subscription,
+}
+
+impl TitleEdit {
+    pub fn new<V: 'static>(
+        item: ItemId,
+        original: String,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        on_input: impl FnMut(&mut V, &Entity<InputState>, &InputEvent, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        let hint = cx.t("item.untitled");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(original.clone()));
+        let sub = cx.subscribe_in(&input, window, on_input);
+        focus_all(&input, window, cx);
+        Self { item, input, original, _sub: sub }
+    }
+
+    pub fn commit(&self, project: &Entity<ProjectModel>, cx: &mut App) -> Result<(), StoreError> {
+        let raw = self.input.read(cx).value();
+        let name = raw.trim();
+        if raw.as_ref() == self.original || name == self.original {
+            return Ok(());
+        }
+        let latest = project.read(cx).project().item(&self.item).ok_or(StoreError::NoSuchItem)?;
+        if latest.title == name {
+            return Ok(());
+        }
+        if latest.title != self.original {
+            return Err(StoreError::Changed);
+        }
+        project.update(cx, |p, cx| p.command(cx, |s| s.rename(&self.item, name)))
     }
 }
 
-impl Placeholder for TextareaState {
-    fn show_placeholder(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_placeholder(text, window, cx);
-    }
+pub(crate) fn focus_all(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    input.update(cx, |s, cx| {
+        s.focus(window, cx);
+        s.select_all(window, cx);
+    });
 }
 
-pub fn placeholder<V: 'static, I: Placeholder>(
-    input: &Entity<I>,
+pub fn placeholder<V: 'static, M: InputModeKind>(
+    input: &Entity<InputBaseState<M>>,
     key: &'static str,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Subscription {
     let lang = cx.lang();
-    input.update(cx, |i, cx| i.show_placeholder(lang.t(key), window, cx));
+    input.update(cx, |i, cx| i.set_placeholder(lang.t(key), window, cx));
     let input = input.clone();
     let mut shown = lang;
     cx.observe_global_in::<EditorConfig>(window, move |_, window, cx| {
         let lang = cx.lang();
         if lang != shown {
             shown = lang;
-            input.update(cx, |i, cx| i.show_placeholder(lang.t(key), window, cx));
+            input.update(cx, |i, cx| i.set_placeholder(lang.t(key), window, cx));
         }
     })
 }
@@ -1359,7 +1495,6 @@ pub fn status_mark(c: &Chrome, rank: usize, count: usize, size: Pixels) -> impl 
 }
 
 pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
-    let t = t.clamp(0.0, 1.0);
     let a = Rgba::from(from);
     let b = Rgba::from(to);
     Rgba {
@@ -1371,12 +1506,8 @@ pub fn blend_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
     .into()
 }
 
-/// The space between adjacent icon buttons in an [`icon_run`].
-pub const ICON_GAP: f32 = 4.0;
-
-/// A row for a run of icon buttons, [`ICON_GAP`] apart.
 pub fn icon_run() -> Div {
-    div().flex_none().flex().items_center().gap(px(ICON_GAP))
+    div().flex_none().flex().items_center().gap(px(4.0))
 }
 
 /// The short upright hairline that parts neighbouring groups of controls in
@@ -1391,8 +1522,6 @@ pub fn keyword_mark(color: Hsla, size: Pixels) -> Div {
     div().size(size).flex_none().rounded(size * 0.25).bg(color)
 }
 
-/// The colour of a target's figure: warning over its upper limit, the
-/// theme's own colour once met, and muted until then.
 pub fn target_tone(status: TargetStatus, c: &Chrome) -> Hsla {
     match status {
         TargetStatus::Over { .. } => c.warning,
@@ -1401,12 +1530,9 @@ pub fn target_tone(status: TargetStatus, c: &Chrome) -> Hsla {
     }
 }
 
-/// Reusable target progress bar: moves from neutral to accent as it fills,
-/// is full once the target is met, and warns over an optional upper limit.
 pub fn target_bar(status: TargetStatus, width: Option<f32>, height: f32, c: &Chrome) -> Div {
     let (fill_ratio, fill_color) = match status {
-        TargetStatus::Progress { ratio, .. } => {
-            let r = ratio.clamp(0.0, 1.0);
+        TargetStatus::Progress { ratio: r, .. } => {
             // The neutral ink at the start, which already shows against the
             // track, coming to the accent as it nears the target, so
             // a board of fresh drafts isn't a row of coloured bars.
@@ -1451,6 +1577,22 @@ pub fn parse_custom_input(t: CustomFieldType, raw: &str) -> Option<Option<Custom
     }
 }
 
+pub(crate) fn toggle<T: PartialEq + Clone>(selection: &mut Vec<T>, id: &T) {
+    if let Some(i) = selection.iter().position(|selected| selected == id) {
+        selection.remove(i);
+    } else {
+        selection.push(id.clone());
+    }
+}
+
+pub fn line_spacing(value: f32) -> String {
+    let mut label = format!("{value:.2}");
+    if label.ends_with('0') {
+        label.pop();
+    }
+    label
+}
+
 /// Parses a non-negative integer from user input, accepting ASCII or full-width digits
 /// and ignoring commas and spaces.
 pub fn parse_count(s: &str) -> Option<usize> {
@@ -1459,14 +1601,16 @@ pub fn parse_count(s: &str) -> Option<usize> {
         match ch {
             '0'..='9' => digits.push(ch),
             '０'..='９' => digits.push(char::from(b'0' + (ch as u32 - '０' as u32) as u8)),
-            ',' | '、' | '_' | ' ' | '\u{3000}' => {}
+            ',' | '，' | '、' | '_' | ' ' | '\u{3000}' => {}
             _ => return None,
         }
     }
-    if digits.is_empty() {
-        return None;
-    }
-    digits.parse().ok()
+    // Project files store counts as signed TOML integers.
+    digits.parse::<i64>().ok()?.try_into().ok()
+}
+
+pub fn typed_count(s: &str) -> Option<usize> {
+    if s.trim().is_empty() { Some(0) } else { parse_count(s) }
 }
 
 pub fn format_signed_int(n: i64) -> String {
@@ -1626,6 +1770,28 @@ pub fn bar_icon(id: impl Into<ElementId>) -> Button {
     button(id).ghost().w(scale::CONTROL).px_0()
 }
 
+pub fn chip(button: Button, on: bool, cx: &App) -> Div {
+    let c = crate::theme::chrome(cx);
+    let (fill, hover, ink) = match (on, c.eink) {
+        (true, false) => (c.selected, c.selected_hover, c.selected_ink),
+        (true, true) => (c.hover, c.hover, c.fg),
+        (false, _) => (c.selected.opacity(0.0), c.hover, c.muted),
+    };
+    let edge = match (on, c.eink) {
+        (true, true) => Some(c.fg),
+        (true, false) => None,
+        (false, _) => Some(c.border),
+    };
+    let look = ButtonCustomVariant::new(cx)
+        .color(fill)
+        .foreground(ink)
+        .hover(hover)
+        .hover_foreground(if on { ink } else { c.fg })
+        .active(if on { fill } else { c.hover });
+    let button = button.custom(look).h(px(if edge.is_some() { 23.0 } else { 25.0 })).selected(on).toggled(on);
+    div().rounded(px(CONTROL_RADIUS)).when_some(edge, |d, edge| d.border_1().border_color(edge)).child(button)
+}
+
 /// An icon button inside a row or a field, where a whole control would push
 /// the lines apart.
 pub fn mini_icon(id: impl Into<ElementId>) -> Button {
@@ -1636,7 +1802,7 @@ pub fn mini_icon(id: impl Into<ElementId>) -> Button {
 /// that ground. The button's own ink would be lost on it on e-paper.
 pub fn pressed(b: Button, on: bool, cx: &App) -> Button {
     let b = b.selected(on).toggled(on);
-    if on { b.text_color(chosen_ink(&crate::theme::chrome(cx))) } else { b }
+    if on { b.text_color(crate::theme::chrome(cx).selected_ink) } else { b }
 }
 
 pub trait HoverPill {
@@ -1654,7 +1820,6 @@ impl<E: Styled + InteractiveElement> HoverPill for E {
     }
 }
 
-/// The recess a segmented control's segments sit in.
 pub fn segment_track(c: &Chrome) -> Div {
     let track = div().flex().items_center().gap(px(1.0)).rounded(px(CONTROL_RADIUS));
     if c.eink { track.p(px(1.0)).border_1().border_color(c.border) } else { track.p(px(2.0)).bg(c.track) }
@@ -1691,11 +1856,6 @@ pub fn panel_head(c: &Chrome) -> Div {
 
 pub fn panel_name(text: impl Into<SharedString>, cx: &App) -> Div {
     bold(div().ui_panel().min_w_0().truncate(), cx).px_1().child(text.into())
-}
-
-/// Panels share a fixed strip; only the content below it moves.
-pub fn panel_tabs() -> Div {
-    div().flex().h_full().min_w_0()
 }
 
 /// One tab of a side panel: a word over the panel's ink line, and a bar of the
@@ -1769,14 +1929,6 @@ pub fn search_scope(
     segment_track(&c).child(part("search.scope_text", false)).child(part("search.scope_project", true))
 }
 
-pub fn off_ink(c: &Chrome) -> Hsla {
-    c.muted
-}
-
-pub fn chosen_ink(c: &Chrome) -> Hsla {
-    c.selected_ink
-}
-
 /// A value picker drawn as a field: an optional colour dot and the value at
 /// the start, a caret at the end, so it reads as editable beside the inputs.
 pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot: Option<Hsla>, cx: &App) -> Button {
@@ -1806,7 +1958,7 @@ pub fn field_select(id: impl Into<ElementId>, text: impl Into<SharedString>, dot
 
 /// One of several choices as a field that opens a menu, for options too
 /// long to sit side by side as segments.
-pub fn menu_choice<V: 'static, T: Copy + PartialEq + 'static>(
+pub fn menu_choice<V: 'static, T: Clone + PartialEq + 'static>(
     id: &str,
     options: Vec<(T, String)>,
     current: T,
@@ -1814,22 +1966,28 @@ pub fn menu_choice<V: 'static, T: Copy + PartialEq + 'static>(
     on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> gpui_kit::AnyElement {
     let text = options.iter().find(|(v, _)| *v == current).map(|(_, l)| l.clone()).unwrap_or_default();
+    labelled_choice(id, options, (current, text), cx, on)
+}
+
+pub fn labelled_choice<V: 'static, T: Clone + PartialEq + 'static>(
+    id: &str,
+    options: Vec<(T, String)>,
+    (current, text): (T, String),
+    cx: &Context<V>,
+    on: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> gpui_kit::AnyElement {
     let weak = cx.entity().downgrade();
     let field = field_select(SharedString::from(id.to_string()), text, None, cx).dropdown_menu(move |mut menu, _, _| {
         for (v, label) in &options {
-            let (w, on, v) = (weak.clone(), on.clone(), *v);
+            let (w, on, v) = (weak.clone(), on.clone(), v.clone());
             menu = menu.item(PopupMenuItem::new(label.clone()).checked(v == current).on_click(move |_, window, cx| {
-                let _ = w.update(cx, |this, cx| on(this, v, window, cx));
+                let _ = w.update(cx, |this, cx| on(this, v.clone(), window, cx));
             }));
         }
         menu
     });
     // The kit puts the button into a box only as wide as its words.
     div().w_full().min_w_0().child(field).into_any_element()
-}
-
-pub fn label_ink(c: &Chrome) -> Hsla {
-    c.muted
 }
 
 /// The heading over a group of fields: in a side panel, a dialog or the
@@ -1840,7 +1998,24 @@ pub fn section_label(text: impl Into<SharedString>, c: &Chrome) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::capitals_shift;
+    use super::{capitals_shift, line_spacing, parse_count};
+
+    #[test]
+    fn spacing_keeps_half_steps() {
+        assert_eq!(line_spacing(2.15), "2.15");
+        assert_eq!(line_spacing(2.2), "2.2");
+        assert_eq!(line_spacing(2.0), "2.0");
+    }
+
+    #[test]
+    fn counts_accept_japanese_grouping_and_fit_the_project_file() {
+        for input in ["１０，０００", "１０、０００", "10,000"] {
+            assert_eq!(parse_count(input), Some(10000));
+        }
+        for input in ["9999999999999999999", "18446744073709551616", "", "-1"] {
+            assert_eq!(parse_count(input), None);
+        }
+    }
 
     #[test]
     fn a_caps_name_has_as_many_rows_over_its_capitals_as_under_them() {

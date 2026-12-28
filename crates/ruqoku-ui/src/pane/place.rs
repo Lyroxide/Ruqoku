@@ -1,11 +1,10 @@
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::Escape;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
+    AnyElement, App, Context, Empty, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
     StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative,
 };
 
@@ -42,16 +41,11 @@ pub(super) struct Place {
 }
 
 fn chain(p: &Project, id: &ItemId, lang: i18n::Lang) -> Vec<(ItemId, String)> {
-    let mut chain = Vec::new();
-    let mut seen = HashSet::new();
-    let mut at = p.item(id);
-    while let Some(item) = at {
-        if !seen.insert(item.id.clone()) {
-            break;
-        }
-        chain.push((item.id.clone(), display_title(item, lang)));
-        at = item.parent.as_ref().and_then(|parent| p.item(parent));
-    }
+    let mut chain: Vec<_> = std::iter::once(id)
+        .chain(p.ancestors(id))
+        .filter_map(|id| p.item(id))
+        .map(|item| (item.id.clone(), display_title(item, lang)))
+        .collect();
     chain.reverse();
     chain
 }
@@ -77,7 +71,7 @@ impl Place {
                 }
             });
         }
-        let name = lang.t_args("pane.n_gathered", &[("n", &i18n::format_int(ids.len()))]);
+        let name = lang.t_args("tree.n_items", &[("n", &i18n::format_int(ids.len()))]);
         Place { ups: Self::below_root(common.unwrap_or_default()), name, item: None }
     }
 
@@ -217,7 +211,7 @@ impl Pane {
             // is let through would move the window.
             .when(!self.detached, |d| {
                 d.on_mouse_down(MouseButton::Left, widgets::keep_focus_on_press)
-                    .on_drag(DraggedPane(cx.entity_id()), |d, _, _, cx| cx.new(|_| *d))
+                    .on_drag(DraggedPane(cx.entity_id()), |_, _, _, cx| cx.new(|_| Empty))
             });
         let field = div()
             .id("pane-path")
@@ -273,7 +267,7 @@ fn own_menu(pane: &Entity<Pane>, item: &ItemId, menu: PopupMenu, cx: &mut Contex
         let label = lang.t(if lock { "tree.lock" } else { "tree.unlock" });
         menu = menu.item(widgets::menu_item(label, "ruqoku::ToggleLockDocument", cx).on_click(act(
             &weak,
-            move |p, _, cx| p.set_item_lock(&ids, lock, cx),
+            move |p, _, cx| p.set_meta(&ids, MetaChange::Locked(lock), cx),
         )));
     }
     menu = menu
@@ -294,7 +288,7 @@ fn own_menu(pane: &Entity<Pane>, item: &ItemId, menu: PopupMenu, cx: &mut Contex
     }
     if !root {
         menu = menu.item(
-            widgets::menu_item(lang.t("tree.duplicate"), "ruqoku::Duplicate", cx)
+            widgets::menu_item(lang.t("cmd.duplicate"), "ruqoku::Duplicate", cx)
                 .disabled(p.duplicate_plan(std::slice::from_ref(item)).is_err())
                 .on_click(run(TreeCommand::Duplicate)),
         );
@@ -307,8 +301,8 @@ fn own_menu(pane: &Entity<Pane>, item: &ItemId, menu: PopupMenu, cx: &mut Contex
 }
 
 impl Pane {
-    pub(super) fn set_item_lock(&mut self, items: &[ItemId], locked: bool, cx: &mut Context<Self>) {
-        let done = self.project.update(cx, |p, cx| p.command(cx, |s| s.set_meta(items, MetaChange::Locked(locked))));
+    pub(super) fn set_meta(&self, items: &[ItemId], change: MetaChange, cx: &mut Context<Self>) {
+        let done = self.project.update(cx, |p, cx| p.command(cx, |s| s.set_meta(items, change)));
         if let Err(e) = done {
             self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));
         }

@@ -1,10 +1,3 @@
-//! The interface's one scale of text, icon and control sizes. The
-//! chrome takes every size from here, so a label reads the same wherever it
-//! sits, and nothing is smaller than [`SMALL`]. A test in `ruqoku-ui` reads
-//! the sources and fails on a size set any other way. The editor's text has
-//! its own sizes, as do pictures of a page, such as a preset's
-//! thumbnail.
-
 use gpui_kit::{Pixels, Styled, px};
 
 /// The floor: a count beside a name, a key cap, a day in a calendar.
@@ -31,8 +24,6 @@ pub const HEADING: Pixels = px(20.0);
 
 pub const ARTICLE_TITLE: Pixels = px(26.0);
 
-pub const KEY: Pixels = COUNT;
-
 /// The height of every control, in a bar, a row or a form: a button, a
 /// field, a dropdown, a segmented control's track. Even, so it centres on a
 /// whole pixel.
@@ -58,10 +49,6 @@ pub trait TypeScale: Styled + Sized {
 
     fn ui_body(self) -> Self {
         self.text_size(BODY)
-    }
-
-    fn ui_key(self) -> Self {
-        self.text_size(KEY)
     }
 
     fn ui_title(self) -> Self {

@@ -35,10 +35,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Installs the packages in package-lock.json, builds docs/dist and
-      # uploads it as the Pages artefact. Astro's cache stays off: it keeps
-      # rendered pages, so a page wouldn't pick up a change to the site's own
-      # Markdown plugin.
       - name: Build the site
         uses: withastro/action@v6
         with:

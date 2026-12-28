@@ -118,7 +118,7 @@ impl View {
 }
 
 fn shaped(cx: &mut TestAppContext) -> (u64, u64) {
-    cx.update(|cx| EditorConfig::global(cx).engine().cache_stats())
+    cx.update(|cx| cx.global::<EditorConfig>().engine().cache_stats())
 }
 
 fn cached(cx: &mut TestAppContext, before: (u64, u64)) -> Option<f64> {

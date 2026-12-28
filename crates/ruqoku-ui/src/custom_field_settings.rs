@@ -3,10 +3,10 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{Disableable, IconName, Sizable, Size};
+use gpui_kit::component::{IconName, Sizable, Size};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Role, SharedString, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
@@ -16,18 +16,18 @@ use ruqoku_editor::Translate;
 use crate::popup::{DropdownMenu, PopupMenuItem};
 use crate::project::ProjectModel;
 use crate::scale::{self, TypeScale};
-use crate::settings_page::SettingsPage;
+use crate::settings_page::{NameField, SettingsPage, move_buttons, sync_color};
 use crate::theme::{Chrome, chrome, parse_hex, to_hex};
-use crate::widgets::{self, Confirm, IconButton};
 use crate::widgets::Named;
+use crate::widgets::{self, Confirm, IconButton};
 
 struct FieldRow {
-    name: Entity<InputState>,
+    name: NameField,
     _subs: Vec<Subscription>,
 }
 
 struct OptionRow {
-    name: Entity<InputState>,
+    name: NameField,
     color: Entity<ColorPickerState>,
     _subs: Vec<Subscription>,
 }
@@ -37,7 +37,7 @@ fn option_error_key(field_id: &str, opt_id: &str) -> String {
 }
 
 pub struct CustomFieldSettings {
-    project: WeakEntity<ProjectModel>,
+    project: Entity<ProjectModel>,
     field_rows: HashMap<String, FieldRow>,
     option_rows: HashMap<(String, String), OptionRow>,
     error: Option<(String, &'static str)>,
@@ -51,7 +51,7 @@ impl CustomFieldSettings {
             cx.notify();
         })];
         let mut this = CustomFieldSettings {
-            project: project.downgrade(),
+            project: project.clone(),
             field_rows: HashMap::new(),
             option_rows: HashMap::new(),
             error: None,
@@ -62,11 +62,11 @@ impl CustomFieldSettings {
     }
 
     pub fn field_name_input(&self, id: &str) -> Option<Entity<InputState>> {
-        self.field_rows.get(id).map(|r| r.name.clone())
+        self.field_rows.get(id).map(|r| r.name.input.clone())
     }
 
     pub fn option_name_input(&self, field_id: &str, opt_id: &str) -> Option<Entity<InputState>> {
-        self.option_rows.get(&(field_id.to_string(), opt_id.to_string())).map(|r| r.name.clone())
+        self.option_rows.get(&(field_id.to_string(), opt_id.to_string())).map(|r| r.name.input.clone())
     }
 
     pub fn error(&self, cx: &App) -> Option<String> {
@@ -85,33 +85,30 @@ impl CustomFieldSettings {
     }
 
     fn sync_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let fields: Vec<CustomField> = project.read(cx).project().manifest().custom_fields.clone();
+        let fields: Vec<CustomField> = self.project.read(cx).project().manifest().custom_fields.clone();
 
         let mut live_fields = HashSet::new();
         let mut live_options = HashSet::new();
-        let mut missing_fields = Vec::new();
-        let mut missing_options = Vec::new();
-        let mut color_syncs = Vec::new();
-
         for field in &fields {
             live_fields.insert(field.id.clone());
-            if !self.field_rows.contains_key(&field.id) {
-                missing_fields.push((field.id.clone(), field.name.clone()));
+            if let Some(row) = self.field_rows.get_mut(&field.id) {
+                row.name.follow(&field.name, window, cx);
+            } else {
+                let row = self.make_field_row(&field.id, field.name.clone(), window, cx);
+                self.field_rows.insert(field.id.clone(), row);
             }
-            if let CustomFieldKind::Choice(options) = &field.kind {
-                for opt in options {
-                    let key = (field.id.clone(), opt.id.clone());
-                    live_options.insert(key.clone());
-                    if let Some(existing) = self.option_rows.get(&key) {
-                        color_syncs.push((existing.color.clone(), opt.color.clone()));
-                    } else {
-                        missing_options.push((field.id.clone(), opt.id.clone(), opt.name.clone(), opt.color.clone()));
-                    }
+            for opt in field.kind.options() {
+                let key = (field.id.clone(), opt.id.clone());
+                if let Some(row) = self.option_rows.get_mut(&key) {
+                    row.name.follow(&opt.name, window, cx);
+                    sync_color(&row.color, opt.color.as_deref(), window, cx);
+                } else {
+                    let row = self.make_option_row(&field.id, &opt.id, opt.name.clone(), opt.color.clone(), window, cx);
+                    self.option_rows.insert(key.clone(), row);
                 }
+                live_options.insert(key);
             }
         }
-
         self.field_rows.retain(|id, _| live_fields.contains(id));
         self.option_rows.retain(|k, _| live_options.contains(k));
         if self.error.as_ref().is_some_and(|(target, _)| match target.split_once('/') {
@@ -119,29 +116,6 @@ impl CustomFieldSettings {
             None => !live_fields.contains(target),
         }) {
             self.error = None;
-        }
-
-        for (id, name) in missing_fields {
-            let row = self.make_field_row(&id, name, window, cx);
-            self.field_rows.insert(id, row);
-        }
-        for (field_id, opt_id, name, color) in missing_options {
-            let row = self.make_option_row(&field_id, &opt_id, name, color, window, cx);
-            self.option_rows.insert((field_id, opt_id), row);
-        }
-        for (picker, opt_color) in color_syncs {
-            match opt_color.as_deref().and_then(|hex| parse_hex(hex).map(|h| (hex, h))) {
-                Some((hex, hsla)) => {
-                    if !picker.read(cx).value().map(to_hex).is_some_and(|cur| cur.eq_ignore_ascii_case(hex)) {
-                        picker.update(cx, |s, cx| s.set_value(hsla, window, cx));
-                    }
-                }
-                None => {
-                    if picker.read(cx).value().is_some() {
-                        picker.update(cx, |s, cx| s.clear_value(window, cx));
-                    }
-                }
-            }
         }
     }
 
@@ -153,7 +127,7 @@ impl CustomFieldSettings {
                 this.commit_field_name(&owned, window, cx);
             }
         })];
-        FieldRow { name: input, _subs: subs }
+        FieldRow { name: NameField::new(input, cx), _subs: subs }
     }
 
     fn make_option_row(
@@ -184,75 +158,46 @@ impl CustomFieldSettings {
             let ColorPickerEvent::Change(c) = ev;
             this.recolor_option(&f_color, &o_color, *c, cx);
         }));
-        OptionRow { name: input, color: color_state, _subs: subs }
+        OptionRow { name: NameField::new(input, cx), color: color_state, _subs: subs }
     }
 
     pub fn add_field(&mut self, kind: CustomFieldType, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
-        let project = self.project.upgrade()?;
         let base = cx.t("settings.new_custom_field");
-        let res = project.update(cx, |p, cx| {
+        let res = self.project.update(cx, |p, cx| {
             let name = p.project().manifest().fresh_custom_field_name(&base);
             p.values(cx, |p| p.add_custom_field(&name, kind))
         });
         let Ok(id) = res else { return None };
         self.sync_rows(window, cx);
         if let Some(input) = self.field_name_input(&id) {
-            input.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.select_all(window, cx);
-            });
+            widgets::focus_all(&input, window, cx);
         }
-        cx.notify();
         Some(id)
     }
 
     pub fn commit_field_name(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(project), Some(row)) = (self.project.upgrade(), self.field_rows.get(id)) else {
+        let Some(row) = self.field_rows.get_mut(id) else { return };
+        let Some(now) = self.project.read(cx).project().manifest().custom_field(id).map(|f| f.name.clone()) else {
             return;
         };
-        let input = row.name.clone();
-        let raw = input.read(cx).value().to_string();
-        let typed = raw.trim().to_string();
-        let Some(now) = project.read(cx).project().manifest().custom_field(id).map(|f| f.name.clone()) else {
-            return;
-        };
-        if raw == now || typed == now {
-            if raw != now {
-                input.update(cx, |s, cx| s.set_value(now, window, cx));
-            }
-            self.clear_error(id);
-            return;
-        }
-        match project.update(cx, |p, cx| p.values(cx, |p| p.rename_custom_field(id, &typed))) {
-            Ok(()) => {
-                if raw != typed {
-                    input.update(cx, |s, cx| s.set_value(typed, window, cx));
-                }
-                self.clear_error(id);
-            }
-            Err(e) => {
-                input.update(cx, |s, cx| s.set_value(now, window, cx));
-                match e {
-                    StoreError::EmptyName => self.clear_error(id),
-                    e => self.error = Some((id.to_string(), e.key())),
-                }
-            }
+        match row.name.commit(&now, window, cx, |typed, cx| {
+            self.project.update(cx, |p, cx| p.values(cx, |p| p.rename_custom_field(id, typed)))
+        }) {
+            Ok(()) | Err(StoreError::EmptyName) => self.clear_error(id),
+            Err(e) => self.error = Some((id.to_owned(), e.key())),
         }
         cx.notify();
     }
 
     pub fn shift_field(&mut self, id: &str, by: isize, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let at = project.read(cx).project().manifest().custom_fields.iter().position(|f| f.id == id);
+        let at = self.project.read(cx).project().manifest().custom_fields.iter().position(|f| f.id == id);
         let Some(to) = at.and_then(|at| at.checked_add_signed(by)) else { return };
-        let _ = project.update(cx, |p, cx| p.values(cx, |p| p.move_custom_field(id, to)));
-        cx.notify();
+        let _ = self.project.update(cx, |p, cx| p.values(cx, |p| p.move_custom_field(id, to)));
     }
 
     pub fn delete_field(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let p = project.read(cx).project();
-        let users = p.custom_field_usage().get(&id).copied().unwrap_or(0);
+        let p = self.project.read(cx).project();
+        let users = p.custom_field_usage(&id);
         let Some(name) = p.manifest().custom_field(&id).map(|f| f.name.clone()) else { return };
         if users == 0 {
             self.remove_field(&id, cx);
@@ -262,27 +207,19 @@ impl CustomFieldSettings {
         let msg = lang.t_args("settings.delete_value", &[("name", &name)]);
         let detail = lang.t_args("settings.delete_custom_field_detail", &[("n", &i18n::format_int(users))]);
         let confirmed = widgets::confirm(Confirm::Destroy, &msg, Some(&detail), "inspector.delete", window, cx);
-        cx.spawn(async move |this, cx| {
-            if confirmed.await {
-                let _ = this.update(cx, |this: &mut Self, cx| this.remove_field(&id, cx));
-            }
-        })
-        .detach();
+        widgets::once_confirmed(confirmed, cx, move |this, cx| this.remove_field(&id, cx));
     }
 
     fn remove_field(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        match project.update(cx, |p, cx| p.values(cx, |p| p.remove_custom_field(id))) {
+        match self.project.update(cx, |p, cx| p.values(cx, |p| p.remove_custom_field(id))) {
             Ok(()) => self.clear_error(id),
             Err(e) => self.error = Some((id.to_string(), e.key())),
         }
-        cx.notify();
     }
 
     pub fn add_option(&mut self, field_id: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
-        let project = self.project.upgrade()?;
         let base = cx.t("settings.new_option");
-        let res = project.update(cx, |p, cx| {
+        let res = self.project.update(cx, |p, cx| {
             let m = p.project().manifest();
             let name = m.fresh_choice_option_name(field_id, &base);
             let color = m.fresh_choice_option_color(field_id);
@@ -291,24 +228,16 @@ impl CustomFieldSettings {
         let Ok(opt_id) = res else { return None };
         self.sync_rows(window, cx);
         if let Some(input) = self.option_name_input(field_id, &opt_id) {
-            input.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.select_all(window, cx);
-            });
+            widgets::focus_all(&input, window, cx);
         }
-        cx.notify();
         Some(opt_id)
     }
 
     pub fn commit_option_name(&mut self, field_id: &str, opt_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let key = (field_id.to_string(), opt_id.to_string());
-        let (Some(project), Some(row)) = (self.project.upgrade(), self.option_rows.get(&key)) else {
-            return;
-        };
-        let input = row.name.clone();
-        let raw = input.read(cx).value().to_string();
-        let typed = raw.trim().to_string();
-        let Some(now) = project
+        let Some(row) = self.option_rows.get_mut(&key) else { return };
+        let Some(now) = self
+            .project
             .read(cx)
             .project()
             .manifest()
@@ -319,65 +248,47 @@ impl CustomFieldSettings {
             return;
         };
         let err_key = option_error_key(field_id, opt_id);
-        if raw == now || typed == now {
-            if raw != now {
-                input.update(cx, |s, cx| s.set_value(now, window, cx));
-            }
-            self.clear_error(&err_key);
-            return;
-        }
-        match project.update(cx, |p, cx| p.values(cx, |p| p.rename_choice_option(field_id, opt_id, &typed))) {
-            Ok(()) => {
-                if raw != typed {
-                    input.update(cx, |s, cx| s.set_value(typed, window, cx));
-                }
-                self.clear_error(&err_key);
-            }
-            Err(e) => {
-                input.update(cx, |s, cx| s.set_value(now, window, cx));
-                match e {
-                    StoreError::EmptyName => self.clear_error(&err_key),
-                    e => self.error = Some((err_key, e.key())),
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    pub fn recolor_option(&mut self, field_id: &str, opt_id: &str, color: Option<Hsla>, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let hex = color.map(to_hex);
-        let err_key = option_error_key(field_id, opt_id);
-        match project.update(cx, |p, cx| p.values(cx, |p| p.recolor_choice_option(field_id, opt_id, hex.as_deref()))) {
-            Ok(()) => self.clear_error(&err_key),
+        match row.name.commit(&now, window, cx, |typed, cx| {
+            self.project.update(cx, |p, cx| p.values(cx, |p| p.rename_choice_option(field_id, opt_id, typed)))
+        }) {
+            Ok(()) | Err(StoreError::EmptyName) => self.clear_error(&err_key),
             Err(e) => self.error = Some((err_key, e.key())),
         }
         cx.notify();
     }
 
+    pub fn recolor_option(&mut self, field_id: &str, opt_id: &str, color: Option<Hsla>, cx: &mut Context<Self>) {
+        let hex = color.map(to_hex);
+        let err_key = option_error_key(field_id, opt_id);
+        match self
+            .project
+            .update(cx, |p, cx| p.values(cx, |p| p.recolor_choice_option(field_id, opt_id, hex.as_deref())))
+        {
+            Ok(()) => self.clear_error(&err_key),
+            Err(e) => self.error = Some((err_key, e.key())),
+        }
+    }
+
     pub fn set_default_option_color(&mut self, field_id: &str, opt_id: &str, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let fresh = project.read(cx).project().manifest().fresh_choice_option_color(field_id);
+        let fresh = self.project.read(cx).project().manifest().fresh_choice_option_color(field_id);
         self.recolor_option(field_id, opt_id, parse_hex(fresh), cx);
     }
 
     pub fn shift_option(&mut self, field_id: &str, opt_id: &str, by: isize, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let at = project
+        let at = self
+            .project
             .read(cx)
             .project()
             .manifest()
             .custom_field(field_id)
             .and_then(|f| f.kind.options().iter().position(|o| o.id == opt_id));
         let Some(to) = at.and_then(|at| at.checked_add_signed(by)) else { return };
-        let _ = project.update(cx, |p, cx| p.values(cx, |p| p.move_choice_option(field_id, opt_id, to)));
-        cx.notify();
+        let _ = self.project.update(cx, |p, cx| p.values(cx, |p| p.move_choice_option(field_id, opt_id, to)));
     }
 
     pub fn delete_option(&mut self, field_id: String, opt_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let p = project.read(cx).project();
-        let users = p.choice_option_usage(&field_id).get(&opt_id).copied().unwrap_or(0);
+        let p = self.project.read(cx).project();
+        let users = p.choice_option_usage(&field_id, &opt_id);
         let Some(name) = p.manifest().custom_field(&field_id).and_then(|f| f.option(&opt_id)).map(|o| o.name.clone())
         else {
             return;
@@ -390,22 +301,15 @@ impl CustomFieldSettings {
         let msg = lang.t_args("settings.delete_value", &[("name", &name)]);
         let detail = lang.t_args("settings.delete_detail", &[("n", &i18n::format_int(users))]);
         let confirmed = widgets::confirm(Confirm::Destroy, &msg, Some(&detail), "inspector.delete", window, cx);
-        cx.spawn(async move |this, cx| {
-            if confirmed.await {
-                let _ = this.update(cx, |this: &mut Self, cx| this.remove_option(&field_id, &opt_id, cx));
-            }
-        })
-        .detach();
+        widgets::once_confirmed(confirmed, cx, move |this, cx| this.remove_option(&field_id, &opt_id, cx));
     }
 
     fn remove_option(&mut self, field_id: &str, opt_id: &str, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
         let err_key = option_error_key(field_id, opt_id);
-        match project.update(cx, |p, cx| p.values(cx, |p| p.remove_choice_option(field_id, opt_id))) {
+        match self.project.update(cx, |p, cx| p.values(cx, |p| p.remove_choice_option(field_id, opt_id))) {
             Ok(()) => self.clear_error(&err_key),
             Err(e) => self.error = Some((err_key, e.key())),
         }
-        cx.notify();
     }
 
     fn clear_error(&mut self, target: &str) {
@@ -460,33 +364,20 @@ impl CustomFieldSettings {
             );
         }
 
-        let (f_up, o_up) = (field_id.to_string(), opt.id.clone());
-        let (f_down, o_down) = (field_id.to_string(), opt.id.clone());
+        let (field, option) = (field_id.to_owned(), opt.id.clone());
         let (f_del, o_del) = (field_id.to_string(), opt.id.clone());
         line = line
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(SettingsPage::field(&row.name).aria_label(lang.t("settings.option_name"))),
+                    .child(widgets::input(&row.name.input).aria_label(lang.t("settings.option_name"))),
             )
-            // At the icon pitch, as every run of icon buttons is.
             .child(
                 widgets::icon_run()
-                    .child(
-                        widgets::button(key("up"))
-                            .ghost()
-                            .disabled(index == 0)
-                            .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_up, &o_up, -1, cx)))
-                            .icon_tip(IconName::ArrowUp, lang.t("settings.move_up")),
-                    )
-                    .child(
-                        widgets::button(key("down"))
-                            .ghost()
-                            .disabled(index + 1 == options.len())
-                            .on_click(cx.listener(move |this, _, _, cx| this.shift_option(&f_down, &o_down, 1, cx)))
-                            .icon_tip(IconName::ArrowDown, lang.t("settings.move_down")),
-                    )
+                    .children(move_buttons([key("up"), key("down")], index, options.len(), cx, move |this, by, cx| {
+                        this.shift_option(&field, &option, by, cx);
+                    }))
                     .child(
                         widgets::button(key("delete"))
                             .ghost()
@@ -515,7 +406,7 @@ impl CustomFieldSettings {
             return div().into_any_element();
         };
         let key = |what: &str| SharedString::from(format!("cf-{what}-{}", field.id));
-        let (up, down, del) = (field.id.clone(), field.id.clone(), field.id.clone());
+        let (moving, del) = (field.id.clone(), field.id.clone());
 
         let badge = div()
             .flex_none()
@@ -533,25 +424,14 @@ impl CustomFieldSettings {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(SettingsPage::field(&row.name).aria_label(lang.t("settings.custom_field_name"))),
+                    .child(widgets::input(&row.name.input).aria_label(lang.t("settings.field_title"))),
             )
             .child(badge)
             .child(
                 widgets::icon_run()
-                    .child(
-                        widgets::button(key("up"))
-                            .ghost()
-                            .disabled(index == 0)
-                            .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&up, -1, cx)))
-                            .icon_tip(IconName::ArrowUp, lang.t("settings.move_up")),
-                    )
-                    .child(
-                        widgets::button(key("down"))
-                            .ghost()
-                            .disabled(index + 1 == fields.len())
-                            .on_click(cx.listener(move |this, _, _, cx| this.shift_field(&down, 1, cx)))
-                            .icon_tip(IconName::ArrowDown, lang.t("settings.move_down")),
-                    )
+                    .children(move_buttons([key("up"), key("down")], index, fields.len(), cx, move |this, by, cx| {
+                        this.shift_field(&moving, by, cx);
+                    }))
                     .child(
                         widgets::button(key("delete"))
                             .ghost()
@@ -607,10 +487,7 @@ impl Render for CustomFieldSettings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let Some(project) = self.project.upgrade() else {
-            return div().into_any_element();
-        };
-        let fields: Vec<CustomField> = project.read(cx).project().manifest().custom_fields.clone();
+        let fields: Vec<CustomField> = self.project.read(cx).project().manifest().custom_fields.clone();
         let title = lang.t("settings.custom_fields");
         let mut out: Vec<AnyElement> = Vec::new();
         if fields.is_empty() {

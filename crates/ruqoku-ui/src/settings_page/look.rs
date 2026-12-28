@@ -8,7 +8,7 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Hsla, IntoElement, KeyDownEvent, ParentElement, Role, SharedString, Styled, Toggled,
+    AnyElement, App, Context, Hsla, IntoElement, KeyDownEvent, ParentElement, Role, SharedString, Styled,
     WeakFocusHandle, Window, div, prelude::*, px, transparent_black,
 };
 use ruqoku_core::i18n::Lang;
@@ -45,10 +45,6 @@ impl Look {
     pub(super) fn is_open(&self) -> bool {
         self.open.is_some()
     }
-}
-
-fn on(chosen: bool) -> Toggled {
-    if chosen { Toggled::True } else { Toggled::False }
 }
 
 fn name(theme: &Theme, lang: Lang) -> String {
@@ -225,7 +221,7 @@ impl SettingsPage {
             .gap(px(14.0));
         for (i, (choice, key, note, whole, rest)) in schemes.into_iter().enumerate() {
             let chosen = s.theme == choice;
-            let (edge, firm) = (if chosen { c.primary } else { c.card_edge }, c.field_edge);
+            let (edge, firm) = (if chosen { c.primary } else { c.border }, c.field_edge);
             let label = lang.t(key);
             let words = div()
                 .pt(px(8.0))
@@ -242,7 +238,7 @@ impl SettingsPage {
                     .debug_selector(move || format!("scheme-{i}"))
                     .role(Role::RadioButton)
                     .aria_label(label)
-                    .aria_toggled(on(chosen))
+                    .aria_toggled(chosen.into())
                     .tab_index(0)
                     .cursor_pointer()
                     .min_w_0()
@@ -250,7 +246,7 @@ impl SettingsPage {
                     .border_2()
                     .border_color(edge)
                     .when(!chosen, |d| d.border_1().p(px(1.0)))
-                    .bg(c.card)
+                    .bg(c.raised)
                     .when(!chosen, |d| d.hover(move |d| d.border_color(firm)))
                     .focus_visible({
                         let ring = c.accent_text;
@@ -362,8 +358,8 @@ impl SettingsPage {
             .pb(px(5.0))
             .rounded(px(5.0))
             .border_1()
-            .border_color(c.card_edge)
-            .bg(c.card)
+            .border_color(c.border)
+            .bg(c.raised)
             .child(volumes)
             .child(foot)
             .into_any_element()
@@ -387,7 +383,7 @@ impl SettingsPage {
                 .size(px(25.0))
                 .rounded_full()
                 .border_2()
-                .border_color(c.card)
+                .border_color(c.raised)
                 .bg(c.primary)
                 .text_color(c.on_primary)
                 .flex()
@@ -402,7 +398,7 @@ impl SettingsPage {
             .group(group)
             .role(Role::Button)
             .aria_label(label)
-            .aria_toggled(on(worn))
+            .aria_toggled(worn.into())
             .relative()
             .flex_none()
             .m(px(-5.0))
@@ -444,7 +440,7 @@ impl SettingsPage {
                     .debug_selector(|| "accent-0".into())
                     .role(Role::RadioButton)
                     .aria_label(lang.t("accent.theme"))
-                    .aria_toggled(on(own))
+                    .aria_toggled(own.into())
                     .tab_index(0)
                     .h(scale::SEGMENT)
                     .mr(px(4.0))
@@ -475,7 +471,7 @@ impl SettingsPage {
                     .debug_selector(move || selector)
                     .role(Role::RadioButton)
                     .aria_label(lang.t(accent.key()))
-                    .aria_toggled(on(chosen))
+                    .aria_toggled(chosen.into())
                     .tab_index(0)
                     .p(px(2.0))
                     .rounded_full()
@@ -534,7 +530,7 @@ pub(crate) fn shelf(cx: &mut App) -> AnyElement {
                 .debug_selector(move || selector)
                 .role(Role::RadioButton)
                 .aria_label(shown)
-                .aria_toggled(on(chosen))
+                .aria_toggled(chosen.into())
                 .tab_index(0)
                 .w(px(50.0))
                 .p(px(1.0))

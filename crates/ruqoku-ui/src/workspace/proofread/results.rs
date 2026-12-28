@@ -65,9 +65,7 @@ impl Filter {
     }
 
     fn hits(self, hits: &[Hit]) -> Vec<Hit> {
-        let mut kept: Vec<_> = hits.iter().copied().filter(|h| self.includes(h)).collect();
-        kept.sort_unstable_by_key(location);
-        kept
+        hits.iter().copied().filter(|h| self.includes(h)).collect()
     }
 
     fn includes_run(self, hits: &[Hit]) -> bool {

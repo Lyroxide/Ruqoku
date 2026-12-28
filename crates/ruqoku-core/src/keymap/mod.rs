@@ -39,7 +39,6 @@ pub enum Scope {
     Workspace,
     /// The editor in either writing mode, outside a composition.
     Editor,
-    /// The editor in horizontal writing.
     EditorHorizontal,
     /// The editor in vertical writing, where the arrow keys turn.
     EditorVertical,
@@ -206,7 +205,7 @@ impl Keymap {
         // The user's keys go last: of two bindings that match equally, the
         // framework runs the one added later, so they win over any default
         // they clash with.
-        for command in COMMANDS {
+        for command in COMMANDS.iter().filter(|c| c.available(platform)) {
             for ((scope, _), keys) in user.iter().filter(|((_, id), _)| *id == command.id) {
                 bindings.extend(keys.iter().map(|k| Binding { command, scope: *scope, keys: k.clone(), user: true }));
             }
@@ -233,7 +232,6 @@ impl Keymap {
         if listed.is_empty() { vec![command.scope] } else { listed }
     }
 
-    /// The keys of `command` in `scope`, in order.
     pub fn keys_of(&self, command: &Command, scope: Scope) -> Vec<Keys> {
         self.bindings_for(command.id).filter(|b| b.scope == scope).map(|b| b.keys.clone()).collect()
     }
@@ -302,10 +300,18 @@ impl Keymap {
     }
 
     /// The keys to show for a command, the first that run it. A default whose
-    /// keys the user gave to another command in the same scope does not.
+    /// keys the user reassigned everywhere that default applies does not.
     pub fn shown<'a>(&'a self, id: &'a str) -> Option<&'a Keys> {
         let taken = |b: &Binding| {
-            !b.user && self.bindings.iter().any(|other| other.user && other.scope == b.scope && other.keys == b.keys)
+            !b.user
+                && self.bindings.iter().any(|other| {
+                    other.user
+                        && other.keys == b.keys
+                        && (other.scope == b.scope
+                            || other.scope == Scope::Global
+                            || (other.scope == Scope::Editor
+                                && matches!(b.scope, Scope::EditorHorizontal | Scope::EditorVertical)))
+                })
         };
         self.bindings_for(id).find(|b| !taken(b)).map(|b| &b.keys)
     }

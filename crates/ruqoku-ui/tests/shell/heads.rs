@@ -31,9 +31,7 @@ fn open_with_notes(cx: &mut TestAppContext, f: &Fixture, item: &ItemId) -> Win {
 
 #[gpui::test]
 fn a_note_leads_to_the_panel_and_foreshadowing_to_its_two_ends(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let (planted, _) = plant(&f);
+    let (f, planted, _) = plant(cx);
     let win = open_with_notes(cx, &f, &f.a);
     win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx)));
     let caret = win.caret(cx, 0);
@@ -52,9 +50,7 @@ fn a_note_leads_to_the_panel_and_foreshadowing_to_its_two_ends(cx: &mut TestAppC
 
 #[gpui::test]
 fn a_link_in_the_margin_says_where_it_leads_and_leads_there(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let (_, links) = plant(&f);
+    let (f, _, links) = plant(cx);
     let win = open_with_notes(cx, &f, &f.b);
     VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     let tree = win.a11y(cx);
@@ -67,9 +63,7 @@ fn a_link_in_the_margin_says_where_it_leads_and_leads_there(cx: &mut TestAppCont
 
 #[gpui::test]
 fn the_name_of_a_link_in_the_margin_follows_the_language(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    plant(&f);
+    let (f, _, _) = plant(cx);
     let win = open_with_notes(cx, &f, &f.b);
     VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     assert!(win.a11y(cx).contains("“古い鍵” in A"));

@@ -33,7 +33,7 @@ pub(crate) fn load(path: &str) -> Option<Vec<u8>> {
 fn letter(c: char) -> Option<String> {
     static FONTS: LazyLock<Option<FontRegistry>> = LazyLock::new(FontRegistry::bundled);
     let fonts = FONTS.as_ref()?;
-    let chain = fonts.chain(&FamilyId::Bundled("biz-udgothic".into()), None, 400);
+    let chain = fonts.chain(&FamilyId::Bundled("biz-udgothic".into()), 400);
     let (face, glyph) = chain.into_iter().find_map(|id| {
         let face = fonts.face(id);
         let glyph = face.glyph_for(c)?;

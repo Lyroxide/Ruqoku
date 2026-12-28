@@ -9,7 +9,7 @@ description: Windows、macOS、Linux 用の鏤刻をダウンロードするか�
 |---|---|
 | Windows 10・11（x64） | `ruqoku-<バージョン>-windows-x86_64-setup.exe` は、ログイン中のユーザーだけにインストールするもので、管理者権限は要りません。`.zip` は展開した場所でそのまま使えます。 |
 | macOS 11以降（Appleシリコン・Intel） | `ruqoku-<バージョン>-macos-universal.dmg`。鏤刻を「アプリケーション」にドラッグします。 |
-| Linux（x86-64） | `ruqoku-<バージョン>-linux-x86_64.AppImage` に実行権限を付けて起動します。`.tar.gz` の中の `install.sh` は `~/.local` にインストールします。Arch Linux では AUR の [`ruqoku`](https://aur.archlinux.org/packages/ruqoku) か [`ruqoku-bin`](https://aur.archlinux.org/packages/ruqoku-bin) を使えます。 |
+| Linux（x86-64） | `ruqoku-<バージョン>-linux-x86_64.AppImage` に実行権限を付けて起動します。`.tar.gz` の中の `install.sh` は `~/.local` にインストールします。`~/.local/bin` が `PATH` に含まれていなくても、アプリケーションメニューから起動できます。 |
 
 各リリースの `SHA256SUMS.txt` に SHA-256 チェックサムがあります。
 
@@ -23,6 +23,8 @@ description: Windows、macOS、Linux 用の鏤刻をダウンロードするか�
 ## Linux で必要なもの
 
 Wayland か X11 のセッション、動作する Vulkan ドライバ、`libxkbcommon-x11`（ほとんどのデスクトップに入っています）が必要です。AppImage は FUSE を使います。FUSE がない場合は `--appimage-extract-and-run` を付けて起動してください。
+
+ファイル選択画面には `xdg-desktop-portal` と、ファイル選択機能を提供するバックエンドが必要です。お使いのデスクトップにこの機能がない場合は `xdg-desktop-portal-gtk` をインストールし、ログインし直してください。
 
 ## はじめかた
 

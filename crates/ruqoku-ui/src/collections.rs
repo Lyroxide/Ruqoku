@@ -10,19 +10,19 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Point, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
     UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 
 use ruqoku_core::collections::{
-    CollectionKind, CollectionRef, CustomRuleOp, KeywordsRuleOp, KindRuleOp, LocationRuleOp, MatchMode,
-    NumCompareOp, RefRuleOp, Rule, TargetRuleOp, TextRuleField, TextRuleOp, TimeRuleField, TimeRuleOp, drop_order,
+    CollectionKind, CollectionRef, CustomRuleOp, KeywordsRuleOp, KindRuleOp, LocationRuleOp, MatchMode, NumCompareOp,
+    RefRuleOp, Rule, TargetRuleOp, TextRuleField, TextRuleOp, TimeRuleField, TimeRuleOp, non_trash_items,
 };
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{
-    CustomFieldKind, CustomNumber, ItemId, ItemKind, Manifest, Project, StoreError, display_title,
+    CustomFieldKind, CustomNumber, DropAt, ItemId, ItemKind, Manifest, Project, StoreError, display_title,
 };
 use ruqoku_core::timestamp::{self, Timestamp};
 use ruqoku_core::util;
@@ -55,17 +55,15 @@ pub enum CollectionsEvent {
     Reveal(ItemId),
     OpenItem { item: ItemId, focus: bool },
     OpenInNext(ItemId),
-    OpenCollection { collection: CollectionRef, view: Option<ViewKind> },
+    OpenCollection { collection: CollectionRef, view: ViewKind },
     SelectionChanged,
+    SelectionPruned,
     FormClosed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RuleField {
-    Title,
-    Text,
-    Synopsis,
-    Notes,
+    Text(TextRuleField),
     Label,
     Status,
     Keywords,
@@ -73,8 +71,7 @@ enum RuleField {
     Kind,
     Characters,
     Target,
-    Created,
-    Modified,
+    Time(TimeRuleField),
     Location,
     IncludeInExport,
     Custom(String),
@@ -177,16 +174,16 @@ impl CollectionsPanel {
                 cx.notify();
             }),
             cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| match ev {
-                ProjectEvent::TextChanged(..)
-                | ProjectEvent::Counted
-                | ProjectEvent::PlainChanged(..)
-                | ProjectEvent::PlainSaved(_) => {
-                    if let ProjectEvent::PlainChanged(id, ruqoku_core::project::TextKind::Notes, text) = ev {
-                        this.art.notes_changed(id, text);
+                ProjectEvent::PlainChanged(id, ruqoku_core::project::TextKind::Notes, text) => {
+                    this.art.notes_changed(id, text);
+                }
+                ProjectEvent::TextChanged(..) => {
+                    if this.selected == CollectionRef::RecentlyEdited {
+                        this.reconcile_selection(cx);
                     }
-                    this.reconcile_selection(cx);
                     cx.notify();
                 }
+                ProjectEvent::Counted => cx.notify(),
                 _ => {}
             }),
             cx.observe_global::<EditorConfig>(|_, cx| cx.notify()),
@@ -214,6 +211,10 @@ impl CollectionsPanel {
     }
 
     pub fn select_collection(&mut self, col: CollectionRef, cx: &mut Context<Self>) {
+        self.switch_collection(col, CollectionsEvent::SelectionChanged, cx);
+    }
+
+    fn switch_collection(&mut self, col: CollectionRef, event: CollectionsEvent, cx: &mut Context<Self>) {
         self.reveal_selected = true;
         if self.selected != col {
             self.selected = col;
@@ -222,7 +223,7 @@ impl CollectionsPanel {
             self.member_anchor = None;
             self.member_drop = None;
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-            cx.emit(CollectionsEvent::SelectionChanged);
+            cx.emit(event);
         }
         cx.notify();
     }
@@ -248,21 +249,25 @@ impl CollectionsPanel {
         if let CollectionRef::User(id) = &self.selected
             && self.project.read(cx).project().collection(id).is_none()
         {
-            self.selected = CollectionRef::RecentlyEdited;
-            self.member_selection.clear();
-            self.member_cursor = None;
-            self.member_anchor = None;
-            cx.emit(CollectionsEvent::SelectionChanged);
+            self.switch_collection(CollectionRef::RecentlyEdited, CollectionsEvent::SelectionPruned, cx);
             return;
         }
+        if self.member_cursor.is_none() && self.member_selection.is_empty() {
+            return;
+        }
+        let members: std::collections::HashSet<_> = self.members(cx).into_iter().collect();
         let p = self.project.read(cx).project();
+        let visible = |id: &ItemId| members.contains(id) && p.is_collectible(id);
         let before = self.member_selection.len();
-        self.member_selection.retain(|id| p.item(id).is_some() && !p.in_trash(id));
-        if self.member_cursor.as_ref().is_some_and(|id| !self.member_selection.contains(id)) {
+        self.member_selection.retain(visible);
+        if !self.member_cursor.as_ref().is_some_and(visible) {
             self.member_cursor = self.member_selection.first().cloned();
         }
+        if !self.member_anchor.as_ref().is_some_and(visible) {
+            self.member_anchor.clone_from(&self.member_cursor);
+        }
         if self.member_selection.len() != before {
-            cx.emit(CollectionsEvent::SelectionChanged);
+            cx.emit(CollectionsEvent::SelectionPruned);
         }
     }
 
@@ -303,10 +308,7 @@ impl CollectionsPanel {
                 this.save_edit(cx);
             }
         })];
-        name.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
+        widgets::focus_all(&name, window, cx);
         let kind = match kind {
             CollectionKind::Manual { .. } => CollectionEditorKind::Manual,
             CollectionKind::Rules { match_mode, rules } => {
@@ -368,9 +370,7 @@ impl CollectionsPanel {
             }
         };
         let color = ed.color.clone();
-        let existing_id = ed.id.clone();
-
-        let res = match existing_id {
+        let res = match ed.id.clone() {
             Some(id) => self
                 .project
                 .update(cx, |p, cx| p.update_collection(&id, &name, color, kind, cx))
@@ -384,9 +384,7 @@ impl CollectionsPanel {
                 true
             }
             Err(e) => {
-                if let Some(ed) = self.editing.as_mut() {
-                    ed.error = Some(e.key());
-                }
+                ed.error = Some(e.key());
                 cx.notify();
                 false
             }
@@ -400,12 +398,7 @@ impl CollectionsPanel {
         let detail = lang.t("collection.delete_detail");
         let confirmed = widgets::confirm(Confirm::Destroy, &msg, Some(&detail), "inspector.delete", window, cx);
         let id = id.to_string();
-        cx.spawn(async move |this, cx| {
-            if confirmed.await {
-                let _ = this.update(cx, |this: &mut Self, cx| this.remove_collection(&id, &name, cx));
-            }
-        })
-        .detach();
+        widgets::once_confirmed(confirmed, cx, move |this, cx| this.remove_collection(&id, &name, cx));
     }
 
     fn remove_collection(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
@@ -426,19 +419,7 @@ impl CollectionsPanel {
     }
 
     pub fn drop_on_collection(&mut self, col_id: &str, items: &[ItemId], cx: &mut Context<Self>) {
-        let name = self.project.read(cx).project().collection(col_id).map(|c| c.name.clone()).unwrap_or_default();
-        match self.project.update(cx, |p, cx| p.add_to_collection(col_id, items, cx)) {
-            Ok(0) => {
-                let msg = cx.t_args("collection.already_in", &[("name", &name)]);
-                self.notices.update(cx, |n, cx| n.text(msg, cx));
-            }
-            Ok(n) => {
-                let msg = cx.t_args("collection.added", &[("n", &i18n::format_int(n)), ("name", &name)]);
-                self.notices.update(cx, |n, cx| n.done(msg, cx));
-            }
-            Err(e) => self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx)),
-        }
-        cx.notify();
+        add_to_collection(&self.project, &self.notices, col_id, items, cx);
     }
 
     pub fn drop_on_member(&mut self, target: &ItemId, before: bool, items: &[ItemId], cx: &mut Context<Self>) {
@@ -451,15 +432,8 @@ impl CollectionsPanel {
             cx.notify();
             return;
         }
-        let current = self.project.read(cx).project().manual_collection_members(&col_id);
-        let order = drop_order(&current, items, |rest| {
-            let pos = rest.iter().position(|id| id == target)?;
-            Some(if before { pos } else { pos + 1 })
-        });
-        if let Err(e) = self
-            .project
-            .update(cx, |p, cx| p.command(cx, |s| s.place_in_collection(&col_id, items, &order, &[])))
-        {
+        let at = if before { DropAt::Before } else { DropAt::After };
+        if let Err(e) = self.project.update(cx, |p, cx| p.drop_in_collection(col_id, Some((target, at)), items, cx)) {
             self.notices.update(cx, |n, cx| n.text(cx.t(e.key()), cx));
         }
         cx.notify();
@@ -467,14 +441,11 @@ impl CollectionsPanel {
 
     pub fn remove_members(&mut self, items: &[ItemId], cx: &mut Context<Self>) {
         let Some(col_id) = self.selected_manual_id(cx) else { return };
-        if items.is_empty() {
-            return;
-        }
-        let before_members = self.project.read(cx).project().manual_collection_members(&col_id);
+        let before_members = self.project.read(cx).project().manual_collection_members(col_id);
         let first_idx = before_members.iter().position(|id| items.contains(id));
-        match self.project.update(cx, |p, cx| p.remove_from_collection(&col_id, items, cx)) {
+        match self.project.update(cx, |p, cx| p.remove_from_collection(col_id, items, cx)) {
             Ok(_) => {
-                let after = self.project.read(cx).project().manual_collection_members(&col_id);
+                let after = self.project.read(cx).project().manual_collection_members(col_id);
                 let next = first_idx.and_then(|i| after.get(i.min(after.len().saturating_sub(1)))).cloned();
                 match next {
                     Some(id) => self.select_member_only(&id, cx),
@@ -491,10 +462,10 @@ impl CollectionsPanel {
         cx.notify();
     }
 
-    fn selected_manual_id(&self, cx: &App) -> Option<String> {
+    fn selected_manual_id(&self, cx: &App) -> Option<&str> {
         let CollectionRef::User(id) = &self.selected else { return None };
         let col = self.project.read(cx).project().collection(id)?;
-        matches!(col.kind, CollectionKind::Manual { .. }).then(|| id.clone())
+        matches!(col.kind, CollectionKind::Manual { .. }).then_some(id)
     }
 
     fn select_member_only(&mut self, id: &ItemId, cx: &mut Context<Self>) {
@@ -509,12 +480,7 @@ impl CollectionsPanel {
     }
 
     fn toggle_member_selected(&mut self, id: &ItemId, cx: &mut Context<Self>) {
-        match self.member_selection.iter().position(|s| s == id) {
-            Some(i) => {
-                self.member_selection.remove(i);
-            }
-            None => self.member_selection.push(id.clone()),
-        }
+        widgets::toggle(&mut self.member_selection, id);
         self.member_cursor = Some(id.clone());
         self.member_anchor = Some(id.clone());
         cx.emit(CollectionsEvent::SelectionChanged);
@@ -522,7 +488,7 @@ impl CollectionsPanel {
     }
 
     fn select_member_range(&mut self, id: &ItemId, members: &[ItemId], cx: &mut Context<Self>) {
-        let anchor = self.member_anchor.clone().unwrap_or_else(|| id.clone());
+        let anchor = self.member_anchor.get_or_insert_with(|| id.clone()).clone();
         let (Some(a), Some(b)) = (members.iter().position(|r| *r == anchor), members.iter().position(|r| r == id))
         else {
             return self.select_member_only(id, cx);
@@ -556,11 +522,9 @@ impl CollectionsPanel {
         }
     }
 
-    fn drag_over_member(&mut self, id: &ItemId, pos: Point<Pixels>, b: Bounds<Pixels>, cx: &mut Context<Self>) {
-        if self.selected_manual_id(cx).is_none() {
-            return;
-        }
-        if !b.contains(&pos) {
+    fn drag_over_member(&mut self, id: &ItemId, ev: &DragMoveEvent<DraggedItems>, cx: &mut Context<Self>) {
+        let (b, pos) = (ev.bounds, ev.event.position);
+        if !b.contains(&pos) || !can_collect(ev.drag(cx), self.project.read(cx).project()) {
             if self.member_drop.as_ref().is_some_and(|(d, _)| d == id) {
                 self.member_drop = None;
                 cx.notify();
@@ -648,10 +612,11 @@ impl CollectionsPanel {
             && let CollectionEditorKind::Rules { rules, .. } = &mut ed.kind
             && let Some(row) = rules.get_mut(index)
         {
-            let ops = valid_ops(&field, &manifest);
-            let op = ops.first().copied().unwrap_or(RuleOp::Contains);
+            if row.field == field {
+                return;
+            }
+            row.op = valid_ops(&field, &manifest)[0];
             row.field = field;
-            row.op = op;
             row.reset_value_for_op(&manifest, first_page.as_ref(), window, cx);
             ed.error = None;
             cx.notify();
@@ -764,13 +729,13 @@ impl CollectionsPanel {
         {
             let user = user.clone();
             el = el
+                .can_drop(collection_drop(&self.project))
                 .drag_over::<DraggedItems>(move |s, _, _, _| s.border_color(accent).bg(into))
                 .on_drop(cx.listener(move |this, dragged: &DraggedItems, _, cx| {
                     this.drop_on_collection(&user, &dragged.items, cx);
                 }));
         }
-        let user = matches!(of, CollectionRef::User(_));
-        el.context_menu(move |menu, _, cx| collection_context_menu(&weak, &menu_of, user, menu, cx)).into_any_element()
+        el.context_menu(move |menu, _, cx| collection_context_menu(&weak, &menu_of, menu, cx)).into_any_element()
     }
 
     fn chosen_collection(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Div {
@@ -788,17 +753,15 @@ impl CollectionsPanel {
         let open = |id: &'static str, view: ViewKind, icon: AssetIcon, tip: &str| {
             let of = self.selected.clone();
             widgets::mini_icon(id)
-                .debug_selector(move || id.into())
                 .disabled(count == 0)
                 .when(count > 0, |b| b.text_color(c.muted))
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(CollectionsEvent::OpenCollection { collection: of.clone(), view: Some(view) });
+                    cx.emit(CollectionsEvent::OpenCollection { collection: of.clone(), view });
                 }))
                 .icon_tip(icon, lang.t(tip))
         };
         let edit = user.map(|id| {
             widgets::mini_icon("col-edit-current")
-                .debug_selector(|| "col-edit-current".into())
                 .text_color(c.muted)
                 .on_click(cx.listener(move |this, _, window, cx| this.start_edit(&id, window, cx)))
                 .icon_tip(AssetIcon::Settings2, lang.t("collection.edit"))
@@ -814,10 +777,9 @@ impl CollectionsPanel {
             px(rows * widgets::LIST_ROW)
         };
         let body = if count == 0 {
-            let manual = self.selected_manual_id(cx);
+            let manual = self.selected_manual_id(cx).map(str::to_owned);
             let into = c.accent.opacity(0.12);
             div()
-                .debug_selector(|| "col-empty".into())
                 .px(px(14.0))
                 .py(px(10.0))
                 .rounded(px(widgets::CONTROL_RADIUS))
@@ -825,11 +787,11 @@ impl CollectionsPanel {
                 .text_color(c.muted)
                 .child(lang.t("collection.empty"))
                 .when_some(manual, |d, id| {
-                    d.drag_over::<DraggedItems>(move |s, _, _, _| s.bg(into)).on_drop(cx.listener(
-                        move |this, dragged: &DraggedItems, _, cx| {
+                    d.can_drop(collection_drop(&self.project))
+                        .drag_over::<DraggedItems>(move |s, _, _, _| s.bg(into))
+                        .on_drop(cx.listener(move |this, dragged: &DraggedItems, _, cx| {
                             this.drop_on_collection(&id, &dragged.items, cx);
-                        },
-                    ))
+                        }))
                 })
                 .into_any_element()
         } else {
@@ -866,7 +828,9 @@ impl CollectionsPanel {
     ) -> Vec<AnyElement> {
         let lang = cx.lang();
         let c = chrome(cx);
-        let dragging = cx.has_active_drag();
+        if !cx.has_active_drag() {
+            self.member_drop = None;
+        }
         let is_manual = self.selected_manual_id(cx).is_some();
         let weak = cx.entity().downgrade();
         let slice = members.get(range).unwrap_or_default();
@@ -880,7 +844,7 @@ impl CollectionsPanel {
             for id in slice {
                 if recent {
                     out.push(m.modified_time(id).map(|t| {
-                        let t = t.at_offset(updated.offset());
+                        let t = t.to_local();
                         if t.date() == updated.date() {
                             format!("{:02}:{:02}", t.hour(), t.minute())
                         } else {
@@ -901,9 +865,7 @@ impl CollectionsPanel {
                     }
                 }
             }
-            if !unknown.is_empty() {
-                m.ensure_counted(&unknown, cx);
-            }
+            m.ensure_counted(&unknown, cx);
             out
         });
 
@@ -922,11 +884,7 @@ impl CollectionsPanel {
                 None => on.muted,
             };
             let dragged: Vec<ItemId> = if selected { self.member_selection.clone() } else { vec![id.clone()] };
-            let drag_label = match dragged.as_slice() {
-                [one] => p.item(one).map(|i| display_title(i, lang)).unwrap_or_default(),
-                many => lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
-            };
-            let drop_before = self.member_drop.as_ref().filter(|(d, _)| dragging && d == id).map(|(_, b)| *b);
+            let drop_before = self.member_drop.as_ref().filter(|(d, _)| d == id).map(|(_, b)| *b);
             let (id_click, id_mid, id_right, id_move, id_drop, id_menu) =
                 (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
             let weak_menu = weak.clone();
@@ -982,15 +940,14 @@ impl CollectionsPanel {
                         }
                     }),
                 )
-                .on_drag(DraggedItems::new(dragged, drag_label), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()))
+                .on_drag(DraggedItems::new(dragged, p, lang), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()))
                 .when(is_manual, |d| {
-                    d.on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                        this.drag_over_member(&id_move, ev.event.position, ev.bounds, cx);
-                    }))
-                    .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
-                        let before = this.member_drop.as_ref().filter(|(t, _)| *t == id_drop).is_some_and(|(_, b)| *b);
-                        this.drop_on_member(&id_drop, before, &d.items, cx);
-                    }))
+                    d.can_drop(collection_drop(&self.project))
+                        .on_drag_move(cx.listener(move |this, ev, _, cx| this.drag_over_member(&id_move, ev, cx)))
+                        .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
+                            let before = this.member_drop.as_ref().is_some_and(|(t, b)| *t == id_drop && *b);
+                            this.drop_on_member(&id_drop, before, &d.items, cx);
+                        }))
                 });
 
             if let Some(before) = drop_before {
@@ -1007,10 +964,44 @@ impl CollectionsPanel {
     }
 }
 
+pub(crate) fn add_to_collection(
+    project: &Entity<ProjectModel>,
+    notices: &Entity<Notices>,
+    col_id: &str,
+    ids: &[ItemId],
+    cx: &mut App,
+) {
+    let p = project.read(cx).project();
+    let Some(collection) = p.collection(col_id) else { return };
+    let items: Vec<_> = ids.iter().filter(|id| p.is_collectible(id)).cloned().collect();
+    if items.is_empty() {
+        return;
+    }
+    let name = collection.name.clone();
+    let result = project.update(cx, |p, cx| p.add_to_collection(col_id, &items, cx));
+    notices.update(cx, |n, cx| match result {
+        Ok(0) => n.text(cx.t_args("collection.already_in", &[("name", &name)]), cx),
+        Ok(count) => n.done(cx.t_args("collection.added", &[("n", &i18n::format_int(count)), ("name", &name)]), cx),
+        Err(e) => n.text(cx.t(e.key()), cx),
+    });
+}
+
+fn can_collect(drag: &DraggedItems, project: &Project) -> bool {
+    drag.items.iter().any(|id| project.is_collectible(id))
+}
+
+fn collection_drop(
+    project: &Entity<ProjectModel>,
+) -> impl Fn(&dyn std::any::Any, &mut Window, &mut App) -> bool + use<> {
+    let project = project.clone();
+    move |drag, _, cx| {
+        drag.downcast_ref::<DraggedItems>().is_some_and(|d| can_collect(d, project.read(cx).project()))
+    }
+}
+
 fn collection_context_menu(
     panel: &WeakEntity<CollectionsPanel>,
     col_ref: &CollectionRef,
-    is_user: bool,
     menu: PopupMenu,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -1020,7 +1011,7 @@ fn collection_context_menu(
         let col = col_ref.clone();
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             let _ = p.update(cx, |_, cx| {
-                cx.emit(CollectionsEvent::OpenCollection { collection: col.clone(), view: Some(view) });
+                cx.emit(CollectionsEvent::OpenCollection { collection: col.clone(), view });
             });
         }
     };
@@ -1028,7 +1019,7 @@ fn collection_context_menu(
         .item(PopupMenuItem::new(lang.t("tree.open_continuous")).on_click(emit_open(ViewKind::Continuous)))
         .item(PopupMenuItem::new(lang.t("tree.open_cards")).on_click(emit_open(ViewKind::Cards)))
         .item(PopupMenuItem::new(lang.t("tree.open_outline")).on_click(emit_open(ViewKind::Outline)));
-    if is_user && let CollectionRef::User(id) = col_ref {
+    if let CollectionRef::User(id) = col_ref {
         let (p1, id1) = (panel.clone(), id.clone());
         let (p2, id2) = (panel.clone(), id.clone());
         menu = menu
@@ -1058,7 +1049,7 @@ fn member_context_menu(
         .item(PopupMenuItem::new(lang.t("cmd.tree_open")).on_click(move |_, _, cx| {
             let _ = p1.update(cx, |_, cx| cx.emit(CollectionsEvent::OpenItem { item: id1.clone(), focus: true }));
         }))
-        .item(PopupMenuItem::new(lang.t("outline.open_other_pane")).on_click(move |_, _, cx| {
+        .item(PopupMenuItem::new(lang.t("cards.open_other_pane")).on_click(move |_, _, cx| {
             let _ = p2.update(cx, |_, cx| cx.emit(CollectionsEvent::OpenInNext(id2.clone())));
         }))
         .item(PopupMenuItem::new(lang.t("cmd.reveal_in_tree")).on_click(move |_, _, cx| {
@@ -1158,7 +1149,7 @@ fn default_rule_for_project(project: &Project) -> Rule {
 
 fn valid_ops(field: &RuleField, manifest: &Manifest) -> &'static [RuleOp] {
     match field {
-        RuleField::Title | RuleField::Text | RuleField::Synopsis | RuleField::Notes => {
+        RuleField::Text(_) => {
             &[RuleOp::Contains, RuleOp::NotContains, RuleOp::Matches]
         }
         RuleField::Label | RuleField::Status => &[RuleOp::Is, RuleOp::IsNot, RuleOp::IsEmpty],
@@ -1167,7 +1158,7 @@ fn valid_ops(field: &RuleField, manifest: &Manifest) -> &'static [RuleOp] {
         RuleField::Kind => &[RuleOp::Is, RuleOp::IsNot],
         RuleField::Characters => &[RuleOp::Gt, RuleOp::Lt],
         RuleField::Target => &[RuleOp::IsSet, RuleOp::IsMet, RuleOp::IsNotMet],
-        RuleField::Created | RuleField::Modified => &[RuleOp::Before, RuleOp::After, RuleOp::WithinDays],
+        RuleField::Time(_) => &[RuleOp::Before, RuleOp::After, RuleOp::WithinDays],
         RuleField::Location => &[RuleOp::Inside, RuleOp::NotInside],
         RuleField::IncludeInExport => &[RuleOp::IsOn, RuleOp::IsOff],
         RuleField::Custom(id) => match manifest.custom_field(id).map(|f| &f.kind) {
@@ -1193,14 +1184,14 @@ fn value_control_kind(field: &RuleField, op: RuleOp, manifest: &Manifest) -> Val
         | RuleOp::IsNotChecked => ValueKindControl::None,
         RuleOp::WithinDays => ValueKindControl::Days,
         _ => match field {
-            RuleField::Title | RuleField::Text | RuleField::Synopsis | RuleField::Notes => ValueKindControl::Text,
+            RuleField::Text(_) => ValueKindControl::Text,
             RuleField::Label => ValueKindControl::Label,
             RuleField::Status => ValueKindControl::Status,
             RuleField::Keywords => ValueKindControl::Keyword,
             RuleField::Names => ValueKindControl::NamePage,
             RuleField::Kind => ValueKindControl::Kind,
             RuleField::Characters => ValueKindControl::Number,
-            RuleField::Created | RuleField::Modified => ValueKindControl::Date,
+            RuleField::Time(_) => ValueKindControl::Date,
             RuleField::Location => ValueKindControl::Location,
             RuleField::Target | RuleField::IncludeInExport => ValueKindControl::None,
             RuleField::Custom(id) => match manifest.custom_field(id).map(|f| &f.kind) {
@@ -1216,10 +1207,10 @@ fn value_control_kind(field: &RuleField, op: RuleOp, manifest: &Manifest) -> Val
 
 fn field_label(field: &RuleField, manifest: &Manifest, lang: Lang) -> String {
     match field {
-        RuleField::Title => lang.t("search.field.title"),
-        RuleField::Text => lang.t("search.field.text"),
-        RuleField::Synopsis => lang.t("search.field.synopsis"),
-        RuleField::Notes => lang.t("search.field.notes"),
+        RuleField::Text(TextRuleField::Title) => lang.t("search.field.title"),
+        RuleField::Text(TextRuleField::Text) => lang.t("search.field.text"),
+        RuleField::Text(TextRuleField::Synopsis) => lang.t("search.field.synopsis"),
+        RuleField::Text(TextRuleField::Notes) => lang.t("search.field.notes"),
         RuleField::Label => manifest.label_title.clone(),
         RuleField::Status => manifest.status_title.clone(),
         RuleField::Keywords => lang.t("search.field.keywords"),
@@ -1227,8 +1218,8 @@ fn field_label(field: &RuleField, manifest: &Manifest, lang: Lang) -> String {
         RuleField::Kind => lang.t("collection.field.kind"),
         RuleField::Characters => lang.t("inspector.chars_own"),
         RuleField::Target => lang.t("inspector.target"),
-        RuleField::Created => lang.t("inspector.created"),
-        RuleField::Modified => lang.t("inspector.modified"),
+        RuleField::Time(TimeRuleField::Created) => lang.t("inspector.created"),
+        RuleField::Time(TimeRuleField::Modified) => lang.t("inspector.modified"),
         RuleField::Location => lang.t("collection.field.location"),
         RuleField::IncludeInExport => lang.t("inspector.include"),
         RuleField::Custom(id) => {
@@ -1276,17 +1267,10 @@ fn kind_label(kind: ItemKind, lang: Lang) -> String {
 }
 
 fn name_pages_in_tree(project: &Project) -> impl Iterator<Item = ItemId> {
-    let trash = project.manifest().trash.clone();
-    project
-        .roots()
-        .into_iter()
-        .filter(move |r| *r != trash)
-        .flat_map(|r| project.subtree(&r))
-        .filter(|id| project.is_name_page(id))
+    non_trash_items(project).filter(|id| project.is_name_page(id))
 }
 
 fn containers_in_tree(project: &Project, lang: Lang) -> Vec<(ItemId, String)> {
-    let trash = &project.manifest().trash;
     let mut out = Vec::new();
     fn walk(p: &Project, id: &ItemId, depth: usize, lang: Lang, out: &mut Vec<(ItemId, String)>) {
         let Some(it) = p.item(id) else { return };
@@ -1299,10 +1283,7 @@ fn containers_in_tree(project: &Project, lang: Lang) -> Vec<(ItemId, String)> {
             walk(p, child, depth + 1, lang, out);
         }
     }
-    for root in project.roots() {
-        if root == *trash {
-            continue;
-        }
+    for root in project.roots_without_trash() {
         walk(project, &root, 0, lang, &mut out);
     }
     out
@@ -1312,12 +1293,7 @@ impl RuleRow {
     fn from_rule(rule: &Rule, manifest: &Manifest, window: &mut Window, cx: &mut Context<CollectionsPanel>) -> Self {
         let (field, op, choice, text) = match rule {
             Rule::Text { field, op, value } => {
-                let f = match field {
-                    TextRuleField::Title => RuleField::Title,
-                    TextRuleField::Text => RuleField::Text,
-                    TextRuleField::Synopsis => RuleField::Synopsis,
-                    TextRuleField::Notes => RuleField::Notes,
-                };
+                let f = RuleField::Text(*field);
                 let o = match op {
                     TextRuleOp::Contains => RuleOp::Contains,
                     TextRuleOp::NotContains => RuleOp::NotContains,
@@ -1384,10 +1360,7 @@ impl RuleRow {
                 (RuleField::Target, o, String::new(), String::new())
             }
             Rule::Timestamp { field, op } => {
-                let f = match field {
-                    TimeRuleField::Created => RuleField::Created,
-                    TimeRuleField::Modified => RuleField::Modified,
-                };
+                let f = RuleField::Time(*field);
                 match op {
                     TimeRuleOp::Before(day) => (f, RuleOp::Before, String::new(), timestamp::format_day(*day)),
                     TimeRuleOp::After(day) => (f, RuleOp::After, String::new(), timestamp::format_day(*day)),
@@ -1467,21 +1440,14 @@ impl RuleRow {
     fn to_rule(&self, manifest: &Manifest, cx: &App) -> Result<Rule, &'static str> {
         let text = self.input.read(cx).value().to_string();
         match &self.field {
-            RuleField::Title | RuleField::Text | RuleField::Synopsis | RuleField::Notes => {
-                let field = match self.field {
-                    RuleField::Title => TextRuleField::Title,
-                    RuleField::Text => TextRuleField::Text,
-                    RuleField::Synopsis => TextRuleField::Synopsis,
-                    RuleField::Notes => TextRuleField::Notes,
-                    _ => unreachable!(),
-                };
+            RuleField::Text(field) => {
                 let op = match self.op {
                     RuleOp::Contains => TextRuleOp::Contains,
                     RuleOp::NotContains => TextRuleOp::NotContains,
                     RuleOp::Matches => TextRuleOp::Matches,
                     _ => return Err("collection.error.incomplete_rule"),
                 };
-                Ok(Rule::Text { field, op, value: text })
+                Ok(Rule::Text { field: *field, op, value: text })
             }
             RuleField::Label | RuleField::Status => {
                 let op = match self.op {
@@ -1528,12 +1494,7 @@ impl RuleRow {
                 };
                 Ok(Rule::Target(op))
             }
-            RuleField::Created | RuleField::Modified => {
-                let field = if self.field == RuleField::Created {
-                    TimeRuleField::Created
-                } else {
-                    TimeRuleField::Modified
-                };
+            RuleField::Time(field) => {
                 let op = match self.op {
                     RuleOp::Before => TimeRuleOp::Before(timestamp::parse_day(&text).ok_or("target.deadline_invalid")?),
                     RuleOp::After => TimeRuleOp::After(timestamp::parse_day(&text).ok_or("target.deadline_invalid")?),
@@ -1545,7 +1506,7 @@ impl RuleRow {
                     }
                     _ => return Err("collection.error.incomplete_rule"),
                 };
-                Ok(Rule::Timestamp { field, op })
+                Ok(Rule::Timestamp { field: *field, op })
             }
             RuleField::Location => {
                 let op = match self.op {

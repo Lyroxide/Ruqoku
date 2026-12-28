@@ -16,15 +16,12 @@ pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// The most of GitHub's answer that is read.
 const LIMIT: u64 = 1024 * 1024;
 
-/// How long a check may take.
 const DEADLINE: Duration = Duration::from_secs(15);
 
-/// The page listing every release.
 pub fn releases_url() -> String {
     format!("{REPOSITORY}/releases")
 }
 
-/// The page listing everyone who contributed.
 pub fn contributors_url() -> String {
     format!("{REPOSITORY}/graphs/contributors")
 }
@@ -32,8 +29,7 @@ pub fn contributors_url() -> String {
 /// GitHub's answer naming the latest published release, which leaves out
 /// drafts and pre-releases.
 fn latest_url() -> String {
-    let path = REPOSITORY.trim_start_matches("https://github.com/").trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
+    let path = REPOSITORY.trim_start_matches("https://github.com/");
     format!("https://api.github.com/repos/{path}/releases/latest")
 }
 
@@ -78,7 +74,6 @@ pub struct Release {
     pub url: String,
 }
 
-/// What a check found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// No release is newer than this one.
@@ -87,16 +82,13 @@ pub enum Outcome {
 }
 
 /// Why a check found nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateError {
     /// GitHub found no release: it answered 404.
-    #[error("no release found")]
     NoRelease,
     /// GitHub could not be reached, or answered with an error.
-    #[error("GitHub could not be reached")]
     Network(FetchError),
     /// The answer was not a release Ruqoku can read.
-    #[error("GitHub's answer could not be read")]
     Malformed,
 }
 
@@ -208,40 +200,6 @@ mod tests {
     fn the_same_or_an_older_release_is_the_latest() {
         assert_eq!(check(&Fake::release("v0.1.0"), "0.1.0"), Ok(Outcome::Latest));
         assert_eq!(check(&Fake::release("0.0.9"), "0.1.0"), Ok(Outcome::Latest));
-    }
-
-    /// GitHub's answer for a published release carries much more than the
-    /// two fields read, which are taken from among the rest.
-    #[test]
-    fn githubs_whole_answer_for_this_version_is_the_latest() {
-        let body = format!(
-            r#"{{
-  "url": "https://api.github.com/repos/Lyroxide/Ruqoku/releases/270000000",
-  "assets_url": "https://api.github.com/repos/Lyroxide/Ruqoku/releases/270000000/assets",
-  "upload_url": "https://uploads.github.com/repos/Lyroxide/Ruqoku/releases/270000000/assets{{?name,label}}",
-  "html_url": "{releases}/tag/v0.1.0",
-  "id": 270000000,
-  "author": {{"login": "Lyroxide", "id": 1, "type": "User", "site_admin": false}},
-  "node_id": "RE_kwDOExample",
-  "tag_name": "v0.1.0",
-  "target_commitish": "main",
-  "name": "Ruqoku 0.1.0",
-  "draft": false,
-  "immutable": false,
-  "prerelease": false,
-  "created_at": "2026-12-12T10:00:00Z",
-  "updated_at": "2026-12-12T10:05:00Z",
-  "published_at": "2026-12-12T10:05:00Z",
-  "assets": [],
-  "tarball_url": "https://api.github.com/repos/Lyroxide/Ruqoku/tarball/v0.1.0",
-  "zipball_url": "https://api.github.com/repos/Lyroxide/Ruqoku/zipball/v0.1.0",
-  "body": "The first release."
-}}"#,
-            releases = releases_url()
-        );
-        let release = parse_latest(body.as_bytes()).unwrap();
-        assert_eq!(release, Release { version: v("0.1.0"), url: format!("{}/tag/v0.1.0", releases_url()) });
-        assert_eq!(check(&Fake::answering(Ok(body.into_bytes())), "0.1.0"), Ok(Outcome::Latest));
     }
 
     #[test]

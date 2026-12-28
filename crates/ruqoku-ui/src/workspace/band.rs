@@ -16,7 +16,7 @@ use std::sync::Arc;
 use gpui_kit::{AnyElement, App, BoxShadow, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
 use ruqoku_core::doc::Pos;
-use ruqoku_core::project::{ItemId, ItemKind, WritingMode};
+use ruqoku_core::project::{ItemId, WritingMode};
 use ruqoku_core::settings::BandHeight;
 use ruqoku_editor::{DocPos, EditorConfig, NameAt};
 
@@ -82,7 +82,7 @@ impl Rows {
 
 fn tall(window: &Window, cx: &App) -> BandHeight {
     let low = window.viewport_size().height < px(LOW_WINDOW);
-    let chosen = EditorConfig::global(cx).settings().band_height;
+    let chosen = cx.global::<EditorConfig>().settings().band_height;
     chosen.unwrap_or(if low { BandHeight::Slim } else { BandHeight::Full })
 }
 
@@ -214,23 +214,6 @@ impl Workspace {
         }
     }
 
-    fn turn_pane_to(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
-        self.inspect_result = None;
-        self.leave_thread(window, cx);
-        if self.active_pane().read(cx).shows(id) {
-            return Some(self.active);
-        }
-        let kind = self.project.read(cx).project().item(id)?.kind;
-        let i = self.unlocked_pane(window, cx)?;
-        self.pane_at(i)?.update(cx, |p, cx| match kind {
-            _ if p.shows(id) => {}
-            ItemKind::Folder => p.open_continuous(vec![id.clone()], window, cx),
-            _ => p.open(id, window, cx),
-        });
-        self.activate_pane(i, window, cx);
-        Some(i)
-    }
-
     fn go_to_place(
         &mut self,
         id: &ItemId,
@@ -240,7 +223,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(at) = at else { return self.open_from_sidebar(id, focus, true, window, cx) };
-        let Some(pane) = self.turn_pane_to(id, window, cx).and_then(|i| self.pane_at(i)) else { return };
+        let Some(pane) = self.turn_pane_to(id, window, cx) else { return };
         pane.update(cx, |p, cx| {
             p.jump_to(id, at, cx);
             if focus {
@@ -270,7 +253,7 @@ impl Workspace {
     }
 
     pub(super) fn go_to_note(&mut self, doc: &ItemId, note: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pane) = self.turn_pane_to(doc, window, cx).and_then(|i| self.pane_at(i)) else { return };
+        let Some(pane) = self.turn_pane_to(doc, window, cx) else { return };
         pane.update(cx, |p, cx| {
             p.go_to_note(doc, note.to_string(), cx);
             p.focus(window, cx);

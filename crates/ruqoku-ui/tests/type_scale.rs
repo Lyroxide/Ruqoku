@@ -42,8 +42,7 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn the_chrome_sets_text_only_from_the_scale() {
+fn lines_where(off: impl Fn(&str, &str) -> bool) -> Vec<String> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut files = Vec::new();
     for name in ["ruqoku-ui", "ruqoku-editor"] {
@@ -56,17 +55,20 @@ fn the_chrome_sets_text_only_from_the_scale() {
         let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");
         for (n, line) in text.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("");
-            for banned in BANNED {
-                if !code.contains(banned) {
-                    continue;
-                }
-                let allowed = ALLOWED.iter().any(|a| rel.ends_with(a.file) && code.contains(a.text));
-                if !allowed {
-                    found.push(format!("{rel}:{}: {}", n + 1, line.trim()));
-                }
+            if off(&rel, code) {
+                found.push(format!("{rel}:{}: {}", n + 1, line.trim()));
             }
         }
     }
+    found
+}
+
+#[test]
+fn the_chrome_sets_text_only_from_the_scale() {
+    let found = lines_where(|rel, code| {
+        BANNED.iter().any(|size| code.contains(size))
+            && !ALLOWED.iter().any(|a| rel.ends_with(a.file) && code.contains(a.text))
+    });
     assert!(found.is_empty(), "sizes off the scale (use ruqoku_editor::scale):\n{}", found.join("\n"));
 }
 
@@ -74,57 +76,23 @@ fn the_chrome_sets_text_only_from_the_scale() {
 /// no button another way.
 #[test]
 fn the_chrome_makes_buttons_that_centre_their_labels() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut files = Vec::new();
-    for name in ["ruqoku-ui", "ruqoku-editor"] {
-        sources(&crates.join(name).join("src"), &mut files);
-    }
-    let mut found = Vec::new();
-    for file in &files {
-        let text = fs::read_to_string(file).unwrap();
-        let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");
-        for (n, line) in text.lines().enumerate() {
-            let code = line.split("//").next().unwrap_or("");
-            let own = rel.ends_with("ruqoku-ui/src/widgets.rs") && code.contains("Button::new(id).line_height(");
-            // GPUI's own PromptButton::new is a prompt's answer, not a button.
-            let made = code.match_indices("Button::new(").any(|(at, _)| {
-                !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
-            });
-            if made && !own {
-                found.push(format!("{rel}:{}: {}", n + 1, line.trim()));
-            }
-        }
-    }
+    let found = lines_where(|rel, code| {
+        let own = rel.ends_with("ruqoku-ui/src/widgets.rs") && code.contains("Button::new(id).line_height(");
+        // GPUI's own PromptButton::new is a prompt's answer, not a button.
+        !own && code
+            .match_indices("Button::new(")
+            .any(|(at, _)| !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    });
     assert!(found.is_empty(), "buttons made without widgets::button:\n{}", found.join("\n"));
 }
 
-/// Every tooltip takes the interface's font and centred line metrics from
-/// `widgets::tooltip` / `widgets::tooltip_element`, so the chrome never calls
-/// GPUI Kit's `Tooltip::new` / `Tooltip::element` or `Button::tooltip` directly.
 #[test]
 fn the_chrome_makes_tooltips_that_use_the_interface_font_and_centre() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut files = Vec::new();
-    for name in ["ruqoku-ui", "ruqoku-editor"] {
-        sources(&crates.join(name).join("src"), &mut files);
-    }
-    let mut found = Vec::new();
-    for file in &files {
-        let text = fs::read_to_string(file).unwrap();
-        let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");
-        for (n, line) in text.lines().enumerate() {
-            let code = line.split("//").next().unwrap_or("");
-            let in_widgets = rel.ends_with("ruqoku-ui/src/widgets.rs");
-            if (code.contains("Tooltip::new(") || code.contains("Tooltip::element(")) && !in_widgets {
-                found.push(format!("{rel}:{}: {}", n + 1, line.trim()));
-            }
-            if code.contains(".tooltip(") {
-                let via_helper = code.contains("widgets::tooltip(") || (in_widgets && code.contains("tooltip(tip"));
-                if !code.contains('|') || !via_helper {
-                    found.push(format!("{rel}:{}: {}", n + 1, line.trim()));
-                }
-            }
-        }
-    }
+    let found = lines_where(|rel, code| {
+        let in_widgets = rel.ends_with("ruqoku-ui/src/widgets.rs");
+        let raw = code.contains("Tooltip::new(") || code.contains("Tooltip::element(");
+        let via_helper = code.contains("widgets::tooltip(") || (in_widgets && code.contains("tooltip(tip"));
+        (raw && !in_widgets) || (code.contains(".tooltip(") && (!code.contains('|') || !via_helper))
+    });
     assert!(found.is_empty(), "tooltips made without widgets::tooltip / widgets::tip:\n{}", found.join("\n"));
 }

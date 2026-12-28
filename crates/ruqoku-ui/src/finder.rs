@@ -99,8 +99,8 @@ struct Entry {
 }
 
 impl Entry {
-    fn layout(name: &str, detail: String, target: Target) -> Self {
-        Self { label: name.to_owned(), detail, target, note: String::new(), keys: None, search: None }
+    fn plain(label: String, detail: String, target: Target) -> Self {
+        Self { label, detail, target, note: String::new(), keys: None, search: None }
     }
 }
 
@@ -183,7 +183,6 @@ impl Finder {
         };
         let input = cx.new(|cx| InputState::new(window, cx));
         let mut shown = cx.lang();
-        let model = project.clone();
         // Enter reaches `ChooserConfirm` once the field passes it on, and
         // `Alt+Enter`, which the field leaves alone, `ChooserConfirmAside`.
         let mut subs = vec![
@@ -193,7 +192,7 @@ impl Finder {
                     this.rebuild(cx);
                 }
             }),
-            cx.observe(&model, move |this: &mut Self, project, cx| {
+            cx.observe(project, move |this: &mut Self, project, cx| {
                 let stale = {
                     let m = project.read(cx);
                     match kind {
@@ -216,19 +215,18 @@ impl Finder {
         ];
         subs.extend(placeholder.map(|key| widgets::placeholder(&input, key, window, cx)));
         input.update(cx, |s, cx| s.focus(window, cx));
-        let notes_seen = model.read(cx).notes_version();
         let mut f = Finder {
             kind,
             mode: kind,
             entries,
             shown: Vec::new(),
             index: 0,
-            project: model,
+            project: project.clone(),
             query: String::new(),
             input,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
-            notes_seen,
+            notes_seen: project.read(cx).notes_version(),
             names,
             _subs: subs,
         };
@@ -242,10 +240,6 @@ impl Finder {
 
     pub fn input(&self) -> &Entity<InputState> {
         &self.input
-    }
-
-    pub fn query(&self, cx: &App) -> String {
-        self.input.read(cx).value().to_string()
     }
 
     /// The rows shown, in order, each as its label, its note and its detail.
@@ -315,7 +309,7 @@ impl Finder {
             if let Some(row) = self.shown.iter().position(|(i, _)| self.entries[*i].label == name) {
                 self.shown[..=row].rotate_right(1);
             } else if mode == FinderKind::SaveLayout {
-                self.entries.push(Entry::layout(name, cx.t("sheet.save"), Target::NewLayout));
+                self.entries.push(Entry::plain(name.to_owned(), cx.t("sheet.save"), Target::NewLayout));
                 self.shown.insert(0, (self.entries.len() - 1, Vec::new()));
             }
         }
@@ -571,11 +565,11 @@ impl Finder {
 
     fn render_layouts(&self, height: Pixels, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let saving = self.kind == FinderKind::SaveLayout;
-        let title = cx.t(match self.kind {
+        let title = widgets::command_title(cx.t(match self.kind {
             FinderKind::SaveLayout => "cmd.save_layout",
             FinderKind::DeleteLayout => "cmd.delete_layout",
             _ => "cmd.apply_layout",
-        });
+        }));
         let field = widgets::input(&self.input);
         let field = if saving {
             widgets::field_row(cx.t("layout.name"), field.aria_label(cx.t("layout.name")), c)
@@ -633,7 +627,7 @@ fn entries_for(kind: FinderKind, project: &Entity<ProjectModel>, names: &NameInd
             if let Some(layouts) = project.read(cx).saved_layouts() {
                 entries.extend(layouts.iter().map(|(name, layout)| {
                     let detail = does.map_or_else(|| layout_about(layout, lang), |key| lang.t(key));
-                    Entry::layout(name, detail, Target::Layout(name.clone()))
+                    Entry::plain(name.clone(), detail, Target::Layout(name.clone()))
                 }));
             }
             entries
@@ -661,7 +655,7 @@ fn link_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &mut App) -> Vec
     let kind = lang.t("comment.kind_foreshadowing");
     let notes = planted.iter().filter_map(|f| {
         let title = display_title(p.item(&f.doc)?, lang);
-        let label = crate::inspector::quoted(&f.note.quote, lang);
+        let label = i18n::quoted(&f.note.quote, lang);
         Some(Entry {
             search: Some(format!("{label} {} {title}", f.note.body)),
             note: f.note.body.clone(),
@@ -678,8 +672,7 @@ fn link_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &mut App) -> Vec
         }
         _ => None,
     });
-    let notes: Vec<Entry> = notes.collect();
-    notes.into_iter().chain(docs).collect()
+    notes.chain(docs).collect()
 }
 
 fn folder_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Entry> {
@@ -690,14 +683,7 @@ fn folder_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<E
             let label = display_title(p.item(&id)?, lang);
             let mut path = p.path_titles(&id, lang);
             path.pop();
-            Some(Entry {
-                search: None,
-                note: String::new(),
-                detail: path.join(" › "),
-                keys: None,
-                label,
-                target: Target::Chosen(id),
-            })
+            Some(Entry::plain(label, path.join(" › "), Target::Chosen(id)))
         })
         .collect()
 }
@@ -725,24 +711,14 @@ fn name_entries(project: &Entity<ProjectModel>, names: &NameIndex, lang: Lang, c
 fn item_entries(project: &Entity<ProjectModel>, lang: Lang, cx: &App) -> Vec<Entry> {
     let p = project.read(cx).project();
     let mut out = Vec::new();
-    for root in p.roots() {
-        if p.in_trash(&root) {
-            continue;
-        }
+    for root in p.roots_without_trash() {
         for id in p.subtree(&root) {
             let Some(it) = p.item(&id) else { continue };
             let target = if id == root { Target::Root(id.clone()) } else { Target::Item(id.clone()) };
             let label = display_title(it, lang);
             let mut path = p.path_titles(&id, lang);
             path.pop();
-            out.push(Entry {
-                search: None,
-                note: String::new(),
-                detail: path.join(" › "),
-                keys: None,
-                label,
-                target,
-            });
+            out.push(Entry::plain(label, path.join(" › "), target));
         }
     }
     out
@@ -754,7 +730,7 @@ fn command_entries(lang: Lang, cx: &App) -> Vec<Entry> {
     let platform = widgets::key_platform(cx);
     COMMANDS
         .iter()
-        .filter(|c| c.palette)
+        .filter(|c| c.palette && c.available(platform))
         .map(|c| {
             let label = lang.t(c.label);
             let keys = keymap.and_then(|k| k.shown(c.id).cloned());
@@ -793,7 +769,7 @@ impl Render for Finder {
         if layouts {
             widgets::centred_modal("finder-backdrop", dismiss, panel)
         } else {
-            widgets::modal("finder-backdrop", (f32::from(height) * TOP).round(), true, true, dismiss, panel)
+            widgets::modal("finder-backdrop", (f32::from(height) * TOP).round(), true, dismiss, panel)
         }
     }
 }

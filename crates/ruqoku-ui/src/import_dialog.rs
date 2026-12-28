@@ -2,9 +2,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::Disableable;
 use gpui_kit::{
@@ -17,13 +16,11 @@ use ruqoku_core::count::{self, CountBasis};
 use ruqoku_core::i18n;
 use ruqoku_core::import::{self, Choice, Encoding, Imported, Source, Split, TextFile};
 use ruqoku_editor::Translate;
-use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
 use crate::scale::TypeScale;
 use crate::theme::chrome;
 use crate::widgets;
-use crate::widgets::Named;
 
 const ROW: f32 = 30.0;
 const TALL: f32 = 300.0;
@@ -58,6 +55,7 @@ pub struct ImportDialog {
     choice: Choice,
     pattern: Entity<InputState>,
     basis: CountBasis,
+    destination: String,
     generation: u64,
     preview: Option<Preview>,
     reading: Task<()>,
@@ -80,6 +78,7 @@ impl ImportDialog {
         paths: Vec<PathBuf>,
         choice: Choice,
         basis: CountBasis,
+        destination: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -116,6 +115,7 @@ impl ImportDialog {
             choice,
             pattern,
             basis,
+            destination,
             generation: 0,
             preview: None,
             reading,
@@ -185,10 +185,7 @@ impl ImportDialog {
     /// choice has been read, as when the Import button is greyed out, it
     /// does nothing.
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
-        let (Some(files), Some(p)) = (&self.files, self.current()) else { return };
-        if p.docs == 0 || self.choice.options().is_err() {
-            return;
-        }
+        let (Some(files), Some(p)) = (&self.files, self.current().filter(|p| p.docs > 0)) else { return };
         let files: Vec<(String, Result<Vec<Imported>, String>)> = files
             .iter()
             .map(|f| f.name.clone())
@@ -293,9 +290,8 @@ impl Render for ImportDialog {
         let lang = cx.lang();
         let c = chrome(cx);
         let error = self.choice.options().err();
-        let current = self.current();
-        let ready = current.is_some_and(|p| p.docs > 0) && error.is_none();
-        let summary = match (&error, current.or(self.preview.as_ref())) {
+        let ready = self.current().is_some_and(|p| p.docs > 0);
+        let summary = match (&error, self.preview.as_ref()) {
             (Some(e), _) => lang.t(e.key()),
             (None, Some(p)) => lang.t_args(
                 "import.summary",
@@ -319,11 +315,18 @@ impl Render for ImportDialog {
             .checked(self.choice.middle_dot_emphasis)
             .label(lang.t("import.middle_dots"))
             .on_click(cx.listener(|this, on: &bool, _, cx| this.set_middle_dots(*on, cx)));
+        let destination = self.destination.clone();
+        let path = div()
+            .id("import-path")
+            .truncate()
+            .child(destination.clone())
+            .tooltip(move |w, cx| widgets::tooltip(destination.clone(), cx).build(w, cx));
         let fields = div()
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(9.0))
+            .child(widgets::named_row("import-destination", lang.t("import.destination"), path, &c))
             .child(widgets::named_row("import-source-row", lang.t("import.source"), source, &c))
             .child(widgets::named_row("import-split-row", lang.t("import.split"), split, &c))
             .children(pattern)
@@ -369,51 +372,26 @@ impl Render for ImportDialog {
                         .vertical_scrollbar(&self.scroll),
                 )
         });
-        let title = lang.t("cmd.import_text_files");
-        let panel = widgets::dialog("import-dialog", title.clone(), widgets::DIALOG, &c)
-            .key_context(CHOOSER)
-            .track_focus(&self.focus)
-            .on_action(widgets::confirm_unless_button_focused(
-                &self.focus,
-                |this: &mut Self, _, cx| this.confirm(cx),
-                cx,
-            ))
-            .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ImportEvent::Cancel)))
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ImportEvent::Cancel)))
-            .on_action(widgets::keep_enter_in_field)
-            .child(widgets::header(
-                &c,
-                title,
-                widgets::close_button("import-close", cx, cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
-                cx,
-            ))
-            .child(
-                div()
-                    .min_h_0()
-                    .pt(px(14.0))
-                    .pb(px(18.0))
-                    .px(px(20.0))
-                    .flex()
-                    .flex_col()
-                    .child(fields)
-                    .children(skipped)
-                    .children(documents),
-            )
-            .child(widgets::footer(
-                &c,
-                summary,
-                error.is_some(),
-                widgets::button("import-cancel")
-                    .debug_selector(|| "import-cancel".into())
-                    .named(lang.t("common.cancel"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel))),
-                widgets::button("import-confirm")
-                    .debug_selector(|| "import-confirm".into())
-                    .primary()
-                    .disabled(!ready)
-                    .named(lang.t("import.confirm"))
-                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
-            ));
-        widgets::centred_modal("import-backdrop", cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Cancel)), panel)
+        let title = widgets::command_title(lang.t("cmd.import_text_files"));
+        let panel = widgets::dialog("import-dialog", title.clone(), widgets::DIALOG, &c);
+        let body = div()
+            .min_h_0()
+            .pt(px(14.0))
+            .pb(px(18.0))
+            .px(px(20.0))
+            .flex()
+            .flex_col()
+            .child(fields)
+            .children(skipped)
+            .children(documents);
+        widgets::Form {
+            title,
+            focus: &self.focus,
+            cancel_id: "import-cancel",
+            accept: widgets::primary_button("import-confirm", lang.t("import.confirm")).disabled(!ready),
+            confirm: |this: &mut Self, _, cx| this.confirm(cx),
+            cancel: |_, _, cx| cx.emit(ImportEvent::Cancel),
+        }
+        .show("import-backdrop", panel, body, (summary, error.is_some()), &c, cx)
     }
 }

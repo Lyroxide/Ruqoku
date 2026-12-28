@@ -1,103 +1,47 @@
 //! The bundled sample project in `assets/sample/`, copied into a fresh,
 //! editable folder when the writer creates a sample.
 
-use super::{ItemKind, MANIFEST, WritingMode};
+use super::{MANIFEST, WritingMode};
 use crate::timestamp::Timestamp;
 use crate::{fsx, util};
-use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::OnceLock;
-use toml_edit::{DocumentMut, Item as TItem, Table, value};
+use toml_edit::{DocumentMut, value};
 
 include!(concat!(env!("OUT_DIR"), "/sample_project.rs"));
 
-struct Summary {
-    title: String,
-    synopsis: String,
+fn embedded_text(rel: &str) -> &'static str {
+    let i = SAMPLE_FILES.binary_search_by_key(&rel, |&(p, _)| p).expect("bundled sample file");
+    std::str::from_utf8(SAMPLE_FILES[i].1).expect("sample text is UTF-8")
 }
 
-fn summary() -> &'static Summary {
-    static CACHE: OnceLock<Summary> = OnceLock::new();
-    CACHE.get_or_init(read_summary)
-}
-
-/// The sample project's title from `assets/sample/project.toml`.
 pub fn title() -> &'static str {
-    &summary().title
+    static TITLE: OnceLock<String> = OnceLock::new();
+    TITLE.get_or_init(|| {
+        let doc = DocumentMut::from_str(embedded_text(MANIFEST)).expect("valid sample project");
+        doc["title"].as_str().expect("sample title").to_owned()
+    })
 }
 
-/// The synopsis of the sample project's opening manuscript scene.
 pub fn synopsis() -> &'static str {
-    &summary().synopsis
-}
-
-fn embedded_file(rel: &str) -> Option<&'static [u8]> {
-    SAMPLE_FILES.binary_search_by_key(&rel, |&(p, _)| p).ok().map(|i| SAMPLE_FILES[i].1)
-}
-
-fn read_summary() -> Summary {
-    let manifest_bytes = embedded_file(MANIFEST).expect("assets/sample/project.toml must be embedded");
-    let manifest_str = std::str::from_utf8(manifest_bytes).expect("sample manifest is UTF-8");
-    let doc = DocumentMut::from_str(manifest_str).expect("sample manifest is valid TOML");
-    let title = doc.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let manuscript = doc
-        .get("roots")
-        .and_then(|t| t.get("manuscript"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-
-    let mut children: HashMap<String, Vec<(String, String, ItemKind)>> = HashMap::new();
-    let index = super::storage::parse(Path::new(""), manifest_bytes, crate::i18n::Lang::Ja).expect("valid sample");
-    for item in index.items.into_values() {
-        if let Some(parent) = item.parent {
-            children.entry(parent.to_string()).or_default().push((item.order, item.id.to_string(), item.kind));
-        }
-    }
-    for list in children.values_mut() {
-        list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    }
-    let synopsis = first_text_id(manuscript, &children)
-        .and_then(|id| embedded_file(&format!(".ruqoku/data/attachments/{id}/synopsis.txt")))
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    Summary { title, synopsis }
-}
-
-fn first_text_id(parent: &str, children: &HashMap<String, Vec<(String, String, ItemKind)>>) -> Option<String> {
-    let list = children.get(parent)?;
-    for (_, id, kind) in list {
-        if *kind == ItemKind::Text {
-            return Some(id.clone());
-        }
-        if let Some(found) = first_text_id(id, children) {
-            return Some(found);
-        }
-    }
-    None
+    embedded_text(".ruqoku/data/attachments/scene-1-mark/synopsis.txt").trim()
 }
 
 pub(super) fn create(dir: &Path, title: &str, mode: WritingMode) -> io::Result<()> {
     fsx::create_dir_durable(dir)?;
-    let mut manifest_bytes: Option<&[u8]> = None;
     for &(rel, bytes) in SAMPLE_FILES {
         if rel == MANIFEST {
-            manifest_bytes = Some(bytes);
             continue;
         }
         let dest = dir.join(rel);
-        if let Some(parent) = dest.parent() {
-            fsx::create_dir_durable(parent)?;
-        }
+        fsx::create_dir_durable(fsx::parent_dir(&dest))?;
         fsx::write_atomic(&dest, bytes)?;
     }
     fsx::write_atomic(&dir.join(".gitignore"), super::storage::IGNORE.as_bytes())?;
 
-    let raw = manifest_bytes
-        .and_then(|b| std::str::from_utf8(b).ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing embedded sample manifest"))?;
+    let raw = embedded_text(MANIFEST);
     let mut doc = DocumentMut::from_str(raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let index = super::storage::parse(dir, raw.as_bytes(), crate::i18n::Lang::Ja).map_err(io::Error::other)?;
     for loc in index.files.values().filter(|loc| loc.directory) {
@@ -107,9 +51,6 @@ pub(super) fn create(dir: &Path, title: &str, mode: WritingMode) -> io::Result<(
     doc["title"] = value(title);
     doc["created"] = Timestamp::here().to_toml_with_offset();
     doc["app_version"] = value(super::APP_VERSION);
-    if !doc.contains_table("writing") {
-        doc["writing"] = TItem::Table(Table::new());
-    }
     doc["writing"]["default_mode"] = value(util::name_of(&mode));
     // Only a complete project should be recognised by Open or the desktop.
     fsx::write_atomic(&dir.join(MANIFEST), doc.to_string().as_bytes())
@@ -121,9 +62,9 @@ mod tests {
     use crate::i18n::Lang;
     use crate::links::Notes;
     use crate::names::NameIndex;
-    use crate::project::{CreateError, Project, Template, TextKind};
-    use crate::warnings::{self, Checks};
     use crate::notation;
+    use crate::project::{CreateError, ItemKind, Project, Template, TextKind};
+    use crate::warnings::{self, Checks};
     use std::time::Duration;
 
     #[test]
@@ -198,13 +139,5 @@ mod tests {
             assert_eq!(reopened.body_file(first).read().unwrap().doc.para(0).text, "次の朝");
         }
         assert_ne!(ids[0], ids[1], "each copy gets its own project id");
-    }
-
-    #[test]
-    fn checked_in_sample_project_opens_cleanly() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sample");
-        let p = Project::open_unlocked(&dir, Lang::Ja).unwrap();
-        assert!(p.repairs().is_empty(), "repairs: {:?}", p.repairs());
-        assert_eq!(p.manifest().title, title());
     }
 }

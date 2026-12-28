@@ -55,7 +55,7 @@ The project settings are in the project's `project.toml` file. See [The project 
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Interface language** | Sets the language of menus, dialogs and this guide. You can also choose **English** or **日本語** on the start screen. Names a project already holds, such as **Manuscript**, stay as written. | **Follow system**: Japanese if it appears anywhere in your system's preferred languages, otherwise English |
+| **Interface language** | Sets the language of menus, including text field menus, the colour picker, dialogs and this guide. You can also choose **English** or **日本語** on the start screen. Names a project already holds, such as **Manuscript**, stay as written. | **Follow system**: Japanese if it appears anywhere in your system's preferred languages, otherwise English |
 
 ### Startup
 
@@ -74,12 +74,12 @@ See [Snapshots and compare](../snapshots/).
 
 ### Backups for this project
 
-These settings apply to the open project on this computer. See [Saving and recovery](../saving/) for how to open a ZIP.
+The backup schedule belongs to this project's ID and folder on this computer. If either changes, set up backups again. See [Saving and recovery](../saving/) for how to open a ZIP.
 
 | Setting | What it does | Default |
 |---|---|---|
 | **Automatic backups** | **On close** makes a ZIP each time you close the project. **Daily** makes one after the first save of project content each day. | Off |
-| **Backup folder** | Choose a folder outside the project. Ruqoku shows the subfolder that holds this project's ZIPs. | None |
+| **Backup folder** | Choose a folder outside the project. Changing it keeps your schedule and the number of backups to keep. Ruqoku shows the subfolder that holds this project's ZIPs. | None |
 | **Backups to keep** | Keep this many recent ZIPs, from 1 to 999. Appears after you choose a folder. | 7 |
 
 ### Discord Rich Presence
@@ -117,7 +117,7 @@ If the check fails, the line starts with **Couldn't check:** and gives the reaso
 
 ## Appearance
 
-The colours of the window and of the page you write on come from here. They apply to every project.
+The current theme controls the colours of the window and the page in every project.
 
 ### Brightness
 
@@ -139,7 +139,7 @@ Choose **Make a theme**, or point at a theme that comes with Ruqoku and choose t
 
 | Setting | What it does |
 |---|---|
-| **Name** | Up to 8 characters. Until you type one, the theme is named after the traditional Japanese colour nearest to its own. |
+| **Name** | Up to 8 characters, without trailing spaces. Until you type one, the theme is named after the traditional Japanese colour nearest to its own. |
 | **Colour** | The hue. |
 | **Strength** | How strong the colour is on the band and the buttons. |
 | **Tint of the paper** | How much of the colour the paper takes. |
@@ -151,7 +151,7 @@ Drag a slider, or click it and use the arrow keys. With **Shift** the arrow keys
 
 ### Share a theme
 
-The line beside **To share it**, such as `菖蒲/325/60/35`, holds the whole theme. **Copy** puts it on the clipboard, to send to someone else.
+The line beside **To share it**, such as `菖蒲/325/60/35`, holds the whole theme. The four parts are the name, colour, strength and paper tint. A bold band adds `/濃` at the end. **Copy** puts it on the clipboard, to send to someone else.
 
 To add a theme you were given, choose **Add from text** and paste the line. The dialog shows the theme before you add it. If the line can't be read, the dialog says which part is wrong.
 
@@ -200,7 +200,7 @@ The backdrop is the same in the light and in the dark. It doesn't change your [F
 | Setting | What it does | Default |
 |---|---|---|
 | **Size** | The text size, from 10 to 48 px. | 20 px vertical, 18 px horizontal |
-| **Line spacing** | The distance from one line to the next, as a multiple of the text size, from 1.5 to 3.0. | 2.2 |
+| **Line spacing** | The distance from one line to the next, as a multiple of the text size, from 1.5 to 3.0. A step here adds or subtracts 0.1, so 2.15 becomes 2.25 or 2.05. | 2.2 |
 | **Letter spacing** | Extra space between characters, as a share of the text size, from 0 to 0.20. | 0.00 |
 | **Line length** | The most characters a line holds, from 10 to 80. | 40 chars |
 | **Shorten lines to fit the window** | On, lines shorten when the pane is too small for the full line length. Off, every line has the full length. | On |
@@ -212,7 +212,7 @@ The backdrop is the same in the light and in the dark. It doesn't change your [F
 | **Caret blink** | Off, the caret stays solid. On, it blinks, and stays solid while you type. | On |
 | **Caret width** | From 1 to 4 px. | 2 px |
 | **Highlight the current line** | Marks the line that holds the caret. | Off |
-| **Ruled lines** | Draws thin lines between the lines of text. | On |
+| **Ruled lines** | Draws thin lines between the lines of text, leaving gaps for visible readings and emphasis marks where space is tight. | On |
 | **Show the document title above the text** | Shows the title before the first line of a document. | On |
 | **Typewriter scrolling: keep the current line in the middle** | Scrolls as you write so the caret's line stays in the middle of the editor. **View > Toggle typewriter scrolling** switches it too. | Off |
 | **Show invisible characters** | Draws faint marks for spaces, tabs and paragraph ends. **View > Show or hide invisible characters** switches it too. | Off |
@@ -294,6 +294,8 @@ These settings change the Continuous view, the Cards view and the tree. See [Vie
 | **Card label colour** | Shows a card's label colour as a **Stripe** along one edge, or as a **Card tint** over the whole card. | **Stripe** |
 | **Row direction** | Fills the Cards grid **As the book is bound**, which is from the right for a vertical book, or always **Left to right** or **Right to left**. | **As the book is bound** |
 
+In `settings.toml`, the three values for `cards_direction` are `"binding"`, `"left_to_right"` and `"right_to_left"`, respectively.
+
 ### Tree
 
 | Setting | What it does | Default |
@@ -303,7 +305,7 @@ These settings change the Continuous view, the Cards view and the tree. See [Vie
 
 ## Targets
 
-The first group belongs to the application. **Project targets** belong to the open project and need one to be open. [Targets and statistics](../targets/) explains them.
+The first group applies to every project. **Project targets** and **New manuscript documents** apply only to the open project. See [Targets and statistics](../targets/).
 
 | Setting | Default |
 |---|---|
@@ -316,6 +318,7 @@ The first group belongs to the application. **Project targets** belong to the op
 | **Writing days** | Every day of the week |
 | **Session target** | **None**, or **Fixed** or **Daily** |
 | **Session** | **Reset session** starts a new session count |
+| **New manuscript documents** | **Inherit** for the template and for the character target and upper limit |
 
 ## Focus mode
 
@@ -367,4 +370,4 @@ Posting copies always use these separators. Text files use them unless you set d
 
 ### Labels, statuses, keywords and custom fields
 
-The tab ends with the lists of labels, statuses and keywords, and with **Custom fields**. [Planning](../planning/) explains them.
+The tab ends with the lists of labels, statuses and keywords, and with **Custom fields**. Names are saved without spaces at either end. A name you haven't edited follows changes made elsewhere, even while Settings is open. [Planning](../planning/) explains these lists.

@@ -9,7 +9,7 @@ use ruqoku_text::layout::{ParagraphLayout, RubyBox};
 
 use super::EditorView;
 use super::element::Frame;
-use super::geom::{Geom, Scrolled};
+use super::geom::{Geom, HAIR, Scrolled};
 use super::ruling::{beside_lines, segments};
 use crate::glyphs::GlyphCtx;
 
@@ -132,7 +132,7 @@ fn beside_words(p: &Paragraph, l: &ParagraphLayout, lines: Range<usize>) -> Vec<
         let on = l.range_rects(span.start..span.end).into_iter().find(|w| w.0 == rb.line as usize)?;
         Some((on.0, (on.1, on.2)))
     };
-    let beside = beside_lines(l, lines.clone()).map(|(line, ends)| (line as usize, ends));
+    let beside = beside_lines(l, lines.clone(), HAIR).map(|(line, ends)| (line as usize, ends));
     beside.chain(l.rubies_on(lines).iter().filter_map(word)).collect()
 }
 

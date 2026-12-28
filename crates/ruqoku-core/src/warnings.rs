@@ -222,8 +222,8 @@ pub fn apply(doc: &mut Document, findings: &[Warning], sel: Selection) -> (Vec<C
     for w in findings.iter().rev() {
         let (range, replacement) = w.fix();
         let e = edit::insert_text(doc, range, replacement);
-        a = e.map(a, sel.is_empty());
-        b = e.map(b, true);
+        a = e.replaced.map(a, sel.is_empty());
+        b = e.replaced.map(b, true);
         changes.push(e.change);
     }
     let after = if sel.anchor <= sel.head { Selection::new(a, b) } else { Selection::new(b, a) };

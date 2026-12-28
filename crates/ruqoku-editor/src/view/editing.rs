@@ -3,10 +3,10 @@ use std::ops::Range;
 use gpui_kit::{App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, Focusable, Window};
 
 use ruqoku_core::assists::{self, Plan};
-use ruqoku_core::buffer::Buffer;
+use ruqoku_core::buffer::{Buffer, Cause};
 use ruqoku_core::comments;
 use ruqoku_core::doc::{Mark, Paragraph, Pos};
-use ruqoku_core::edit::{self, Edit, InsertMode, RubyTarget};
+use ruqoku_core::edit::{self, InsertMode, RubyTarget};
 use ruqoku_core::history::{self, Group, Selection, StepKind};
 use ruqoku_core::i18n;
 use ruqoku_core::name_ruby;
@@ -34,6 +34,13 @@ impl EditorView {
     pub(super) fn edit_doc<R>(&mut self, src: usize, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer) -> R) -> R {
         let (r, delta) = self.sources[src].model.clone().update(cx, |m, cx| m.edit(cx, f));
         if let Some(d) = delta {
+            if self.sources.len() > 1 && d.applied.iter().any(|a| matches!(a.cause, Cause::Edit { .. })) {
+                for other in &self.sources {
+                    if other.model.read(cx).buffer().history().redo_top().is_some() {
+                        other.model.update(cx, |m, cx| m.edit(cx, Buffer::discard_redo));
+                    }
+                }
+            }
             self.follow(src, &d, cx);
             self.sync_source_delta(src, &d, cx);
         }
@@ -65,7 +72,7 @@ impl EditorView {
 
     fn collapse_cross_doc_selection_for_edit(&mut self, cx: &mut Context<Self>) -> Option<(usize, Selection)> {
         let (start, end) = (self.sel.start(), self.sel.end());
-        if self.refuses_edit(start.src, cx) {
+        if self.refuses_selection(self.sel, cx) {
             return None;
         }
         if start.src != end.src {
@@ -78,7 +85,6 @@ impl EditorView {
         let after = self.edit_doc(src, cx, |b| b.run(plan, before));
         self.sel = ViewSelection::local(src, after);
         self.aff = Affinity::Downstream;
-        self.goal = None;
         self.touch(cx);
     }
 
@@ -104,10 +110,8 @@ impl EditorView {
 
     pub(super) fn end_group(&mut self, cx: &mut Context<Self>) {
         let Some((g, range)) = self.group.take() else { return };
-        let members: Vec<usize> =
-            range.clone().filter(|&src| self.source(src).read(cx).buffer().history().in_group(g.id)).collect();
+        let n = range.clone().filter(|&src| self.source(src).read(cx).buffer().history().in_group(g.id)).count() as u32;
         for src in range {
-            let n = members.len() as u32;
             self.source(src).update(cx, |m, _| {
                 m.set_group(None);
                 m.retag_group(g.id, n);
@@ -126,18 +130,17 @@ impl EditorView {
         frag: &[Paragraph],
         mode: InsertMode,
         cx: &mut Context<Self>,
-    ) -> Option<(usize, Selection, Edit)> {
+    ) -> Option<(usize, Selection, Selection)> {
         let Some((src, before)) = self.collapse_cross_doc_selection_for_edit(cx) else {
             self.end_group(cx);
             return None;
         };
         let e = self.edit_doc(src, cx, |b| b.replace(kind, before.range(), frag, mode, before));
         self.end_group(cx);
-        let e = e?;
-        self.sel = ViewSelection::caret(DocPos::new(src, e.inserted_end));
-        self.goal = None;
+        let at = Selection::caret(e?.replaced.inserted_end);
+        self.sel = ViewSelection::local(src, at);
         self.touch(cx);
-        Some((src, before, e))
+        Some((src, before, at))
     }
 
     /// Writes `name` at the caret, over the selection: with its ruby where
@@ -175,7 +178,7 @@ impl EditorView {
         if self.sel.is_empty() {
             let h = self.sel.head;
             let p = if forward { self.next_word(h, cx) } else { self.prev_word(h, cx) };
-            if p.src != h.src {
+            if p.src != h.src || self.refuses_edit(h.src, cx) {
                 return;
             }
             self.sel = ViewSelection::new(h, p);
@@ -198,8 +201,7 @@ impl EditorView {
     }
 
     pub(super) fn insert_tab(&mut self, _: &InsertTab, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.sources.get(self.sel.start().src) else { return };
-        match s.model.read(cx).config().tab_inserts {
+        match self.source(self.sel.start().src).read(cx).config().tab_inserts {
             TabInserts::FullWidthSpace => self.insert_text("\u{3000}", false, cx),
             TabInserts::Tab => self.insert_text("\t", false, cx),
             TabInserts::Nothing => {}
@@ -213,7 +215,17 @@ impl EditorView {
                 if redo { h.redo_top() } else { h.undo_top() }
             })
             .collect();
-        if redo { history::redo_plan(&tops) } else { history::undo_plan(&tops) }
+        if !redo {
+            return history::undo_plan(&tops);
+        }
+        let plan = history::redo_plan(&tops);
+        if let Some(&first) = plan.first() {
+            let pending = self.source(first).read(cx).buffer().history();
+            if self.sources.iter().any(|s| pending.redo_blocked_by(s.model.read(cx).buffer().history())) {
+                return Vec::new();
+            }
+        }
+        plan
     }
 
     fn step(&mut self, redo: bool, cx: &mut Context<Self>) {
@@ -225,8 +237,8 @@ impl EditorView {
         }
         let mut caret = None;
         for &src in &srcs {
-            if let Some(s) = self.edit_doc(src, cx, |b| if redo { b.redo() } else { b.undo() })
-                && caret.is_none()
+            if let Some(s) = self.edit_doc(src, cx, |b| if redo { b.redo() } else { b.undo_in_view(srcs.len()) })
+                && (caret.is_none() || src == self.sel.head.src)
             {
                 caret = Some((src, s));
             }
@@ -274,6 +286,9 @@ impl EditorView {
     }
 
     pub(super) fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if self.refuses_selection(self.sel, cx) {
+            return;
+        }
         if let Some(item) = self.clipboard_item(cx) {
             cx.write_to_clipboard(item);
             self.delete_selection(StepKind::Cut, cx);
@@ -297,7 +312,7 @@ impl EditorView {
                 {
                     return Some(notation::parse_fragment(n));
                 }
-                return Some(notation::parse_fragment(&notation::normalize_line_endings(s.text())));
+                return Some(notation::parse_fragment(s.text()));
             }
         }
         None
@@ -306,13 +321,12 @@ impl EditorView {
     pub(super) fn paste_item(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
         let Some(frag) = Self::fragment_from(&item) else { return };
         let count = frag.len();
-        let Some((src, before, _)) = self.replace_selection(StepKind::Paste, &frag, InsertMode::Paste, cx) else {
+        let Some((src, before, at)) = self.replace_selection(StepKind::Paste, &frag, InsertMode::Paste, cx) else {
             return;
         };
         if count > 1 && self.source(src).read(cx).config().indent_pasted {
             let start_para = before.start().para;
             let sup = self.source(src).read(cx).config().assist.indent_suppressing.clone();
-            let Some((_, at)) = self.sel.in_one() else { return };
             let after = self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Assist, at, |d| {
                     let (ch, after) = edit::format_indentation(d, start_para..start_para + count, &sup, at);
@@ -338,14 +352,18 @@ impl EditorView {
         self.replace_selection(StepKind::Paste, &frag, InsertMode::Paste, cx);
     }
 
-    fn span_selection(&mut self, cx: &mut Context<Self>) -> Option<(usize, Selection)> {
+    fn selection_in_one_document(&mut self, hint: &str, cx: &mut Context<Self>) -> Option<(usize, Selection)> {
         if self.composing.is_some() {
             return None;
         }
-        let Some((src, sel)) = self.sel.in_one() else {
-            self.hint("span.one_document", cx);
-            return None;
-        };
+        self.sel.in_one().or_else(|| {
+            self.hint(hint, cx);
+            None
+        })
+    }
+
+    fn span_selection(&mut self, cx: &mut Context<Self>) -> Option<(usize, Selection)> {
+        let (src, sel) = self.selection_in_one_document("span.one_document", cx)?;
         (!self.refuses_edit(src, cx)).then_some((src, sel))
     }
 
@@ -369,20 +387,35 @@ impl EditorView {
             Selection::new(Pos::new(target.para, target.range.start), Pos::new(target.para, target.range.end)),
         );
         let base = self.doc(src, cx).para(target.para).text[target.range.clone()].to_string();
-        let anchor = self.anchor_for(DocPos::new(src, Pos::new(target.para, target.range.end)), cx);
+        let anchor = self.anchor_for(DocPos::new(src, Pos::new(target.para, target.range.end)), crate::ruby::WIDTH, cx);
         let model = self.source(src).clone();
-        let pop = cx.new(|cx| RubyPopover::new(target, base, anchor, window, cx));
-        cx.subscribe_in(&pop, window, move |this: &mut Self, _, ev: &RubyPopoverEvent, window, cx| {
-            match ev {
-                RubyPopoverEvent::Confirm(target, text) => {
-                    if let Some(src) = this.sources.iter().position(|s| s.model == model) {
-                        this.apply_ruby(src, target.clone(), text.clone(), cx);
-                    }
+        let pop = cx.new(|cx| RubyPopover::new(target, base.clone(), anchor, window, cx));
+        cx.subscribe_in(&pop, window, move |this: &mut Self, popover, ev: &RubyPopoverEvent, window, cx| {
+            let refocus = this.refocus_after(&popover, window, cx);
+            if let RubyPopoverEvent::Confirm(original, text) = ev {
+                let target = this.sources.iter().position(|s| s.model == model).and_then(|src| {
+                    let sel = this.sel_in(src)?;
+                    let doc = this.doc(src, cx);
+                    let current = edit::ruby_target(doc, sel.range()).ok()?;
+                    (current.existing == original.existing
+                        && doc.para(current.para).text[current.range.clone()] == base)
+                        .then_some((src, current))
+                });
+                let Some((src, target)) = target else {
+                    popover.update(cx, |p, _| p.keep_open());
+                    this.hint("span.changed", cx);
+                    return;
+                };
+                if this.refuses_edit(src, cx) {
+                    popover.update(cx, |p, _| p.keep_open());
+                    return;
                 }
-                RubyPopoverEvent::Cancel => {}
+                this.apply_ruby(src, &target, text, cx);
             }
             this.ruby = None;
-            this.focus.focus(window, cx);
+            if refocus {
+                this.focus.focus(window, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -391,11 +424,17 @@ impl EditorView {
         cx.notify();
     }
 
-    fn apply_ruby(&mut self, src: usize, target: RubyTarget, text: String, cx: &mut Context<Self>) {
+    fn refocus_after<T: Focusable + 'static>(&self, pop: &Entity<T>, window: &Window, cx: &App) -> bool {
+        pop.read(cx).focus_handle(cx).contains_focused(window, cx)
+            || window.focused(cx).is_none()
+            || self.focus.is_focused(window)
+    }
+
+    fn apply_ruby(&mut self, src: usize, target: &RubyTarget, text: &str, cx: &mut Context<Self>) {
         let caret = Selection::caret(Pos::new(target.para, target.range.end));
         let before = self.sel_in(src).unwrap_or(caret);
         let res = self.edit_doc(src, cx, |b| {
-            b.command(StepKind::Span, before, |d| match edit::apply_ruby(d, &target, &text) {
+            b.command(StepKind::Span, before, |d| match edit::apply_ruby(d, target, text) {
                 Ok(c) => (vec![c], caret, Ok(())),
                 Err(e) => (Vec::new(), before, Err(e)),
             })
@@ -420,13 +459,7 @@ impl EditorView {
     /// that the next key does not type over the phrase. `None`, with a hint
     /// that says why when it is not plain, when there is none.
     pub fn link_phrase(&mut self, cx: &mut Context<Self>) -> Option<(Entity<DocModel>, Range<Pos>)> {
-        if self.composing.is_some() {
-            return None;
-        }
-        let Some((src, sel)) = self.sel.in_one() else {
-            self.hint("comment.one_document", cx);
-            return None;
-        };
+        let (src, sel) = self.selection_in_one_document("comment.one_document", cx)?;
         if self.source(src).read(cx).buffer().is_read_only() {
             return None;
         }
@@ -442,50 +475,54 @@ impl EditorView {
 
     /// Opens the note box anchored to the current selection (or the
     /// sentence at the caret when nothing is selected), to add a revision
-    /// note or foreshadowing. Focus returns
-    /// to the editor immediately once the note is saved or cancelled.
+    /// note or foreshadowing.
     pub fn open_comment_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composing.is_some() {
-            return;
-        }
-        let Some((src, sel)) = self.sel.in_one() else {
-            self.hint("comment.one_document", cx);
-            return;
-        };
-        // A read-only text is a version shown for comparing, or a preview:
-        // nothing keeps its notes, so one written there would be lost.
+        let Some((src, sel)) = self.selection_in_one_document("comment.one_document", cx) else { return };
         if self.source(src).read(cx).buffer().is_read_only() {
             return;
         }
-        let prev_sel = self.sel;
+        let version = self.source(src).read(cx).buffer().version();
         let doc = self.doc(src, cx);
         let range = comments::anchor_range(doc, sel.range());
         let quote = comments::extract_quote(doc, range.clone());
         if range.start < range.end {
             self.sel = ViewSelection::local(src, Selection::new(range.start, range.end));
         }
-        let anchor = self.anchor_for(DocPos::new(src, range.end), cx);
+        let anchor = self.anchor_for(DocPos::new(src, range.end), crate::comment::WIDTH, cx);
         let model = self.source(src).clone();
-        let pop = cx.new(|cx| CommentPopover::new(range, quote, anchor, window, cx));
+        let pop = cx.new(|cx| CommentPopover::new(quote.clone(), anchor, window, cx));
         cx.subscribe_in(&pop, window, move |this: &mut Self, popover, ev: &CommentPopoverEvent, window, cx| {
-            // Closed from inside (Enter, Esc, a press beside it) the editor
-            // takes the focus back; closed because the focus went elsewhere,
-            // it leaves the focus there.
-            let had_focus = popover.read(cx).focus_handle(cx).contains_focused(window, cx);
-            let refocus = had_focus || window.focused(cx).is_none() || this.focus.is_focused(window);
+            let refocus = this.refocus_after(&popover, window, cx);
+            let src = this.sources.iter().position(|s| s.model == model);
+            let unchanged = model.read(cx).buffer().version() == version;
             match ev {
-                CommentPopoverEvent::Confirm(range, kind, body) => {
-                    let (kind, body) = (kind.clone(), body.clone());
-                    let added = model.update(cx, |m, cx| m.add_comment(range.clone(), kind, body, cx));
+                CommentPopoverEvent::Confirm(kind, body) => {
+                    let target = src.and_then(|src| {
+                        if model.read(cx).buffer().is_read_only() {
+                            return None;
+                        }
+                        let mapped = if unchanged { range.clone() } else { this.sel_in(src)?.range() };
+                        let valid = unchanged || comments::extract_quote(this.doc(src, cx), mapped.clone()) == quote;
+                        valid.then_some((src, mapped))
+                    });
+                    let Some((src, target)) = target else {
+                        popover.update(cx, |p, _| p.keep_open());
+                        this.hint("span.changed", cx);
+                        return;
+                    };
+                    let added = model.update(cx, |m, cx| m.add_comment(target, kind.clone(), body.clone(), cx));
                     this.active_comment = Some(added.id);
-                    if let Some(src) = this.sources.iter().position(|s| s.model == model) {
-                        // Place caret at the end of the anchored range so drafting continues smoothly.
-                        this.sel = ViewSelection::local(src, Selection::caret(added.end));
-                        this.touch(cx);
-                    }
+                    this.sel = ViewSelection::local(src, Selection::caret(added.end));
+                    this.touch(cx);
                 }
                 CommentPopoverEvent::Cancel => {
-                    this.sel = prev_sel;
+                    if let Some(src) = src
+                        && unchanged
+                    {
+                        this.sel = ViewSelection::local(src, sel);
+                    } else {
+                        this.sel = ViewSelection::caret(this.clamp(this.sel.head, cx));
+                    }
                 }
             }
             this.comment = None;
@@ -529,12 +566,15 @@ impl EditorView {
 
     pub(super) fn set_mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
         let Some((src, before)) = self.span_selection(cx) else { return };
-        self.edit_doc(src, cx, |b| {
+        let skipped = self.edit_doc(src, cx, |b| {
             b.command(StepKind::Span, before, |d| {
                 let o = edit::set_emphasis_mark(d, before.range(), mark);
-                (o.changes, before, ())
+                (o.changes, before, o.skipped_ruby)
             })
         });
+        if skipped == Some(true) {
+            self.hint("emphasis.skipped_ruby", cx);
+        }
         self.touch(cx);
     }
 
@@ -670,7 +710,7 @@ impl EditorView {
             }
             let snapshot = (whole && !matches!(format, Format::Periods)).then(|| EditorEvent::Snapshot {
                 item: m.item().clone(),
-                before: m.doc().clone(),
+                before: m.buffer().document_for_save(),
                 reason: Reason::Format,
             });
             self.apply_findings(src, &ws, cx);

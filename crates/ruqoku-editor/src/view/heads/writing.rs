@@ -1,14 +1,13 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui_kit::{App, Bounds, FontId, Hsla, Pixels, Point, SharedString, point, px};
+use gpui_kit::{App, Bounds, Hsla, Pixels, Point, SharedString, point, px};
 
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::Tcy;
-use ruqoku_text::{FaceId, ParagraphLayout, Style};
+use ruqoku_text::{ParagraphLayout, Style};
 
 use super::placing::{LINE, TAG};
-use crate::config::{self, EditorConfig};
+use crate::config::EditorConfig;
 use crate::glyphs::{Draw, GlyphCtx, Place, emit_glyphs};
 use crate::scale;
 use crate::tategaki::{ROUNDED_DOWN, extent, set};
@@ -42,7 +41,6 @@ impl Paper {
 }
 
 pub struct Hand {
-    mode: WritingMode,
     body: Style,
     label: Style,
     mark: Style,
@@ -70,15 +68,10 @@ impl Hand {
             standard_mark: settings.standard_mark(mode),
         };
         Hand {
-            mode,
             body: style(mode, Typeface::Pencil, scale::BODY, LINE, 0.0),
             label: style(mode, Typeface::Gothic, scale::COUNT, TAG, 0.04),
             mark: style(WritingMode::Horizontal, Typeface::Gothic, scale::COUNT, TAG, MARK_LETTER_SPACING),
         }
-    }
-
-    pub fn mode(&self) -> WritingMode {
-        self.mode
     }
 
     pub fn body(
@@ -109,12 +102,6 @@ impl Hand {
     pub fn mark(&self, text: &SharedString, cx: &mut App) -> Arc<ParagraphLayout> {
         set(text, &self.mark, None, cx)
     }
-
-    pub fn fonts(&self, cx: &mut App) -> HashMap<FaceId, FontId> {
-        config::register_pending_fonts(cx);
-        let faces = [&self.body, &self.label, &self.mark].into_iter().flat_map(|s| &s.chain);
-        faces.filter_map(|&f| Some((f, config::font_id(cx, f)?))).collect()
-    }
 }
 
 struct Lines {
@@ -129,10 +116,9 @@ impl Place for Lines {
     }
 }
 
-pub struct Pen<'a> {
+pub struct Pen {
     pub paper: Paper,
     pub cull: Bounds<Pixels>,
-    pub fonts: &'a HashMap<FaceId, FontId>,
     pub scale: f32,
 }
 
@@ -142,10 +128,10 @@ pub struct Inks {
     pub body: Hsla,
 }
 
-impl Pen<'_> {
+impl Pen {
     fn write(&self, out: &mut Vec<Draw>, l: &ParagraphLayout, (across, along): (f32, f32), ink: Hsla, cx: &mut App) {
         let place = Lines { paper: self.paper, across: across - (l.pitch - l.size), along };
-        let ctx = GlyphCtx { place, cull: self.cull, fonts: self.fonts };
+        let ctx = GlyphCtx { place, cull: self.cull };
         emit_glyphs(out, l, 0.0, |_| ink, &ctx, cx);
     }
 

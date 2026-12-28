@@ -26,8 +26,6 @@ pub struct LogFile {
 }
 
 impl LogFile {
-    /// Opens `name` in `dir` for appending, rotated at 5 MB and keeping five
-    /// files.
     pub fn open(dir: &Path, name: &str) -> io::Result<LogFile> {
         Self::with_limits(dir, name, MAX_BYTES, KEEP)
     }

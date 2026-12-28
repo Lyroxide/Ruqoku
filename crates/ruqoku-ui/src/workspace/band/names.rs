@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::*, px,
@@ -40,10 +38,6 @@ impl Band {
             let (ground, tip) = (c.obi_frame, title.clone());
             let name = div()
                 .id(SharedString::from(format!("band-chapter-{id}")))
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("band-chapter-{id}")
-                })
                 .role(Role::Button)
                 .aria_label(title.clone())
                 .occlude()
@@ -79,8 +73,11 @@ impl Band {
             0 => lang.format_chars(span.scene.chars),
             target => format!("{} / {}", i18n::format_int(span.scene.chars), lang.format_chars(target)),
         };
-        let chars = match &scene.status {
-            Some(status) => lang.t_args("band.scene_status", &[("chars", &chars), ("status", status)]),
+        let project = self.project().read(cx).project();
+        let item = project.item(&scene.id);
+        let status = item.and_then(|i| i.status.as_deref()).and_then(|id| project.manifest().status(id));
+        let chars = match status {
+            Some(status) => lang.t_args("band.scene_status", &[("chars", &chars), ("status", &status.name)]),
             None => chars,
         };
         let tip = SharedString::from(lang.t_args("band.scene", &[("title", &scene.title), ("rest", &chars)]));
@@ -89,7 +86,8 @@ impl Band {
             Some(0) => c.obi_ink.opacity(if c.dark && !c.eink { 0.66 } else { 0.5 }),
             _ => c.obi_ink,
         };
-        let dot = scene.label.filter(|_| uses.is_none()).map(|color| {
+        let label = item.filter(|_| uses.is_none()).and_then(|i| widgets::item_label_color(project, i));
+        let dot = label.map(|color| {
             div().flex_none().size(px(10.0)).border_1().border_color(c.obi_ink.opacity(0.5)).bg(c.label(color))
         });
         let count = uses.filter(|n| *n > 0).map(|n| div().flex_none().ui_count().child(i18n::format_int(n)));
@@ -159,15 +157,9 @@ pub(super) fn item_menu(
         let ws = this.read(cx);
         (ws.tree.downgrade(), ws.focus.clone())
     };
-    let on_workspace = |f: fn(&mut Workspace, &ItemId, &mut Window, &mut Context<Workspace>)| {
-        let (ws, id) = (ws.clone(), id.clone());
-        Rc::new(move |window: &mut Window, cx: &mut App| {
-            let _ = ws.update(cx, |ws, cx| f(ws, &id, window, cx));
-        })
-    };
     let on_band = OnSpine {
-        open: on_workspace(|ws, id, window, cx| ws.reveal_in_tree(id, window, cx)),
-        rename: on_workspace(|ws, id, window, cx| {
+        open: crate::workspace::on_item(ws, id, Workspace::reveal_in_tree),
+        rename: crate::workspace::on_item(ws, id, |ws, id, window, cx| {
             ws.reveal_in_tree(id, window, cx);
             ws.tree.update(cx, |t, cx| t.rename_new(id, window, cx));
         }),

@@ -1,4 +1,3 @@
-
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -7,21 +6,21 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, ListAlignment, ListOffset,
-    ListState, ParentElement, Role, SharedString, Stateful, Styled, Task, Window, div, list, prelude::*, px,
+    AnyElement, AppContext, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, ListAlignment, ListOffset, ListState,
+    ParentElement, Role, SharedString, Stateful, Styled, Task, Window, div, list, prelude::*, px,
 };
 
 use ruqoku_core::appearances::Cast;
 use ruqoku_core::comments::{Comment, Target};
 use ruqoku_core::doc::Pos;
-use ruqoku_core::i18n::{self, Lang};
+use ruqoku_core::i18n::{self, Lang, quoted};
 use ruqoku_core::links::Reach;
 use ruqoku_core::project::{ItemId, ItemKind, Project, display_title};
 use ruqoku_core::search::Hit;
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
-use super::comments::{number, quoted};
+use super::comments::number;
 use super::{Inspector, InspectorEvent, ink_when_picked, picked};
 use crate::project::Planted;
 use crate::scale::TypeScale;
@@ -98,12 +97,9 @@ enum RelatedRow {
         page: ItemId,
         name: String,
         count: usize,
-        first: Option<Range<Pos>>,
+        first: Range<Pos>,
     },
-    Link {
-        doc: ItemId,
-        row: LinkRow,
-    },
+    Link(LinkRow),
     Foreshadowing {
         idx: usize,
         doc: ItemId,
@@ -122,26 +118,9 @@ impl RelatedRow {
             RelatedRow::AppearanceDoc { doc, .. } => RowKey::Doc(doc.clone()),
             RelatedRow::AppearancePlace { doc, place_idx, .. } => RowKey::Place(doc.clone(), *place_idx),
             RelatedRow::CastPage { page, .. } => RowKey::Page(page.clone()),
-            RelatedRow::Link { row, .. } => RowKey::Link(row.id.clone()),
+            RelatedRow::Link(row) => RowKey::Link(row.id.clone()),
             RelatedRow::Foreshadowing { note, .. } => RowKey::Note(note.id.clone()),
             RelatedRow::EmptyNote(_) => RowKey::Empty,
-        }
-    }
-
-    fn same(&self, other: &RelatedRow) -> bool {
-        use RelatedRow::*;
-        match (self, other) {
-            (Heading { id: a, .. }, Heading { id: b, .. }) => a == b,
-            (LinkSection { id: a, .. }, LinkSection { id: b, .. }) => a == b,
-            (AppearanceDoc { doc: a, .. }, AppearanceDoc { doc: b, .. }) => a == b,
-            (AppearancePlace { doc: a, place_idx: i, .. }, AppearancePlace { doc: b, place_idx: j, .. }) => {
-                a == b && i == j
-            }
-            (CastPage { page: a, .. }, CastPage { page: b, .. }) => a == b,
-            (Link { row: a, .. }, Link { row: b, .. }) => a.id == b.id,
-            (Foreshadowing { note: a, .. }, Foreshadowing { note: b, .. }) => a.id == b.id,
-            (EmptyNote(_), EmptyNote(_)) => true,
-            _ => false,
         }
     }
 
@@ -151,8 +130,8 @@ impl RelatedRow {
 }
 
 fn changed(old: &[RelatedRow], new: &[RelatedRow]) -> (Range<usize>, usize) {
-    let head = old.iter().zip(new).take_while(|(a, b)| a.same(b)).count();
-    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a.same(b)).count();
+    let head = old.iter().zip(new).take_while(|(a, b)| a.key() == b.key()).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a.key() == b.key()).count();
     (head..old.len() - tail, new.len() - head - tail)
 }
 
@@ -318,7 +297,7 @@ impl Inspector {
             RelatedRow::CastPage { page, .. } => {
                 (Some(InspectorEvent::OpenInOther { item: page.clone(), range: None }), None)
             }
-            RelatedRow::Link { row, .. } => (Some(InspectorEvent::Follow(row.follow.clone())), None),
+            RelatedRow::Link(row) => (Some(InspectorEvent::Follow(row.follow.clone())), None),
             RelatedRow::Foreshadowing { doc, note, .. } => {
                 (Some(InspectorEvent::Follow(Target::Note { doc: doc.clone(), note: note.id.clone() })), None)
             }
@@ -334,7 +313,7 @@ impl Inspector {
         cx.notify();
     }
 
-    fn related_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn related_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if ev.keystroke.modifiers.modified() {
             return;
         }
@@ -342,7 +321,9 @@ impl Inspector {
         let rows = &self.related.rows;
         let at = self.related.current.as_ref().and_then(|k| rows.iter().position(|r| r.key() == *k));
         if matches!(key, "enter" | "space") {
-            if let Some(ix) = at {
+            if self.related.focus.is_focused(window)
+                && let Some(ix) = at
+            {
                 cx.stop_propagation();
                 self.press_related_row(ix, cx);
             }
@@ -363,6 +344,7 @@ impl Inspector {
         };
         cx.stop_propagation();
         let Some(to) = to else { return };
+        self.related.focus.focus(window, cx);
         self.related.current = Some(rows[to].key());
         reveal(&state, to);
         cx.notify();
@@ -494,9 +476,7 @@ impl Inspector {
                     .debug_selector(move || format!("related-first-{i}"))
                     .tab_stop(current)
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        if let Some(range) = first.clone() {
-                            cx.emit(InspectorEvent::Select { item: at.clone(), range });
-                        }
+                        cx.emit(InspectorEvent::Select { item: at.clone(), range: first.clone() });
                     }))
                     .icon_tip(AssetIcon::LocateFixed, lang.t_args("related.first", &[("title", name)]));
                 let times = times_text(*count, lang);
@@ -519,14 +499,11 @@ impl Inspector {
                     .child(find)
                     .into_any_element()
             }
-            RelatedRow::Link { doc, row } => {
-                let (doc, row) = (doc.clone(), row.clone());
-                self.link_row(ix, row, &doc, (current, shown), &c, cx)
-            }
+            RelatedRow::Link(row) => self.link_row(ix, row.clone(), (current, shown), &c, cx),
             RelatedRow::Foreshadowing { idx, title, note, payoffs, .. } => {
                 let i = *idx;
                 let done = note.done() == Some(true);
-                let state = lang.t(if done { "inspector.paid_off_badge" } else { "inspector.foreshadowing_open" });
+                let state = lang.t(if done { "inspector.comments_paid_off" } else { "inspector.foreshadowing_open" });
                 let payoffs = lang.t_args("related.payoffs", &[("n", &i18n::format_int(*payoffs))]);
                 let phrase = quoted(&note.quote, lang);
                 let said = [phrase.as_str(), note.body.as_str(), title.as_str(), state.as_str(), payoffs.as_str()]
@@ -616,7 +593,7 @@ impl Inspector {
         let title = |id: &ItemId| p.item(id).map(|it| display_title(it, lang)).unwrap_or_default();
         let times: usize = found.iter().map(|(_, cast)| cast.places(page).len()).sum();
         let summary = if !found.is_empty() {
-            let documents = lang.t_args("related.documents", &[("n", &i18n::format_int(found.len()))]);
+            let documents = lang.t_args("import.documents", &[("n", &i18n::format_int(found.len()))]);
             let times = times_text(times, lang);
             Some(lang.t_args("related.appears", &[("documents", &documents), ("times", &times)]))
         } else {
@@ -689,14 +666,12 @@ impl Inspector {
                 page: page.clone(),
                 name,
                 count: places.len(),
-                first: places.first().map(|pl| pl.text_range()),
+                first: places[0].text_range(),
             });
         }
         (top, rows)
     }
-}
 
-impl Inspector {
     fn build_links(&mut self, doc: &ItemId, cx: &mut Context<Self>) -> Vec<RelatedRow> {
         let lang = cx.lang();
         let live = self.project.read(cx).open_doc(doc).map(|m| m.read(cx).comments().to_vec());
@@ -717,7 +692,7 @@ impl Inspector {
         for (i, link) in leaving.iter().enumerate() {
             let Some(target) = link.target().cloned() else { continue };
             let (reach, note) = self.project.update(cx, |m, cx| m.end_of(&target, cx));
-            let to = self.target_text(&target, reach, note.as_ref(), cx);
+            let to = crate::pane::end_name(self.project.read(cx).project(), &target, reach, note.as_ref(), lang);
             let row = LinkRow {
                 id: format!("related-from-{i}"),
                 phrase: quoted(&link.quote, lang),
@@ -727,7 +702,7 @@ impl Inspector {
                 remove: (doc.clone(), link.id.clone()),
                 find: Some(link.range()),
             };
-            rows.push(RelatedRow::Link { doc: doc.clone(), row });
+            rows.push(RelatedRow::Link(row));
         }
         if !arriving.is_empty() {
             rows.push(RelatedRow::LinkSection {
@@ -744,7 +719,7 @@ impl Inspector {
             let to = match (&note, reach) {
                 (Some(n), Reach::Whole) => format!("{from}　→ {}", quoted(&n.quote, lang)),
                 (None, Reach::Whole) => from,
-                _ => format!("{from}　{}", self.target_text(&target, reach, None, cx)),
+                _ => format!("{from}　{}", crate::pane::end_name(p, &target, reach, None, lang)),
             };
             let row = LinkRow {
                 id: format!("related-to-{i}"),
@@ -755,31 +730,15 @@ impl Inspector {
                 remove: (t.doc.clone(), t.link.id.clone()),
                 find: None,
             };
-            rows.push(RelatedRow::Link { doc: doc.clone(), row });
+            rows.push(RelatedRow::Link(row));
         }
         rows
-    }
-
-    fn target_text(&self, target: &Target, reach: Reach, note: Option<&Comment>, cx: &App) -> String {
-        let lang = cx.lang();
-        let p = self.project.read(cx).project();
-        let title = p.item(target.doc()).map(|it| display_title(it, lang)).unwrap_or_default();
-        match (reach, note) {
-            (Reach::Trashed, _) => lang.t_args("link.trashed", &[("title", &title)]),
-            (Reach::Gone, _) => lang.t("link.gone"),
-            (Reach::Whole, Some(n)) => {
-                let quote = quoted(&n.quote, lang);
-                lang.t_args("link.to_note", &[("quote", &quote), ("title", &title)])
-            }
-            (Reach::Whole, None) => title,
-        }
     }
 
     fn link_row(
         &self,
         ix: usize,
         row: LinkRow,
-        doc: &ItemId,
         (current, shown): (bool, bool),
         c: &Chrome,
         cx: &Context<Self>,
@@ -840,7 +799,7 @@ impl Inspector {
                 .icon_tip(AssetIcon::Unlink, lang.t("related.remove_link"));
             row.child(unlink).into_any_element()
         } else if let Some(range) = find {
-            let at = doc.clone();
+            let at = remove.0;
             let find = widgets::mini_icon(SharedString::from(format!("{id}-find")))
                 .debug_selector(move || format!("{id}-find"))
                 .tab_stop(current)

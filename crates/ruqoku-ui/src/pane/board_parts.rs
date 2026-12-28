@@ -2,8 +2,8 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{Disableable, Icon, IconName};
 use gpui_kit::{
-    App, AppContext, Bounds, Context, Div, DragMoveEvent, Entity, MouseButton, MouseDownEvent, Pixels, Role, Stateful,
-    StatefulInteractiveElement, WeakEntity, Window, canvas, div, prelude::*, px, relative,
+    App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, MouseButton, MouseDownEvent, Pixels, Role,
+    Stateful, StatefulInteractiveElement, WeakEntity, Window, canvas, div, prelude::*, px, relative,
 };
 
 use ruqoku_core::cards::{
@@ -64,7 +64,7 @@ impl Pane {
                 menu.item(
                     widgets::menu_item(cx.t("board.filter"), "ruqoku::Find", cx)
                         .checked(open)
-                        .on_click(act(&pane, toggle_filter)),
+                        .on_click(act(&pane, Pane::toggle_board_filter)),
                 )
             },
         ));
@@ -242,7 +242,7 @@ impl Pane {
 
     fn width_slider(&self, c: &Chrome, cx: &mut Context<Self>) -> Stateful<Div> {
         let lang = cx.lang();
-        let layout = self.cards_layout.clamped();
+        let layout = self.cards_layout;
         let (min_w, max_w) = CARD_WIDTH;
         let frac = ((layout.width - min_w) / (max_w - min_w)).clamp(0.0, 1.0);
         let sb = self.slider_bounds.clone();
@@ -294,13 +294,11 @@ impl Pane {
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     let bounds = sb_click.get();
-                    if bounds.size.width.as_f32() > 0.0 {
-                        let w = width_from_x(ev.position.x, bounds);
-                        this.update_cards_layout(|l| l.width = w, cx);
-                    }
+                    let w = width_from_x(ev.position.x, bounds);
+                    this.update_cards_layout(|l| l.width = w, cx);
                 }),
             )
-            .on_drag(DragCardWidth(cx.entity_id()), |d, _, _, cx| cx.new(|_| d.clone()))
+            .on_drag(DragCardWidth(cx.entity_id()), |_, _, _, cx| cx.new(|_| Empty))
             .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DragCardWidth>, _, cx| {
                 if ev.drag(cx).0 != cx.entity_id() {
                     return;
@@ -350,15 +348,6 @@ impl Pane {
 
 const SLIDER_WIDTH: f32 = 84.0;
 const ZOOM_GAP: f32 = 2.0;
-
-fn toggle_filter(pane: &mut Pane, window: &mut Window, cx: &mut Context<Pane>) {
-    if pane.board_filter.take().is_none() {
-        return pane.open_board_filter(window, cx);
-    }
-    pane.apply_board_filter(cx);
-    pane.focus(window, cx);
-    cx.notify();
-}
 
 fn field_value(lang: Lang, field: &str, value: &str) -> String {
     lang.t_args("cards.field_value", &[("field", field), ("value", value)])
@@ -436,7 +425,7 @@ fn spacing_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut C
 }
 
 fn width_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
-    let now = pane.read(cx).cards_layout.clamped().width.round();
+    let now = pane.read(cx).cards_layout.width.round();
     let weak = pane.downgrade();
     WIDTHS.into_iter().fold(menu, |menu, width| {
         menu.item(
@@ -462,11 +451,9 @@ fn fields_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut Co
         .item(item(CardField::Keywords, lang.t("field.keywords")))
         .item(item(CardField::Status, outline::column_title(&OutlineColumn::Status, m, lang)))
         .item(item(CardField::Count, lang.t("inspector.chars_own")));
-    if !m.custom_fields.is_empty() {
-        menu = menu.separator();
-        for field in &m.custom_fields {
-            menu = menu.item(item(CardField::Custom(field.id.clone()), field.name.clone()));
-        }
+    menu = menu.separator();
+    for field in &m.custom_fields {
+        menu = menu.item(item(CardField::Custom(field.id.clone()), field.name.clone()));
     }
     menu
 }
@@ -497,10 +484,8 @@ fn lane_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut Cont
     };
     let mut menu = menu.item(item(LaneField::Label)).item(item(LaneField::Status)).item(item(LaneField::Keywords));
     let choices = manifest.custom_fields.iter().filter(|cf| matches!(cf.kind, CustomFieldKind::Choice(_)));
-    for (i, field) in choices.enumerate() {
-        if i == 0 {
-            menu = menu.separator();
-        }
+    menu = menu.separator();
+    for field in choices {
         menu = menu.item(item(LaneField::Custom { id: field.id.clone() }));
     }
     menu
@@ -545,8 +530,8 @@ fn zoom_rows(view: &Entity<CardsView>, menu: PopupMenu, cx: &mut Context<PopupMe
         })
     };
     let fit = view.clone();
-    menu.item(step(cx.t("cards.zoom_in"), Some(1.25)))
-        .item(step(cx.t("cards.zoom_out"), Some(1.0 / 1.25)))
+    menu.item(step(cx.t("book.zoom_in"), Some(1.25)))
+        .item(step(cx.t("book.zoom_out"), Some(1.0 / 1.25)))
         .item(step(format!("{} ({percent}%)", cx.t("cards.zoom_reset")), None))
         .item(PopupMenuItem::new(cx.t("cards.zoom_fit")).on_click(move |_, _, cx| {
             fit.update(cx, |v, cx| v.fit_freeform(cx));
@@ -555,10 +540,11 @@ fn zoom_rows(view: &Entity<CardsView>, menu: PopupMenu, cx: &mut Context<PopupMe
 
 fn columns_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let lang = cx.lang();
-    let weak = pane.downgrade();
     let p = pane.read(cx);
+    let Some(view) = p.outline() else { return menu };
+    let weak = view.downgrade();
     let manifest = p.project.read(cx).project().manifest();
-    let config = p.outline_config.sanitized_for(&manifest.custom_fields);
+    let config = view.read(cx).config().sanitized_for(&manifest.custom_fields);
     let (custom, own): (Vec<_>, Vec<_>) = config
         .columns
         .iter()
@@ -571,7 +557,7 @@ fn columns_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut C
             menu = menu.item(
                 PopupMenuItem::new(outline::column_title(&column, manifest, lang)).checked(spec.visible).on_click(act(
                     &weak,
-                    move |p, _, cx| p.update_outline_config(|config| config.toggle_column(column.clone()), cx),
+                    move |v, _, cx| v.toggle_column(column.clone(), cx),
                 )),
             );
         }
@@ -580,11 +566,11 @@ fn columns_menu(pane: &Entity<Pane>, menu: PopupMenu, _: &mut Window, cx: &mut C
     let synopsis = config.show_synopsis;
     menu.item(PopupMenuItem::new(lang.t("outline.show_synopsis")).checked(synopsis).on_click(act(
         &weak,
-        move |p, _, cx| p.update_outline_config(|config| config.set_show_synopsis(!synopsis), cx),
+        move |v, _, cx| v.set_show_synopsis(!synopsis, cx),
     )))
     .separator()
     .item(
         PopupMenuItem::new(lang.t("outline.reset_columns"))
-            .on_click(act(&weak, |p, _, cx| p.update_outline_config(|config| config.reset(), cx))),
+            .on_click(act(&weak, |v, _, cx| v.reset_columns(cx))),
     )
 }

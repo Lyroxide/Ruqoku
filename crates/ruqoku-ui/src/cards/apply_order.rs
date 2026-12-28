@@ -1,22 +1,16 @@
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::Escape;
 use gpui_kit::component::Disableable;
 use gpui_kit::{
-    AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window,
-    div, prelude::*, px,
+    AnyElement, App, Context, FocusHandle, IntoElement, ParentElement, Styled, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::cards;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, display_title};
-use ruqoku_editor::keymap::context::CHOOSER;
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
-use crate::actions::ChooserCancel;
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
 use crate::widgets;
-use crate::widgets::Named;
 
 use super::CardsView;
 
@@ -46,10 +40,6 @@ impl CardsView {
         focus.focus(window, cx);
         self.freeform.order_preview = Some(OrderPreview { proposed, changed, rtl, focus });
         cx.notify();
-    }
-
-    pub fn apply_order_preview_open(&self) -> bool {
-        self.freeform.order_preview.is_some()
     }
 
     pub fn apply_order_proposed(&self) -> Option<Vec<ItemId>> {
@@ -107,7 +97,6 @@ impl CardsView {
                     lang.t_args("cards.apply_order_was", &[("n", &from)])
                 });
                 div()
-                    .id(SharedString::from(format!("apply-order-row-{new_idx}")))
                     .px(px(20.0))
                     .min_h(px(36.0))
                     .flex()
@@ -146,47 +135,22 @@ impl CardsView {
             lang.t("cards.apply_order_unchanged")
         };
 
-        let cancel_btn = widgets::button("cards-apply-order-cancel")
-            .named(lang.t("common.cancel"))
-            .on_click(cx.listener(|this, _, window, cx| this.cancel_apply_order(window, cx)));
-        let confirm_btn = widgets::button("cards-apply-order-confirm")
-            .primary()
-            .named(lang.t("cards.apply_order_confirm"))
-            .disabled(!preview.changed)
-            .on_click(cx.listener(|this, _, window, cx| this.confirm_apply_order(window, cx)));
-
         let title = lang.t("cards.apply_order_title");
-        let close = widgets::close_button(
-            "cards-apply-order-close",
-            cx,
-            cx.listener(|this, _, window, cx| this.cancel_apply_order(window, cx)),
-        );
-        let panel = widgets::dialog("cards-apply-order-panel", title.clone(), widgets::DIALOG_SMALL, c)
-            .key_context(CHOOSER)
-            .track_focus(&preview.focus)
-            .on_action(widgets::confirm_unless_button_focused(
-                &preview.focus,
-                |this: &mut Self, window, cx| this.confirm_apply_order(window, cx),
-                cx,
-            ))
-            .on_action(cx.listener(|this, _: &ChooserCancel, window, cx| this.cancel_apply_order(window, cx)))
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_apply_order(window, cx)))
-            .child(widgets::header(c, title, close, cx))
-            .child(
-                widgets::dialog_body("cards-apply-order-list")
-                    .px_0()
-                    .child(div().px(px(20.0)).pb(px(8.0)).ui_small().text_color(c.muted).child(reading))
-                    .children(rows),
-            )
-            .child(widgets::footer(c, summary, false, cancel_btn, confirm_btn));
-
-        Some(
-            widgets::centred_modal(
-                "cards-apply-order-backdrop",
-                cx.listener(|this, _, window, cx| this.cancel_apply_order(window, cx)),
-                panel,
-            )
-            .into_any_element(),
-        )
+        let panel = widgets::dialog("cards-apply-order-panel", title.clone(), widgets::DIALOG_SMALL, c);
+        let body = widgets::dialog_body("cards-apply-order-list")
+            .px_0()
+            .child(div().px(px(20.0)).pb(px(8.0)).ui_small().text_color(c.muted).child(reading))
+            .children(rows);
+        let modal = widgets::Form {
+            title,
+            focus: &preview.focus,
+            cancel_id: "cards-apply-order-cancel",
+            accept: widgets::primary_button("cards-apply-order-confirm", lang.t("cards.apply_order_confirm"))
+                .disabled(!preview.changed),
+            confirm: Self::confirm_apply_order,
+            cancel: Self::cancel_apply_order,
+        }
+        .show("cards-apply-order-backdrop", panel, body, (summary, false), c, cx);
+        Some(modal.into_any_element())
     }
 }

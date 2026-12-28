@@ -38,7 +38,7 @@ A book written vertically is bound on the right, so the sample has its spine on 
 
 ### Toolbar
 
-On Windows and Linux, Ruqoku's seal at the left end of the toolbar opens the menu, with **File**, **Edit**, **View**, **Document**, **Project**, **Window** and **Help**. On macOS, these menus are in the menu bar at the top of the screen.
+On Windows and Linux, Ruqoku's seal at the left end of the toolbar opens the menu, with **File**, **Edit**, **View**, **Document**, **Project**, **Window** and **Help**. You can go back to an earlier menu by clicking its open row, even from a nested submenu. On macOS, these menus are in the menu bar at the top of the screen.
 
 The rest of the toolbar belongs to the page you are on:
 
@@ -100,7 +100,7 @@ See [Planning](../planning/), [Snapshots and compare](../snapshots/) and [Names]
 
 The band at the foot is the whole Manuscript in one strip, from the first scene to the last. It starts at the spine, so the sample's band runs from right to left. Each bar is a short stretch of text, filled for narration and hollow for dialogue. Dashes stand for what is left to a scene's target, and frames show what is on the screen.
 
-- Point at the band to read the text at that place.
+- Point at the band to read the text at that place. If you change a label colour or a status name in project settings, the band updates too.
 - Click it to go there.
 - Drag along it to look through the story without moving the caret.
 
@@ -138,8 +138,8 @@ Press **Ctrl+P** for **Quick open**, which goes to any document by its title. Ty
 
 1. Press **F1** to open this guide inside the window.
 2. Pick a chapter from the tabs on the band at the top. If a chapter has several pages, choose one in the row under the band.
-3. Press **Ctrl+F** (**Command+F** on macOS) to search the entire guide, then click a result or press **Enter** to open the top match.
-4. Press **Esc** to clear a search, and **Esc** again to close the guide. **F1** and **Back** close it immediately.
+3. Press **Ctrl+F** (**Command+F** on macOS) to search the entire guide. Click a result to jump to its section, or press **Enter** to open the best match.
+4. Press **Esc** to clear a search, and **Esc** again to close the guide. **F1** and **Back** close it immediately. If you cancel closing the project after a failed backup, you can continue using the guide from the keyboard.
 
 To follow a link in a page, press **Tab** or **Shift+Tab** until the link is outlined, then press **Enter**.
 
@@ -148,8 +148,8 @@ The built-in guide matches your interface language and works completely offline.
 ## Start your own project
 
 1. Choose **File > New project**, or click **New project** on the start screen. The form opens on the start screen.
-2. Enter your story's **Title**. It appears on the cover as you type, and the project folder takes the same name.
-3. Check **Location** and pick another folder if you like.
+2. Enter your story's **Title**. It appears on the cover as you type, and the project folder takes the same name. On the cover, a subtitle beginning with a dash such as 〜 gets a separate column if the main title has at least four characters, not counting trailing spaces.
+3. Check **Location** and pick another folder if you like. If the destination is not empty, change the title or location.
 4. Choose a **Template** (see the table below).
 5. Choose a **Writing mode** (**Vertical** or **Horizontal**). New panes use this direction until you switch them; you can change the default later in **Settings > Project > Default writing mode**.
 6. Click **Create**. **Web novel** opens straight to **第一話** (Episode 1), while **Blank** shows a **New document** button on the page.
@@ -183,7 +183,7 @@ The front of the start screen shows the book you opened last: its title, the las
 
 Your other books are on the back, newest first, with the date you last opened each one and its characters. Click a book to open it, or point at it to see its folder. When there are more than fit, **N more books** lists the rest. In a narrow window, only the front is shown, and **More** has everything from the back.
 
-Right-click a book to show its folder in your file manager or to choose **Remove from list**. Removing it leaves your files untouched. If a project folder was moved, click its book and choose **Find the folder…** to show Ruqoku where it is now. Paths that point to the same folder share one entry, even if you open it through a symbolic link.
+Right-click a book to show its folder in your file manager or to choose **Remove from list**. Removing it leaves your files untouched. If a project folder was moved, click its book and choose **Find the folder…** to show Ruqoku where it is now. Selecting its original folder keeps the book in the list. Paths that point to the same folder share one entry, even if you open it through a symbolic link.
 
 To open any other project, click **Open project** or press **Ctrl+O**, then select the project folder or the `project.toml` file inside it. **File > Open recent** and the menu of the title on the spine list your recent projects too. A project you open for the first time starts with the first document of its Manuscript on the page. See [The project folder](../project-files/) for what lives inside a project.
 

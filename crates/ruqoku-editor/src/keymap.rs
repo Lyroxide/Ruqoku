@@ -91,8 +91,18 @@ pub fn install(mut keymap: Keymap, cx: &mut App) {
     for p in failed {
         keymap.report(p);
     }
-    let theirs: Vec<KeyBinding> =
-        cx.key_bindings().borrow().bindings().filter(|k| command(k.action().name()).is_none()).cloned().collect();
+    // GPUI's debug inspector takes Ctrl+Shift+I even when the writer
+    // rebinds or removes Ruqoku's Details shortcut.
+    let theirs: Vec<KeyBinding> = cx
+        .key_bindings()
+        .borrow()
+        .bindings()
+        .filter(|k| {
+            let name = k.action().name();
+            name != "inspector::ToggleInspector" && command(name).is_none()
+        })
+        .cloned()
+        .collect();
     cx.clear_key_bindings();
     cx.bind_keys(theirs.into_iter().chain(ours));
     cx.set_global(ActiveKeymap(keymap));

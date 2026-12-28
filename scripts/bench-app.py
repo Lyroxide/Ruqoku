@@ -3,7 +3,7 @@
 
 Measures:
   - Cold app launch to window visible (auto-opening the stress project with 4 heavy tiled panes)
-  - VmRSS and VmHWM right after window appears, after 3s, and after 8s
+  - VmRSS at launch, 3s and 8s; peak memory at 8s
   - Clean shutdown
 
 Usage:
@@ -13,7 +13,6 @@ Usage:
 import argparse
 import os
 import select
-import shutil
 import signal
 import subprocess
 import sys
@@ -45,51 +44,52 @@ def quit_app(pid: int) -> None:
     fd = os.pidfd_open(pid)
     try:
         cmd = f'hl.dsp.send_shortcut({{ mods = "CTRL", key = "q", window = "pid:{pid}" }})'
-        subprocess.run(["hyprctl", "dispatch", cmd], stdout=subprocess.DEVNULL)
-        if not select.select([fd], [], [], 10)[0]:
-            signal.pidfd_send_signal(fd, signal.SIGKILL)
-            select.select([fd], [], [])
+        try:
+            subprocess.run(["hyprctl", "dispatch", cmd], stdout=subprocess.DEVNULL, check=True, timeout=10)
+            if not select.select([fd], [], [], 10)[0]:
+                raise TimeoutError("Ruqoku did not quit within 10 seconds")
+        except BaseException:
+            if not select.select([fd], [], [], 0)[0]:
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+                select.select([fd], [], [])
+            raise
     finally:
         os.close(fd)
 
 
 def run_once(binary: Path, project: Path, workspace: str, shot_path: Path | None) -> dict:
-    run_dir = Path(tempfile.mkdtemp(prefix="ruqoku-bench-"))
-    (run_dir / "config").mkdir()
-    (run_dir / "state").mkdir()
-
-    # Backup workspace.json so benchmark runs don't drift.
     ws_file = project / ".ruqoku" / "workspace.json"
     ws_backup = ws_file.read_bytes() if ws_file.exists() else None
-
-    t0 = time.monotonic()
-    pid = hyprland.launch(run_dir, binary, project, workspace, documents=project.parent)
-    t_window = time.monotonic() - t0
-    try:
-        rss_win, hwm_win = read_mem_mb(pid)
-
-        time.sleep(3.0)
-        rss_3s, hwm_3s = read_mem_mb(pid)
-
-        time.sleep(5.0)
-        rss_8s, hwm_8s = read_mem_mb(pid)
-
-        if shot_path is not None:
-            hyprland.shot(pid, shot_path)
-    finally:
-        t_quit0 = time.monotonic()
-        quit_app(pid)
-        t_quit = time.monotonic() - t_quit0
-        if ws_backup is not None:
-            ws_file.write_bytes(ws_backup)
-        shutil.rmtree(run_dir, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix="ruqoku-bench-") as tmp:
+        run_dir = Path(tmp)
+        (run_dir / "config").mkdir()
+        (run_dir / "state").mkdir()
+        try:
+            t0 = time.monotonic()
+            pid = hyprland.launch(run_dir, binary, project, workspace, documents=project.parent)
+            t_window = time.monotonic() - t0
+            try:
+                rss_win, _ = read_mem_mb(pid)
+                time.sleep(3.0)
+                rss_3s, _ = read_mem_mb(pid)
+                time.sleep(5.0)
+                rss_8s, hwm_8s = read_mem_mb(pid)
+                if shot_path is not None:
+                    hyprland.shot(pid, shot_path)
+            finally:
+                t_quit0 = time.monotonic()
+                quit_app(pid)
+                t_quit = time.monotonic() - t_quit0
+        finally:
+            if ws_backup is None:
+                ws_file.unlink(missing_ok=True)
+            elif not ws_file.exists() or ws_file.read_bytes() != ws_backup:
+                ws_file.write_bytes(ws_backup)
 
     return {
         "window_ms": t_window * 1000.0,
         "rss_win_mb": rss_win,
-        "hwm_win_mb": hwm_win,
         "rss_3s_mb": rss_3s,
-        "hwm_3s_mb": hwm_3s,
         "rss_8s_mb": rss_8s,
         "hwm_8s_mb": hwm_8s,
         "quit_ms": t_quit * 1000.0,
@@ -113,11 +113,9 @@ def main() -> None:
         sys.exit(f"stress project not found: {project}")
 
     print(f"=== Real App Benchmark: {binary.name} on {project} ({args.runs} runs) ===")
-    results = []
     for i in range(args.runs):
         shot = Path(args.shot) if (args.shot and i == args.runs - 1) else None
         r = run_once(binary, project, args.workspace, shot)
-        results.append(r)
         print(
             f"  run {i + 1}: window={r['window_ms']:7.1f} ms | "
             f"RSS(win/3s/8s)={r['rss_win_mb']:5.1f}/{r['rss_3s_mb']:5.1f}/{r['rss_8s_mb']:5.1f} MB | "

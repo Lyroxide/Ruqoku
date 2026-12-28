@@ -185,11 +185,10 @@ impl TreeView {
     ) -> PopupMenu {
         let Some(view) = tree.upgrade() else { return menu };
         let lang = cx.lang();
-        let found: Vec<usize> = view.read(cx).memos.of(id).iter().map(|m| m.index).collect();
-        match found.as_slice() {
+        match view.read(cx).memos.of(id) {
             [] => menu,
             [one] => {
-                let at = MemoRef::new(id.clone(), *one);
+                let at = MemoRef::new(id.clone(), one.index);
                 menu.item(
                     PopupMenuItem::new(lang.t("tree.memo_out"))
                         .on_click(act(tree, move |_, _, cx| cx.emit(TreeEvent::TakeMemo(at.clone())))),

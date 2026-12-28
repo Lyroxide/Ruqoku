@@ -23,7 +23,7 @@ use ruqoku_core::import;
 use ruqoku_core::memos::MemoRef;
 use ruqoku_core::project::{
     DropAt, Item, ItemId, ItemKind, MetaChange, NewImage, NewPdf, NewReference, Nudge, Outcome, Place, Project,
-    StoreError, TemplateDefault, TextKind,
+    StoreError, TemplateDefault, TextKind, display_title,
 };
 use ruqoku_core::settings::TreeBadge;
 use ruqoku_core::web::WebUrl;
@@ -128,8 +128,8 @@ fn read_references(input: References, lang: i18n::Lang) -> ReadReferences {
 }
 
 /// Reads text files for import. Run off the UI thread.
-fn read_texts(paths: Vec<PathBuf>, numbered_title: String) -> ReadTexts {
-    let options = import::Options { numbered_title, ..Default::default() };
+fn read_texts(paths: Vec<PathBuf>) -> ReadTexts {
+    let options = import::Options::default();
     paths
         .into_iter()
         .map(|path| {
@@ -146,7 +146,11 @@ pub struct DraggedItems {
 }
 
 impl DraggedItems {
-    pub fn new(items: Vec<ItemId>, label: impl Into<SharedString>) -> Self {
+    pub fn new(items: Vec<ItemId>, project: &Project, lang: i18n::Lang) -> Self {
+        let label = match items.as_slice() {
+            [one] => project.item(one).map(|it| display_title(it, lang)).unwrap_or_default(),
+            many => lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
+        };
         DraggedItems { items, label: label.into() }
     }
 }
@@ -170,12 +174,6 @@ const EDGE_SCROLL_EVERY: Duration = Duration::from_millis(50);
 const ROW_HEIGHT: f32 = widgets::LIST_ROW;
 const FOLDER_GAP: f32 = 8.0;
 
-struct Renaming {
-    item: ItemId,
-    input: Entity<InputState>,
-    _subs: Vec<Subscription>,
-}
-
 pub struct TreeView {
     project: Entity<ProjectModel>,
     notices: Entity<Notices>,
@@ -192,7 +190,7 @@ pub struct TreeView {
     /// The one item the inspector shows, set apart among several chosen
     /// rows so the tree says which of them the inspector and the pane are on.
     inspected: Option<ItemId>,
-    renaming: Option<Renaming>,
+    renaming: Option<widgets::TitleEdit>,
     root: ItemId,
     rows: Vec<(ItemId, usize)>,
     open_rows: HashSet<ItemId>,
@@ -208,7 +206,7 @@ pub struct TreeView {
     hover: Option<(ItemId, Task<()>)>,
     edge_step: f32,
     edge_scrolling: bool,
-    panes: Option<PaneList>,
+    panes: PaneList,
     recount: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -227,6 +225,7 @@ impl TreeView {
         notices: Entity<Notices>,
         expanded: &[ItemId],
         root: Option<ItemId>,
+        panes: PaneList,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -297,14 +296,10 @@ impl TreeView {
             hover: None,
             edge_step: 0.0,
             edge_scrolling: false,
-            panes: None,
+            panes,
             recount: None,
             _subs: subs,
         }
-    }
-
-    pub fn set_panes(&mut self, panes: PaneList) {
-        self.panes = Some(panes);
     }
 
     pub fn filter_input(&self) -> &Entity<InputState> {
@@ -345,10 +340,8 @@ impl TreeView {
             return false;
         }
         self.root = root.clone();
-        self.rows_at = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        cx.emit(TreeEvent::ExpansionChanged);
-        cx.notify();
+        self.expansion_changed(cx);
         true
     }
 
@@ -360,15 +353,11 @@ impl TreeView {
         cx.global::<EditorConfig>().settings().tree_badge
     }
 
-    fn badge_needs_counts(cx: &App) -> bool {
-        matches!(Self::badge(cx), TreeBadge::Chars | TreeBadge::Target)
-    }
-
     fn on_project_event(&mut self, ev: &ProjectEvent, cx: &mut Context<Self>) {
         if let ProjectEvent::PlainChanged(id, TextKind::Notes, notes) = ev {
             return self.notes_changed(id, notes, cx);
         }
-        if !Self::badge_needs_counts(cx) {
+        if !matches!(Self::badge(cx), TreeBadge::Chars | TreeBadge::Target) {
             return;
         }
         match ev {
@@ -567,15 +556,12 @@ impl TreeView {
         let in_sight = self.cursor.as_ref().is_some_and(|c| rows.iter().any(|(r, _)| r == c));
         if !in_sight {
             let p = self.project.read(cx).project();
-            let first = rows
+            let (f, _) = rows
                 .iter()
                 .find(|(r, _)| p.item(r).is_some_and(|it| ruqoku_core::fuzzy::contains(&query, &it.title)))
-                .or(rows.first())
-                .map(|(r, _)| r.clone());
-            if let Some(f) = first {
-                self.select_only(&f, cx);
-                self.scroll_to(&f, cx);
-            }
+                .unwrap_or(&rows[0]);
+            self.select_only(f, cx);
+            self.scroll_to(f, cx);
         }
         self.focus.focus(window, cx);
         cx.notify();
@@ -657,12 +643,7 @@ impl TreeView {
     }
 
     pub fn toggle_selected(&mut self, id: &ItemId, cx: &mut Context<Self>) {
-        match self.selection.iter().position(|s| s == id) {
-            Some(i) => {
-                self.selection.remove(i);
-            }
-            None => self.selection.push(id.clone()),
-        }
+        widgets::toggle(&mut self.selection, id);
         self.cursor = Some(id.clone());
         self.anchor = Some(id.clone());
         cx.emit(TreeEvent::SelectionChanged);
@@ -670,7 +651,7 @@ impl TreeView {
     }
 
     pub fn select_range(&mut self, id: &ItemId, cx: &mut Context<Self>) {
-        let anchor = self.anchor.clone().unwrap_or_else(|| id.clone());
+        let anchor = self.anchor.get_or_insert_with(|| id.clone()).clone();
         let rows = self.rows_with_heading(cx);
         let (Some(a), Some(b)) =
             (rows.iter().position(|(r, _)| *r == anchor), rows.iter().position(|(r, _)| r == id))
@@ -716,12 +697,10 @@ impl TreeView {
 
     fn unfold(&mut self, id: &ItemId, cx: &App) {
         let p = self.project.read(cx).project();
-        let mut cur = p.item(id).and_then(|i| i.parent.clone());
-        while let Some(a) = cur {
+        for a in p.ancestors(id) {
             if self.expanded.insert(a.clone()) {
                 self.rows_at = None;
             }
-            cur = p.item(&a).and_then(|i| i.parent.clone());
         }
     }
 
@@ -798,6 +777,7 @@ impl TreeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.finish_rename(window, cx);
         match self.command(cx, |s| match key {
             Some(key) => s.create_document("", place, TemplateDefault::Set(key.into()), None),
             None => s.create_item(kind, "", place),
@@ -816,8 +796,9 @@ impl TreeView {
     }
 
     fn start_rename(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_rename(window, cx);
         let p = self.project.read(cx).project();
-        if p.is_fixed_root(id) || p.in_trash(id) && p.item(id).is_some_and(|i| i.kind == ItemKind::Root) {
+        if p.is_fixed_root(id) {
             return;
         }
         let Some(title) = p.item(id).map(|it| it.title.clone()) else { return };
@@ -826,25 +807,19 @@ impl TreeView {
         } else {
             self.show_item(id, window, cx);
         }
-        let placeholder = cx.t("item.untitled");
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title));
-        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+        self.renaming = Some(widgets::TitleEdit::new(id.clone(), title, window, cx, |this, _, ev, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_rename(true, window, cx),
             InputEvent::Blur => this.finish_rename(window, cx),
             _ => {}
-        })];
-        input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        self.renaming = Some(Renaming { item: id.clone(), input, _subs: subs });
+        }));
         cx.notify();
     }
 
     fn commit_rename(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = self.renaming.take() else { return };
-        let new = r.input.read(cx).value().trim().to_string();
-        self.rename(&r.item, &new, cx);
+        if let Err(e) = r.commit(&self.project, cx) {
+            self.refused(e, cx);
+        }
         if refocus {
             if self.current.as_ref() == Some(&r.item) {
                 cx.emit(TreeEvent::Open { item: r.item, focus: true });
@@ -864,15 +839,6 @@ impl TreeView {
         self.commit_rename(false, window, cx);
         if had_keys {
             self.focus.focus(window, cx);
-        }
-    }
-
-    pub(crate) fn rename(&mut self, id: &ItemId, name: &str, cx: &mut Context<Self>) {
-        let old = self.project.read(cx).project().item(id).map(|i| i.title.clone()).unwrap_or_default();
-        if name != old
-            && let Err(e) = self.command(cx, |s| s.rename(id, name))
-        {
-            self.refused(e, cx);
         }
     }
 
@@ -896,12 +862,11 @@ impl TreeView {
                 let next = idx.and_then(|i| rows.get(i.min(rows.len().saturating_sub(1)))).map(|r| r.0.clone());
                 match next {
                     Some(n) => self.select_only(&n, cx),
-                    None => {
-                        self.selection.clear();
-                        cx.emit(TreeEvent::SelectionChanged);
-                    }
+                    None => self.keep_to_rows(cx),
                 }
-                self.notices.update(cx, |n, cx| n.done(cx.t("tree.trashed"), cx));
+                let step = self.project.read(cx).project().next_undo();
+                self.notices.update(cx, |n, cx| n.undoable(cx.t("tree.trashed"), step, cx));
+                cx.emit(TreeEvent::ExpansionChanged);
             }
             Err(e) => self.refused(e, cx),
         }
@@ -909,25 +874,11 @@ impl TreeView {
     }
 
     pub fn restore(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
-        let mut back = Vec::new();
-        for id in ids {
-            match self.command(cx, |s| s.restore_from_trash(id)) {
-                Ok(()) => back.push(id.clone()),
-                Err(e) => self.refused(e, cx),
-            }
-        }
-        if !back.is_empty() {
-            self.select_items(&back, cx);
+        match self.command(cx, |s| s.restore_from_trash(ids)) {
+            Ok(()) => self.select_items(ids, cx),
+            Err(e) => self.refused(e, cx),
         }
         cx.notify();
-    }
-
-    fn undo(&mut self, _: &TreeUndo, _: &mut Window, cx: &mut Context<Self>) {
-        self.step_back(false, cx);
-    }
-
-    fn redo(&mut self, _: &TreeRedo, _: &mut Window, cx: &mut Context<Self>) {
-        self.step_back(true, cx);
     }
 
     pub(crate) fn step_back(&mut self, again: bool, cx: &mut Context<Self>) {
@@ -996,25 +947,18 @@ impl TreeView {
             return;
         }
         let p = self.project.read(cx).project();
-        let roots = items.iter().any(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Root));
-        let r = if roots {
-            match at {
-                DropAt::Before => self.command(cx, |p| p.move_items(items, Place::Before(target.clone()))),
-                DropAt::After => self.command(cx, |p| p.move_items(items, Place::After(target.clone()))),
-                DropAt::Into => Err(StoreError::Root),
-            }
-        } else if *target == p.manifest().trash {
-            self.command(cx, |s| s.move_to_trash(items))
-        } else {
-            match p.drop_place(target, at, self.open_rows.contains(target)) {
-                Some(place) => self.command(cx, |s| s.move_items(items, place)),
-                None => Err(StoreError::CannotHold),
-            }
+        if *target == p.manifest().trash {
+            self.trash(items, cx);
+            return;
+        }
+        let result = match p.drop_place(target, at, self.open_rows.contains(target)) {
+            Some(place) => self.command(cx, |s| s.move_items(items, place)),
+            None => Err(StoreError::CannotHold),
         };
-        match r {
+        match result {
             Ok(()) => {
                 let moved = self.project.read(cx).project().in_tree_order(items);
-                if roots || !moved.iter().any(|id| self.project.read(cx).project().in_trash(id)) {
+                if !moved.iter().any(|id| self.project.read(cx).project().in_trash(id)) {
                     self.select_items(&moved, cx);
                 }
                 cx.emit(TreeEvent::ExpansionChanged);
@@ -1026,7 +970,16 @@ impl TreeView {
 
     fn drag_over_row<T: 'static>(&mut self, id: &ItemId, ev: &DragMoveEvent<T>, cx: &mut Context<Self>) {
         let (b, pos) = (ev.bounds, ev.event.position);
-        if !b.contains(&pos) {
+        let below_last = pos.y >= b.bottom()
+            && id != &self.root
+            && self.rows.last().is_some_and(|(last, _)| last == id)
+            && self.scroll.base_handle().bounds().contains(&pos);
+        if !b.contains(&pos) && !below_last {
+            if self.drop.as_ref().is_some_and(|(target, _)| target == id) {
+                self.drop = None;
+                self.hover = None;
+                cx.notify();
+            }
             return;
         }
         let fraction = 1.0 - (b.bottom() - pos.y).as_f32() / ROW_HEIGHT;
@@ -1110,10 +1063,9 @@ impl TreeView {
         if txt.is_empty() && files.is_empty() {
             return;
         }
-        let numbered_title = cx.t("import.numbered_title");
         let lang = cx.lang();
         let work = cx.background_spawn(async move {
-            (read_texts(txt, numbered_title), read_references(References::Files(files), lang))
+            (read_texts(txt), read_references(References::Files(files), lang))
         });
         cx.spawn(async move |this, cx| {
             let (read, made) = work.await;
@@ -1190,9 +1142,6 @@ impl TreeView {
     /// puts them, as one step; each is captured, and all end up
     /// selected.
     pub fn add_web_pages(&mut self, urls: Vec<WebUrl>, cx: &mut Context<Self>) -> Vec<ItemId> {
-        if urls.is_empty() {
-            return Vec::new();
-        }
         let place = self.reference_place(ItemKind::Webpage, cx);
         match self.command(cx, |p| p.add_web_pages(urls, place)) {
             Ok(o) => {
@@ -1325,9 +1274,6 @@ impl TreeView {
     fn step(&mut self, d: isize, extend: bool, cx: &mut Context<Self>) {
         let cursor = self.cursor.clone();
         let rows = self.rows_with_heading(cx);
-        if rows.is_empty() {
-            return;
-        }
         let i = cursor.and_then(|s| rows.iter().position(|(r, _)| *r == s));
         let j = match i {
             Some(i) => (i as isize + d).clamp(0, rows.len() as isize - 1) as usize,
@@ -1363,7 +1309,11 @@ impl TreeView {
 
     fn collapse(&mut self, _: &TreeCollapse, _: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.cursor_row(cx) else { return };
-        if !self.filtering() && s != self.root && self.expanded.remove(&s) {
+        if !self.filtering()
+            && s != self.root
+            && !self.project.read(cx).project().children(&s).is_empty()
+            && self.expanded.remove(&s)
+        {
             self.closed(&s, cx);
         } else if let Some(p) = self.project.read(cx).project().item(&s).and_then(|i| i.parent.clone()) {
             self.select_only(&p, cx);
@@ -1375,8 +1325,6 @@ impl TreeView {
         let Some(s) = self.cursor_row(cx) else { return };
         if self.project.read(cx).project().opens_in_pane(&s) {
             cx.emit(TreeEvent::Open { item: s, focus: true });
-        } else {
-            self.toggle_expanded(&s, cx);
         }
     }
 
@@ -1402,51 +1350,20 @@ impl TreeView {
     }
 
     pub fn add_to_collection(&mut self, col_id: &str, ids: &[ItemId], cx: &mut Context<Self>) {
-        let (name, collectible): (String, Vec<ItemId>) = {
-            let p = self.project.read(cx).project();
-            let name = p.collection(col_id).map(|c| c.name.clone()).unwrap_or_default();
-            let items = ids.iter().filter(|id| p.is_collectible(id)).cloned().collect();
-            (name, items)
-        };
-        if collectible.is_empty() {
-            return;
-        }
-        match self.project.update(cx, |p, cx| p.add_to_collection(col_id, &collectible, cx)) {
-            Ok(0) => {
-                let msg = cx.t_args("collection.already_in", &[("name", &name)]);
-                self.notices.update(cx, |n, cx| n.text(msg, cx));
-            }
-            Ok(n) => {
-                let msg = cx.t_args("collection.added", &[("n", &i18n::format_int(n)), ("name", &name)]);
-                self.notices.update(cx, |n, cx| n.done(msg, cx));
-            }
-            Err(e) => self.refused(e, cx),
-        }
-        cx.notify();
+        crate::collections::add_to_collection(&self.project, &self.notices, col_id, ids, cx);
     }
 
     pub fn new_collection_with(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> Option<String> {
         let base = cx.t("collection.new_name");
-        let (name, collectible): (String, Vec<ItemId>) = {
-            let p = self.project.read(cx).project();
-            let items: Vec<ItemId> = ids.iter().filter(|id| p.is_collectible(id)).cloned().collect();
-            let existing: HashSet<&str> = p.collections().iter().map(|c| c.name.as_str()).collect();
-            let name = if !existing.contains(base.as_str()) {
-                base
-            } else {
-                (2usize..)
-                    .map(|n| format!("{base} {n}"))
-                    .find(|cand| !existing.contains(cand.as_str()))
-                    .expect("a free collection name")
-            };
-            (name, items)
-        };
-        if collectible.is_empty() {
+        let p = self.project.read(cx).project();
+        if !ids.iter().any(|id| p.is_collectible(id)) {
             return None;
         }
+        let existing: HashSet<&str> = p.collections().iter().map(|c| c.name.as_str()).collect();
+        let name = ruqoku_core::util::fresh(&base, |s| existing.contains(s));
         match self
             .project
-            .update(cx, |p, cx| p.create_collection(&name, None, CollectionKind::Manual { items: collectible }, cx))
+            .update(cx, |p, cx| p.create_collection(&name, None, CollectionKind::Manual { items: ids.to_vec() }, cx))
         {
             Ok(id) => {
                 cx.emit(TreeEvent::CreatedCollection(id.clone()));
@@ -1489,13 +1406,13 @@ pub(crate) fn context_menu(
     if p.item(id).is_none() {
         return menu;
     }
-    let manifest = p.manifest().clone();
+    let manifest = p.manifest();
     let emit = |ev: TreeEvent| act(tree, move |_, _, cx| cx.emit(ev.clone()));
     let pick_icon = PopupMenuItem::new(lang.t("tree.icon")).on_click(emit(TreeEvent::PickIcon(targets.clone())));
     if *id == manifest.trash {
         let empty = p.children(id).is_empty();
         return menu.item(pick_icon).separator().item(
-            widgets::menu_item(lang.t("tree.empty_trash"), "ruqoku::EmptyTrash", cx)
+            widgets::menu_item(lang.t("cmd.empty_trash"), "ruqoku::EmptyTrash", cx)
                 .disabled(empty)
                 .on_click(emit(TreeEvent::Run(TreeCommand::EmptyTrash, Vec::new()))),
         );
@@ -1518,7 +1435,7 @@ pub(crate) fn context_menu(
                     .on_click(emit(TreeEvent::Run(TreeCommand::DeletePermanently, targets.clone()))),
             );
     }
-    let (panes, can_add) = t.read(cx).panes.as_ref().map(|f| f(cx)).unwrap_or_default();
+    let (panes, can_add) = (t.read(cx).panes)(cx);
     let menu = if !panes.is_empty() && targets.iter().any(|t| p.opens_in_pane(t)) {
         let (tree3, ids3) = (tree.clone(), targets.clone());
         let new_pane = lang.t("tree.open_in_new_pane");
@@ -1563,8 +1480,6 @@ pub(crate) fn context_menu(
         .map(|_| subtree.iter().any(|id| p.item(id).is_some_and(|it| it.kind == ItemKind::Text)));
     let any_included = subtree.iter().any(|d| p.item(d).is_some_and(|i| i.include_in_export));
     let any_excluded = subtree.iter().any(|d| p.item(d).is_some_and(|i| !i.include_in_export));
-    let label_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.label.clone()));
-    let status_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.status.clone()));
     let dir = p.item_path(id);
     let collectible: Vec<ItemId> = targets.iter().filter(|t| p.is_collectible(t)).cloned().collect();
     let manuals: Vec<(String, String, Option<gpui_kit::Hsla>)> = p
@@ -1574,8 +1489,8 @@ pub(crate) fn context_menu(
         .map(|c| (c.id.clone(), c.name.clone(), c.color.as_deref().and_then(parse_hex)))
         .collect();
     let (i1, i2, i3) = (id.clone(), id.clone(), id.clone());
-    let mut menu = menu
-        .item(widgets::menu_item(lang.t("item.new_document"), "ruqoku::NewDocument", cx).on_click(making(
+    let mut menu =
+        menu.item(widgets::menu_item(lang.t("cmd.new_document"), "ruqoku::NewDocument", cx).on_click(making(
             tree,
             spine,
             move |t, w, cx| t.create_at(&i1, ItemKind::Text, w, cx),
@@ -1595,7 +1510,7 @@ pub(crate) fn context_menu(
     menu = menu
         .item(PopupMenuItem::new(lang.t("sheet.create")).on_click(dispatch(tree, spine, id, NewFromTemplate)))
         .item(
-            widgets::menu_item(lang.t("item.new_folder"), "ruqoku::NewFolder", cx)
+            widgets::menu_item(lang.t("cmd.new_folder"), "ruqoku::NewFolder", cx)
                 .on_click(making(tree, spine, move |t, w, cx| t.create_at(&i2, ItemKind::Folder, w, cx))),
         )
         .item(
@@ -1623,20 +1538,16 @@ pub(crate) fn context_menu(
         });
     }
     if !root {
-        let item = with_reason(lang.t("tree.duplicate"), "ruqoku::Duplicate", duplicate, cx);
+        let item = with_reason(lang.t("cmd.duplicate"), "ruqoku::Duplicate", duplicate, cx);
         menu = menu.item(item.on_click(emit(TreeEvent::Run(TreeCommand::Duplicate, targets.clone()))));
     }
-    if !root && all_kind(ItemKind::Text) {
+    if let Some(to) = kind_change(p, &targets) {
         let ids = targets.clone();
-        menu = menu.item(widgets::menu_item(lang.t("tree.convert_folder"), "ruqoku::ConvertItem", cx).on_click(act(
-            tree,
-            move |t, _, cx| t.set_meta(&ids, MetaChange::Kind(ItemKind::Folder), cx),
-        )));
-    } else if !root && all_kind(ItemKind::Folder) {
-        let ids = targets.clone();
-        menu = menu.item(widgets::menu_item(lang.t("tree.convert_document"), "ruqoku::ConvertItem", cx).on_click(
-            act(tree, move |t, _, cx| t.set_meta(&ids, MetaChange::Kind(ItemKind::Text), cx)),
-        ));
+        let label = if to == ItemKind::Folder { "tree.convert_folder" } else { "tree.convert_document" };
+        menu = menu.item(
+            widgets::menu_item(lang.t(label), "ruqoku::ConvertItem", cx)
+                .on_click(act(tree, move |t, _, cx| t.set_meta(&ids, MetaChange::Kind(to), cx))),
+        );
     }
     if let Some((ids, lock)) = lock_change(p, &targets) {
         let label = lang.t(if lock { "tree.lock" } else { "tree.unlock" });
@@ -1668,10 +1579,12 @@ pub(crate) fn context_menu(
                 .disabled(p.nudge_place(&id, nudge).is_none())
                 .on_click(act(tree, move |t, _, cx| t.nudge_item(&id, nudge, cx)))
         };
-        menu = menu
-            .separator()
-            .item(nudge("tree.move_up", "ruqoku::TreeMoveUp", Nudge::Up, cx))
-            .item(nudge("tree.move_down", "ruqoku::TreeMoveDown", Nudge::Down, cx));
+        menu = menu.separator().item(nudge("settings.move_up", "ruqoku::TreeMoveUp", Nudge::Up, cx)).item(nudge(
+            "settings.move_down",
+            "ruqoku::TreeMoveDown",
+            Nudge::Down,
+            cx,
+        ));
     }
     if one && !root {
         menu = TreeView::memo_menu(tree, id, menu, window, cx);
@@ -1681,30 +1594,7 @@ pub(crate) fn context_menu(
         let pick = move |change: MetaChange, cx: &mut App| {
             let _ = tree.update(cx, |t, cx| t.set_meta(&ids, change, cx));
         };
-        let none = lang.t("meta.none");
-        let (pick1, none1) = (pick.clone(), none.clone());
-        let labels: Vec<_> = manifest.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
-        menu = menu.submenu(manifest.label_title.clone(), window, cx, move |m, _, _| {
-            widgets::value_menu(
-                m,
-                &none1,
-                &labels,
-                widgets::MenuCheck::from_shared(label_now.as_ref()),
-                MetaChange::Label,
-                pick1.clone(),
-            )
-        });
-        let statuses: Vec<_> = manifest.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-        menu = menu.submenu(manifest.status_title.clone(), window, cx, move |m, _, _| {
-            widgets::value_menu(
-                m,
-                &none,
-                &statuses,
-                widgets::MenuCheck::from_shared(status_now.as_ref()),
-                MetaChange::Status,
-                pick.clone(),
-            )
-        });
+        menu = widgets::label_status_menus(menu, &project, &targets, pick, window, cx);
     }
     if !collectible.is_empty() {
         let new_label = lang.t("collection.new_manual_ellipsis");
@@ -1715,9 +1605,7 @@ pub(crate) fn context_menu(
                 let item = PopupMenuItem::new(name.clone()).dot(*color);
                 m = m.item(item.on_click(act(&tree_col, move |t, _, cx| t.add_to_collection(&col_id, &ids, cx))));
             }
-            if !manuals.is_empty() {
-                m = m.separator();
-            }
+            m = m.separator();
             let ids_new = ids_col.clone();
             m.item(PopupMenuItem::new(new_label.clone()).on_click(act(&tree_col, move |t, _, cx| {
                 t.new_collection_with(&ids_new, cx);
@@ -1854,6 +1742,14 @@ fn with_reason(label: String, cmd_id: &str, reason: Option<String>, cx: &App) ->
     }
 }
 
+pub(crate) fn kind_change(p: &Project, items: &[ItemId]) -> Option<ItemKind> {
+    match widgets::common_value(items, |id| p.item(id).map(|it| it.kind))? {
+        Some(ItemKind::Text) => Some(ItemKind::Folder),
+        Some(ItemKind::Folder) => Some(ItemKind::Text),
+        _ => None,
+    }
+}
+
 /// What locking `items` does: the documents and folders among them, and
 /// whether they lock, or unlock because every one is locked already. None
 /// when no item has text.
@@ -1878,7 +1774,7 @@ pub(crate) fn episode_folder<'a>(p: &'a Project, ids: &[ItemId]) -> Option<&'a I
     (matches!(item.kind, ItemKind::Root | ItemKind::Folder) && p.in_manuscript(id)).then_some(item)
 }
 
-fn with_descendants(p: &Project, ids: &[ItemId]) -> Vec<ItemId> {
+pub(crate) fn with_descendants(p: &Project, ids: &[ItemId]) -> Vec<ItemId> {
     let mut seen = HashSet::new();
     ids.iter().flat_map(|id| p.subtree(id)).filter(|d| p.is_document(d) && seen.insert(d.clone())).collect()
 }
@@ -1887,6 +1783,10 @@ impl Render for TreeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.lang();
         let c = chrome(cx);
+        if !cx.has_active_drag() {
+            self.drop = None;
+            self.hover = None;
+        }
         let count = self.listed_rows(cx).len();
         let list = v_virtual_list(cx.entity(), "tree-rows", self.heights.clone(), |this, range, window, cx| {
             this.render_rows(range, window, cx)
@@ -1963,8 +1863,8 @@ impl Render for TreeView {
                 let ids = this.chosen(cx);
                 this.restore(&ids, cx)
             }))
-            .on_action(cx.listener(Self::undo))
-            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(|this, _: &TreeUndo, _, cx| this.step_back(false, cx)))
+            .on_action(cx.listener(|this, _: &TreeRedo, _, cx| this.step_back(true, cx)))
             .on_action(cx.listener(|this, _: &TreeMoveUp, _, cx| this.nudge(Nudge::Up, cx)))
             .on_action(cx.listener(|this, _: &TreeMoveDown, _, cx| this.nudge(Nudge::Down, cx)))
             .on_action(cx.listener(|this, _: &TreeIndent, _, cx| this.nudge(Nudge::Indent, cx)))
@@ -1988,6 +1888,16 @@ impl Render for TreeView {
                     }))
                     .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
                         this.drag_over_tree(ev.event.position, ev.bounds, cx)
+                    }))
+                    .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
+                        if let Some((target, at)) = this.drop.take() {
+                            this.import_files(&target, at, files.paths().to_vec(), cx);
+                        }
+                    }))
+                    .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
+                        if let Some((target, at)) = this.drop.take() {
+                            this.drop_on(&target, at, &d.items, cx);
+                        }
                     }))
                     .child(list),
             )

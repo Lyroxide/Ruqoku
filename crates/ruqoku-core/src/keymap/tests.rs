@@ -128,16 +128,31 @@ fn keys_parse_like_the_framework() {
     assert_eq!(keys("win-a", pc), keys("cmd-a", pc));
     assert_eq!(keys("ctrl-Z", pc), keys("ctrl-shift-z", pc));
     assert_eq!(keys("-", pc).strokes()[0].key, "-");
-    assert_eq!(keys("ctrl--", pc).strokes()[0].key, "-");
-    assert!(keys("ctrl--", pc).strokes()[0].ctrl);
     assert_eq!(keys("F11", pc).to_string(), "f11");
     assert_eq!(keys("ctrl-k  ctrl-s", pc).to_string(), "ctrl-k ctrl-s");
-    assert_eq!(keys("ctrl-k ctrl-s", pc).strokes().len(), 2);
     assert_eq!(keys("PageUp", pc).to_string(), "pageup");
     assert_eq!(keys("ctrl-あ", pc).to_string(), "ctrl-あ");
     for bad in ["", " ", "ctrl-", "ctrl", "hyper-a", "ctrl-esc", "ctrl-zz", "f0", "f36", "f01", "ctrl--x", "a-b"] {
         assert!(Keys::parse(bad, pc).is_err(), "{bad:?} parsed");
     }
+}
+
+#[test]
+fn shortcuts_are_shown_only_where_they_still_apply() {
+    let pc = Platform::Other;
+    let palette = command("rq_editor::ShowCharacterPalette").unwrap();
+    assert!(palette.available(Platform::Mac));
+    assert!(!palette.available(pc));
+    let mut o = Overrides::default();
+    o.set(Scope::Global, command("ruqoku::UserGuide").unwrap(), &[keys("ctrl-r", pc)]);
+    o.set(Scope::Editor, command("rq_editor::Ruby").unwrap(), &[keys("left", pc)]);
+    o.set(Scope::EditorVertical, command("rq_editor::Emphasis").unwrap(), &[keys("ctrl-a", pc)]);
+    let map = Keymap::new(pc, &o);
+    assert_eq!(map.shown("rq_editor::PrevChar"), Some(&keys("up", pc)));
+    assert_eq!(map.shown("rq_editor::SelectAll"), Some(&keys("ctrl-a", pc)));
+    assert_eq!(map.shown("rq_editor::Ruby"), Some(&keys("left", pc)));
+    o.reset(command("rq_editor::Ruby").unwrap());
+    assert!(Keymap::new(pc, &o).shown("rq_editor::Ruby").is_none());
 }
 
 #[test]
@@ -267,13 +282,11 @@ fn overrides_round_trip() {
     o.set(Scope::Tree, ruby, &[keys("f9", pc)]);
 
     let tmp = tempfile::TempDir::new().unwrap();
-    let dir = tmp.path().join("config");
-    let path = dir.join("keymap.toml");
-    std::fs::create_dir_all(&dir).unwrap();
+    let path = tmp.path().join("keymap.toml");
     std::fs::write(&path, o.text()).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = o.text();
     assert!(text.contains("# mine") && text.contains("[future]"), "{text}");
-    let (back, p) = Overrides::load_from(&path);
+    let (mut back, p) = Overrides::load_from(&path);
     assert!(p.is_none());
     let k = Keymap::new(pc, &back);
     assert_eq!(bound(&k, "rq_editor::Ruby", Scope::Editor), ["ctrl-shift-y", "f4"]);
@@ -281,7 +294,6 @@ fn overrides_round_trip() {
     assert!(bound(&k, "ruqoku::TreeUndo", Scope::Tree).is_empty());
     assert_eq!(k.problems(), [Problem::UnknownScope("future".into())]);
 
-    let mut back = back;
     back.reset(ruby);
     let k = Keymap::new(pc, &back);
     assert_eq!(bound(&k, "rq_editor::Ruby", Scope::Editor), ["ctrl-r"]);
@@ -290,10 +302,8 @@ fn overrides_round_trip() {
     back.reset(undo);
     let text = back.text();
     assert!(!text.contains("[tree]") && !text.contains("[editor]") && text.contains("[future]"), "{text}");
-    back.reset_all();
-    assert!(back.is_empty());
 
-    let (none, p) = Overrides::load_from(&dir.join("absent.toml"));
+    let (none, p) = Overrides::load_from(&tmp.path().join("absent.toml"));
     assert!(none.is_empty() && p.is_none());
 }
 

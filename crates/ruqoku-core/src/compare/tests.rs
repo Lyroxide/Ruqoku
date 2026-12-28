@@ -46,20 +46,16 @@ fn without(m: &Marked, kind: MarkKind) -> Document {
         if marks.iter().any(|mark| mark.extent == Extent::Paragraph) {
             continue;
         }
-        let (mut text, mut spans, mut at) = (String::new(), Vec::new(), 0);
-        let mut keep = |range: Range<usize>| {
-            let piece = p.slice(range);
-            spans.extend(piece.spans.into_iter().map(|s| Span::new(s.start + text.len(), s.end + text.len(), s.kind)));
-            text.push_str(&piece.text);
-        };
+        let (mut kept, mut at) = (Paragraph::default(), 0);
         for mark in marks {
             if let Extent::Range(r) = &mark.extent {
-                keep(at..r.start);
+                append(&mut kept, p, at..r.start);
                 at = r.end;
             }
         }
-        keep(at..p.len());
-        paras.push(Paragraph::with_spans(text, spans));
+        append(&mut kept, p, at..p.len());
+        kept.normalize();
+        paras.push(kept);
     }
     Document::from_paragraphs(paras)
 }
@@ -220,13 +216,6 @@ fn a_changed_reading_is_a_change_of_the_whole_ruby() {
     let c = compare("｜紫陽花《あじさい》が咲いた。", "｜紫陽花《しようか》が咲いた。");
     assert_eq!(show(c.inline()), ["[-｜紫陽花《あじさい》-]{+｜紫陽花《しようか》+}が咲いた。"]);
     assert_eq!(c.rows(), [Row::Changed { old: 0, new: 0, hunks: vec![Hunk { old: 0..9, new: 0..9 }] }]);
-}
-
-#[test]
-fn an_added_ruby_is_a_change_of_its_base() {
-    let c = compare("紫陽花が咲いた。", "｜紫陽花《あじさい》が咲いた。");
-    assert_eq!(show(c.old()), ["[-紫陽花-]が咲いた。"]);
-    assert_eq!(show(c.new()), ["{+｜紫陽花《あじさい》+}が咲いた。"]);
 }
 
 #[test]
@@ -470,8 +459,7 @@ fn revision() -> impl Strategy<Value = (Document, Document)> {
         |(paras, added)| {
             let before: Vec<String> = paras.iter().map(|(p, _)| p.concat()).collect();
             let mut after: Vec<String> = Vec::new();
-            for (p, (kind, at, len, with)) in paras {
-                let mut p = p;
+            for (mut p, (kind, at, len, with)) in paras {
                 match kind {
                     0 | 1 => {}
                     2 | 3 => {

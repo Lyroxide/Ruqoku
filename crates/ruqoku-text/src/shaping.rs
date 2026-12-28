@@ -30,7 +30,7 @@ pub enum Dir {
     Ttb,
 }
 
-const DEFAULT_MAX_BYTES_PER_GEN: usize = 16 * 1024 * 1024;
+const MAX_BYTES_PER_GEN: usize = 16 * 1024 * 1024;
 
 type Bucket = HashMap<Box<str>, Arc<[SGlyph]>>;
 
@@ -38,10 +38,8 @@ pub struct ShapeCache {
     young: HashMap<(FaceId, Dir), Bucket>,
     old: HashMap<(FaceId, Dir), Bucket>,
     young_entries: usize,
-    old_entries: usize,
     young_bytes: usize,
     cap: usize,
-    max_bytes: usize,
     pub hits: u64,
     pub misses: u64,
 }
@@ -52,20 +50,14 @@ impl Default for ShapeCache {
     }
 }
 
-fn entry_bytes(text_len: usize, glyphs_len: usize) -> usize {
-    text_len + glyphs_len * std::mem::size_of::<SGlyph>() + 64
-}
-
 impl ShapeCache {
     pub fn with_capacity(cap: usize) -> Self {
         ShapeCache {
             young: HashMap::new(),
             old: HashMap::new(),
             young_entries: 0,
-            old_entries: 0,
             young_bytes: 0,
             cap,
-            max_bytes: DEFAULT_MAX_BYTES_PER_GEN,
             hits: 0,
             misses: 0,
         }
@@ -76,7 +68,6 @@ impl ShapeCache {
         let young = self.young.get(&bucket).and_then(|m| m.get(text)).cloned();
         let found = young.or_else(|| {
             let (key, v) = self.old.get_mut(&bucket)?.remove_entry(text)?;
-            self.old_entries -= 1;
             self.insert(face, dir, key, v.clone());
             Some(v)
         });
@@ -90,10 +81,9 @@ impl ShapeCache {
     }
 
     fn insert(&mut self, face: FaceId, dir: Dir, text: Box<str>, v: Arc<[SGlyph]>) {
-        let bytes = entry_bytes(text.len(), v.len());
-        if self.young_entries >= self.cap || self.young_bytes + bytes > self.max_bytes {
+        let bytes = text.len() + std::mem::size_of_val(v.as_ref()) + 64;
+        if self.young_entries >= self.cap || self.young_bytes + bytes > MAX_BYTES_PER_GEN {
             self.old = std::mem::take(&mut self.young);
-            self.old_entries = self.young_entries;
             self.young_entries = 0;
             self.young_bytes = 0;
         }
@@ -101,11 +91,6 @@ impl ShapeCache {
             self.young_entries += 1;
             self.young_bytes += bytes;
         }
-    }
-
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.young_entries + self.old_entries
     }
 }
 
@@ -143,25 +128,17 @@ impl<'a> Shaper<'a> {
     }
 }
 
-fn japanese() -> Option<Language> {
-    Language::new("ja")
-}
-
-/// Shapes `text` with `face` in font units.
 pub fn shape(face: &Face, dir: Dir, text: &str) -> Vec<SGlyph> {
     let mut buf = Buffer::new();
     shape_with_buf(face, dir, text, &mut buf)
 }
 
 fn shape_with_buf(face: &Face, dir: Dir, text: &str, buf: &mut Buffer) -> Vec<SGlyph> {
-    if text.is_empty() {
-        return Vec::new();
-    }
     let sf = ShaperFont::new(&face.font);
     buf.clear();
     buf.push_str(text);
     buf.guess_segment_properties();
-    buf.set_language(japanese());
+    buf.set_language(Language::new("ja"));
     let features: &[Feature] = match dir {
         Dir::Ltr => {
             buf.set_direction(Direction::LeftToRight);
@@ -176,9 +153,7 @@ fn shape_with_buf(face: &Face, dir: Dir, text: &str, buf: &mut Buffer) -> Vec<SG
             &F
         }
     };
-    if harfrust::shape(&sf, buf, ShapeOptions::new().features(features)).is_err() {
-        return Vec::new();
-    }
+    harfrust::shape(&sf, buf, ShapeOptions::new().features(features)).expect("a cleared buffer with a direction");
     let infos = buf.glyph_infos();
     let pos = buf.glyph_positions();
     let mut out: Vec<SGlyph> = infos
@@ -242,9 +217,10 @@ mod tests {
         c.shape(&f, Dir::Ttb, "abc");
         c.shape(&f, Dir::Ltr, "x");
         c.shape(&f, Dir::Ltr, "y");
+        c.shape(&f, Dir::Ltr, "z");
+        assert!(!Arc::ptr_eq(&a, &c.shape(&f, Dir::Ltr, "abc")), "two full generations evict the oldest run");
         let c = cache.lock().unwrap();
-        assert!(c.len() <= 4);
-        assert_eq!((c.hits, c.misses), (1, 4));
+        assert_eq!((c.hits, c.misses), (1, 6));
     }
 
     #[test]

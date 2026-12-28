@@ -60,7 +60,11 @@ Import a font file to use a font that isn't installed, or to keep a font even if
 2. Under **Imported fonts**, choose **Add font…** and pick a `.ttf`, `.otf`, `.ttc` or `.otc` file.
 3. If the file holds several faces, a list of them appears. Clear the faces you don't want and choose **Import selected**.
 
-Ruqoku copies the file into its fonts folder and shows a notice that names the font. The font then appears in the **Imported** section of the font list, and under **Imported fonts** with its name drawn in that font. If Ruqoku can't import the file, the notice starts with **Could not import font:** and gives one of these reasons: **Permission denied**, **Cannot read font file**, **Not a valid font file** or **Font has no glyph outlines**.
+Ruqoku copies the file into its fonts folder and shows a notice that names the font. The font then appears in the **Imported** section of the font list, and under **Imported fonts** with its name drawn in that font. If Ruqoku can't import the file, the notice starts with **Could not import font:** and gives one of these reasons: **Permission denied**, **Cannot read font file**, **Cannot write to the imported fonts folder**, **Not a valid font file** or **Font has no glyph outlines**.
+
+When you import a font, any warnings about it, such as missing vertical forms, appear under that family in **Imported fonts**. Removing the family clears its warnings.
+
+Importing a newer file with the same family, style and weight replaces that style. The family's other weights remain available.
 
 ### Where imported fonts are kept
 
@@ -72,9 +76,11 @@ Imported fonts are in the `fonts` folder of Ruqoku's settings folder:
 
 Ruqoku loads them when it starts. A file there that it can't read is skipped, with the notice **Skipped unreadable font file:** and the file's name.
 
+The `imported.toml` file records which faces to use. If Ruqoku can't read it, it leaves the file alone and skips imported fonts rather than showing faces you removed. Restore a working copy and restart Ruqoku.
+
 ### Remove an imported font
 
-In **Settings > Editor**, under **Imported fonts**, choose **Remove** beside the font. Ruqoku deletes its copy. If the editor used the font, the editor goes back to Noto Serif JP and a notice says so.
+In **Settings > Editor**, under **Imported fonts**, choose **Remove** beside the font. Ruqoku deletes its copy. The editor goes back to Noto Serif JP wherever it used that font. Your focus mode presets that used it switch to **Same as editor**. A notice tells you what changed.
 
 ## Fonts on another computer
 

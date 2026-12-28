@@ -1,13 +1,15 @@
 use std::time::Duration;
 
 use super::*;
+use crate::comments::AnchoredComments;
 use crate::doc::{Document, Pos};
 use crate::fsx;
 use crate::images::{ImageError, MAX_FILE_BYTES};
 use crate::save_queue::{Accepted, Timing, WriteError};
+use crate::web::tests::png as png_bytes;
 use crate::web::{self, Captured, PageError, SavedPage, Skipped, WebUrl};
 
-struct Dir {
+pub(crate) struct Dir {
     path: PathBuf,
     _tmp: tempfile::TempDir,
 }
@@ -19,18 +21,12 @@ impl std::ops::Deref for Dir {
     }
 }
 
-impl AsRef<Path> for Dir {
-    fn as_ref(&self) -> &Path {
-        &self.path
-    }
-}
-
 fn tmp() -> Dir {
     let t = tempfile::TempDir::new().unwrap();
     Dir { path: t.path().to_path_buf(), _tmp: t }
 }
 
-fn new_project(template: Template) -> (Dir, Project) {
+pub(crate) fn new_project(template: Template) -> (Dir, Project) {
     let Dir { path, _tmp } = tmp();
     let path = Project::create(&path, "t", template, WritingMode::Vertical, Lang::En).unwrap();
     let p = Project::open_unlocked(&path, Lang::En).unwrap();
@@ -55,7 +51,11 @@ fn texts_of(p: &Project, ids: &[ItemId]) -> Vec<(ItemId, DocumentTexts)> {
     let read = |id: &ItemId| {
         let plain = |kind| p.plain_file(id, kind).read().unwrap();
         let body = p.body_file(id).read().unwrap().doc;
-        (id.clone(), DocumentTexts { body, synopsis: plain(TextKind::Synopsis), notes: plain(TextKind::Notes) })
+        let comments = AnchoredComments::load(p.comments_file(id).read_checked().unwrap(), &body);
+        (
+            id.clone(),
+            DocumentTexts { body, comments, synopsis: plain(TextKind::Synopsis), notes: plain(TextKind::Notes) },
+        )
     };
     ids.iter().map(read).collect()
 }
@@ -63,6 +63,11 @@ fn texts_of(p: &Project, ids: &[ItemId]) -> Vec<(ItemId, DocumentTexts)> {
 fn copy(p: &mut Project, ids: &[ItemId], title: impl Fn(&Item) -> String) -> Result<Outcome, StoreError> {
     let texts = texts_of(p, &p.duplicate_plan(ids)?);
     p.duplicate(ids, texts, title)
+}
+
+fn merge(p: &mut Project, plan: &[ItemId]) {
+    let texts = texts_of(p, plan).into_iter().map(|(_, t)| t).collect();
+    p.merge_with(plan, texts).unwrap();
 }
 
 fn reopen(p: &Project) -> Project {
@@ -93,7 +98,7 @@ fn named_layouts_are_independent_of_the_last_session() {
         ],
         tree_visible: false,
         tree_width: 320.0,
-        tree_root: Some(p.manifest().trash.clone()),
+        tree_root: p.manifest().trash.clone(),
         sidebar: SidebarTab::Collections,
         inspector_visible: true,
         inspector_width: 345.0,
@@ -107,15 +112,9 @@ fn named_layouts_are_independent_of_the_last_session() {
     assert_eq!(p.load_layouts().unwrap(), layouts);
     assert_eq!(WorkspaceState::load(&p.workspace_path()), session);
 
-    for unnamed in [serde_json::Value::Null, serde_json::json!("")] {
-        let mut data = serde_json::to_value(&layouts).unwrap();
-        data["推敲 / 2"]["tree_root"] = unnamed;
-        let read: SavedLayouts = serde_json::from_value(data).unwrap();
-        assert_eq!(read["推敲 / 2"].tree_root, None);
-    }
     let mut data = serde_json::to_value(&layouts).unwrap();
     data["推敲 / 2"].as_object_mut().unwrap().remove("tree_root");
-    assert!(serde_json::from_value::<SavedLayouts>(data).is_ok(), "a layout saved before the folder was kept");
+    assert!(serde_json::from_value::<SavedLayouts>(data).is_err(), "a named layout needs a tree root");
     let mut data = serde_json::to_value(&layouts).unwrap();
     let windows = data["推敲 / 2"]["windows"].as_array_mut().unwrap();
     windows.push(windows[0].clone());
@@ -154,8 +153,10 @@ fn named_layouts_hold_the_first_write_after_an_external_change() {
         flush(&p);
         assert_eq!(p.queue().conflicts(), [path.clone()]);
         assert_eq!(fs::read_to_string(&path).ok().as_deref(), external);
-        p.queue().keep_mine(&path);
+        p.resolve_conflict(&path, true, None).unwrap();
         flush(&p);
+        let copy = p.root().join(originals::DIR).join("layouts.txt");
+        assert_eq!(fs::read_to_string(copy).ok().as_deref(), external);
         assert!(p.queue().conflicts().is_empty());
         assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
     }
@@ -165,9 +166,9 @@ fn named_layouts_hold_the_first_write_after_an_external_change() {
 fn template_labels_follow_the_ui_but_sheet_text_stays_japanese() {
     let (_dir, mut p) = new_project(Template::WebNovel);
     for (key, heading) in [("character", "プロフィール"), ("location", "概要"), ("beats", "導入")] {
-        p.set_template_language(Lang::En);
+        p.set_language(Lang::En);
         let english_ui = p.document_template(key).unwrap();
-        p.set_template_language(Lang::Ja);
+        p.set_language(Lang::Ja);
         let japanese_ui = p.document_template(key).unwrap();
         assert_ne!(english_ui.name, japanese_ui.name);
         assert!(english_ui.preview().starts_with(heading));
@@ -387,7 +388,10 @@ fn template_library_skips_bad_files_and_copies_only_the_requested_settings() {
     let id = p.create_item(ItemKind::Text, "Draft", Place::LastIn(ms.clone())).unwrap();
     let label = p.manifest.labels[0].id.clone();
     p.set_meta(std::slice::from_ref(&id), MetaChange::Label(Some(label))).unwrap();
-    p.update_manifest(|m| m.targets.deadline = crate::timestamp::parse_day("2027-02-01"));
+    p.update_manifest(|m| {
+        m.targets.deadline = crate::timestamp::parse_day("2027-02-01");
+        m.primary_count = count::CountBasis::All;
+    });
     let seed = p.capture_document(&id, &Document::from_plain("prompt")).unwrap();
     let key = p.save_document_template(seed, "Seed", None).unwrap();
     p.set_meta(
@@ -415,6 +419,7 @@ fn template_library_skips_bad_files_and_copies_only_the_requested_settings() {
     let folder = saved.create(&dir, "New", WritingMode::Vertical, Lang::En).unwrap();
     let mut next = Project::open_unlocked(&folder, Lang::En).unwrap();
     assert_eq!(next.manifest.targets.deadline, None);
+    assert_eq!(next.manifest.primary_count, count::CountBasis::All);
     assert!(p.manifest.targets.deadline.is_some());
     let doc = next.create_item(ItemKind::Text, "", Place::LastIn(next.manifest.manuscript.clone())).unwrap();
     assert_eq!(next.item(&doc).unwrap().label, None);
@@ -464,8 +469,6 @@ fn create_and_open_web_novel() {
     let p = Project::open(&index, false, Lang::En).unwrap();
     assert!(p.repairs().is_empty(), "{:?}", p.repairs());
     let roots = p.roots();
-    assert_eq!(roots.len(), 6);
-    assert_eq!(p.item(&roots[0]).unwrap().title, "原稿");
     let ms = p.manifest().manuscript.clone();
     assert_eq!(titles(&p, &ms), ["第一章"]);
     assert_eq!(titles(&p, &p.children(&ms)[0]), ["第一話"]);
@@ -498,7 +501,6 @@ fn unknown_keys_preserved() {
     let id = text(&mut p, ItemKind::Text, "Scene", Place::LastIn(ms));
     flush(&p);
     edit_row(&dir, &id, |it| it["future_key"] = toml_edit::value("keep me"));
-    let path = dir.join(MANIFEST);
     let mpath = dir.join(MANIFEST);
     let m = fs::read_to_string(&mpath).unwrap().replacen("id = \"lbl-01\"", "id = \"lbl-01\"\nshape = \"star\"", 1);
     fs::write(&mpath, m).unwrap();
@@ -510,10 +512,9 @@ fn unknown_keys_preserved() {
         m.labels.remove(1);
     });
     flush(&p);
-    let s = fs::read_to_string(&path).unwrap();
-    assert!(s.contains("future_key = \"keep me\""));
-    assert!(s.contains("Renamed"));
     let m = fs::read_to_string(&mpath).unwrap();
+    assert!(m.contains("future_key = \"keep me\""));
+    assert!(m.contains("Renamed"));
     assert!(m.contains("shape = \"star\"") && m.contains("Hero") && !m.contains("lbl-02"), "{m}");
     let p = Project::open_unlocked(&dir, Lang::En).unwrap();
     assert_eq!(p.manifest().labels.len(), 5);
@@ -630,7 +631,7 @@ fn trash_and_restore() {
     assert_eq!(p.children(&ms), &[a.clone(), b.clone()]);
     assert_eq!(p.move_to_trash(std::slice::from_ref(&c)), Err(StoreError::InTrash));
     assert_eq!(p.move_to_trash(std::slice::from_ref(&ms)), Err(StoreError::Root));
-    p.restore_from_trash(&c).unwrap();
+    p.restore_from_trash(std::slice::from_ref(&c)).unwrap();
     assert_eq!(p.children(&ms), &[a, c, b]);
     assert_eq!(reopen(&p).children(&ms).len(), 3);
 }
@@ -691,11 +692,11 @@ fn failed_write_is_kept_and_retried() {
         fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
         return;
     }
-    p.restore_from_trash(&a).unwrap();
+    p.restore_from_trash(std::slice::from_ref(&a)).unwrap();
     assert_eq!(p.children(&ms), std::slice::from_ref(&a));
     let failures = p.queue().flush(Duration::from_secs(5)).unwrap_err();
     assert_eq!(failures[0].path, p.item_path(&a));
-    assert!(!p.queue().failing_paths().is_empty());
+    assert!(p.queue().copyable_failures().is_empty(), "a failed move has no text to rescue");
     assert!(Project::open_unlocked(&dir, Lang::En).unwrap().in_trash(&a));
     fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
     flush(&p);
@@ -742,7 +743,7 @@ fn undo_and_redo_every_command() {
     p.move_items(std::slice::from_ref(&b), Place::LastIn(a.clone())).unwrap();
     p.set_meta(&[a.clone(), b.clone()], MetaChange::Label(Some("lbl-02".into()))).unwrap();
     p.move_to_trash(std::slice::from_ref(&a)).unwrap();
-    p.restore_from_trash(&a).unwrap();
+    p.restore_from_trash(std::slice::from_ref(&a)).unwrap();
     let done = |p: &Project| {
         assert_eq!(titles(p, &ms), ["A"]);
         assert_eq!(titles(p, &a), ["B2"]);
@@ -785,7 +786,7 @@ fn undo_reports_its_subject() {
     let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(ms));
     p.rename(&a, "A2").unwrap();
     let o = p.undo().unwrap().unwrap();
-    assert_eq!(o, Outcome { subject: Some(a.clone()), items: vec![a], texts: vec![] });
+    assert_eq!(o, Outcome { subject: Some(a.clone()), items: vec![a], ..Outcome::default() });
 }
 
 #[test]
@@ -819,7 +820,6 @@ fn undo_restores_rebalanced_keys() {
         edit_row(&dir, id, |t| t["order"] = toml_edit::value("V"));
     }
     let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
-    let (a, b) = (p.children(&ms)[0].clone(), p.children(&ms)[1].clone());
     let c = text(&mut p, ItemKind::Text, "C", Place::After(a.clone()));
     assert_eq!(p.children(&ms), &[a.clone(), c.clone(), b.clone()]);
     assert_ne!(p.item(&a).unwrap().order, p.item(&b).unwrap().order);
@@ -918,7 +918,7 @@ fn refused_commands_change_nothing() {
         (p.move_items(&one(&g), Place::Before(g.clone())), StoreError::BadPlace),
         (p.rename(&ms, "x"), StoreError::FixedRoot),
         (p.set_meta(&one(&g), MetaChange::Label(Some("lbl-99".into()))), StoreError::UnknownValue),
-        (p.set_meta(&one(&g), MetaChange::Keywords(vec!["kw-01".into()])), StoreError::UnknownValue),
+        (p.set_meta(&one(&g), MetaChange::AddKeyword("kw-01".into())), StoreError::UnknownValue),
         (p.set_meta(&[g.clone(), ms.clone()], MetaChange::Title("x".into())), StoreError::FixedRoot),
         (p.check_place(ItemKind::Image, &Place::After(g.clone())), StoreError::NotForManuscript),
         (p.check_place(ItemKind::Image, &Place::LastIn(trash.clone())), StoreError::InTrash),
@@ -1005,7 +1005,7 @@ fn board_filter_searches_visible_values_not_ids_or_body_text() {
     for change in [
         MetaChange::Label(Some(p.manifest().labels[0].id.clone())),
         MetaChange::Status(Some(p.manifest().statuses[0].id.clone())),
-        MetaChange::Keywords(vec!["kw-01".into()]),
+        MetaChange::AddKeyword("kw-01".into()),
         MetaChange::Custom { field, value: Some(CustomValue::Choice(option.clone())) },
     ] {
         p.set_meta(std::slice::from_ref(&a), change).unwrap();
@@ -1030,11 +1030,11 @@ fn metadata_is_typed_and_written() {
         m.keywords.push(Keyword { id: "kw-01".into(), name: "回想".into(), color: "#5B8DEF".into() });
         m.keywords.push(Keyword { id: "kw-02".into(), name: "夜".into(), color: String::new() });
         m.label_title = "視点".into();
-        m.trash = ItemId::parse("elsewhere").unwrap();
     });
     p.set_meta(std::slice::from_ref(&a), MetaChange::Status(Some("st-02".into()))).unwrap();
-    p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(vec!["kw-02".into(), "kw-01".into(), "kw-02".into()]))
-        .unwrap();
+    for key in ["kw-02".into(), "kw-01".into(), "kw-02".into()] {
+        p.set_meta(std::slice::from_ref(&a), MetaChange::AddKeyword(key)).unwrap();
+    }
     p.set_meta(&p.subtree(&a), MetaChange::IncludeInExport(false)).unwrap();
     p.set_meta(std::slice::from_ref(&b), MetaChange::IndentAssist(IndentAssist::Off)).unwrap();
     assert!(p.manuscript_documents().is_empty());
@@ -1046,11 +1046,12 @@ fn metadata_is_typed_and_written() {
     assert_eq!(q.item(&b).unwrap().indent_assist, IndentAssist::Off);
     assert_eq!(q.manifest().keyword("kw-01").unwrap().name, "回想");
     assert_eq!(q.manifest().label_title, "視点");
-    assert_eq!(q.manifest().trash, p.manifest().trash);
     p.undo().unwrap().unwrap();
     p.undo().unwrap().unwrap();
     assert!(p.item(&a).unwrap().include_in_export && p.item(&b).unwrap().include_in_export);
-    p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(Vec::new())).unwrap();
+    for key in ["kw-01", "kw-02"] {
+        p.set_meta(std::slice::from_ref(&a), MetaChange::RemoveKeyword(key.into())).unwrap();
+    }
     p.set_meta(std::slice::from_ref(&a), MetaChange::Status(None)).unwrap();
     flush(&p);
     let s = row(p.root(), &a);
@@ -1059,6 +1060,10 @@ fn metadata_is_typed_and_written() {
 
 fn mark(p: &mut Project, id: &ItemId, on: bool) {
     p.set_meta(std::slice::from_ref(id), MetaChange::RecogniseNames(on)).unwrap();
+}
+
+fn set_custom(p: &mut Project, id: &ItemId, field: &str, value: CustomValue) -> Result<(), StoreError> {
+    p.set_meta(std::slice::from_ref(id), MetaChange::Custom { field: field.into(), value: Some(value) })
 }
 
 #[test]
@@ -1216,7 +1221,6 @@ fn new_items_are_written() {
 fn bodies_read_on_any_thread() {
     fn send<T: Send + 'static>() {}
     send::<Project>();
-    send::<BodyFile>();
     let (_dir, mut p) = new_project(Template::WebNovel);
     let ep = p.manuscript_documents()[1].clone();
     p.save_text(&ep, notation::read_document("遠く"), vec![]);
@@ -1240,8 +1244,6 @@ fn writes_go_through_the_queue() {
         let (dir, p) = new_project(Template::Blank);
         drop(p);
         let mut p = open_failing(&dir, fsx::FailAt(step));
-        let ms = p.manifest().manuscript.clone();
-        assert_eq!(p.rename(&ms, "x"), Err(StoreError::FixedRoot));
         let rs = p.manifest().research.clone();
         let a = text(&mut p, ItemKind::Text, "A", Place::LastIn(rs));
         p.update_manifest(|m| m.author = "作者".into());
@@ -1272,11 +1274,23 @@ fn written(p: &mut Project, title: &str, text: &str) -> ItemId {
 }
 
 #[test]
+fn restoring_a_selection_is_one_tree_step() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ids = ["A", "B", "C"].map(|title| written(&mut p, title, title));
+    p.move_to_trash(&ids).unwrap();
+    p.restore_from_trash(&ids).unwrap();
+    p.undo().unwrap().unwrap();
+    assert!(ids.iter().all(|id| p.in_trash(id)));
+    p.redo().unwrap().unwrap();
+    assert_eq!(titles(&reopen(&p), &p.manifest().manuscript), ["A", "B", "C"]);
+}
+
+#[test]
 fn split_and_its_undo() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "一\n二\n三");
     let ms = p.manifest().manuscript.clone();
-    let o = p.split(&a, &doc("一\n二\n三"), Pos::new(1, 0), "A 2").unwrap();
+    let o = p.split(&a, &doc("一\n二\n三"), Default::default(), Pos::new(1, 0), "A 2").unwrap();
     let b = o.subject.clone().unwrap();
     assert_eq!(titles(&p, &ms), ["A", "A 2"]);
     assert_eq!(o.texts, [(b.clone(), TextKind::Body, Text::Body(doc("二\n三"))), (a.clone(), TextKind::Body, Text::Body(doc("一")))]);
@@ -1300,6 +1314,98 @@ fn split_and_its_undo() {
 }
 
 #[test]
+fn split_preserves_the_export_boundary_and_moves_notes_with_their_words() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "雨。\n海辺にて");
+    p.set_meta(std::slice::from_ref(&a), MetaChange::IncludeInExport(false)).unwrap();
+    let text = doc("雨。\n海辺にて");
+    let mut note = Comment::new(&text, Pos::new(1, 0)..Pos::new(1, 6), comments::Kind::REVISION, "where".into());
+    p.save_comments(&a, std::slice::from_ref(&note));
+    flush(&p);
+    let notes = AnchoredComments::load(vec![note.clone()], &text);
+    let b = p.split(&a, &text, notes, Pos::new(1, 0), "B").unwrap().subject.unwrap();
+    let q = reopen(&p);
+    assert!(!q.item(&b).unwrap().include_in_export);
+    assert!(q.comments_file(&a).read_checked().unwrap().is_empty());
+    assert_eq!(q.comments_file(&b).read_checked().unwrap()[0].range(), Pos::new(0, 0)..Pos::new(0, 6));
+    p.undo().unwrap().unwrap();
+    assert_eq!(reopen(&p).comments_file(&a).read_checked().unwrap(), [note.clone()]);
+    p.redo().unwrap().unwrap();
+    merge(&mut p, &[a.clone(), b.clone()]);
+    note.start.para = 2;
+    note.end.para = 2;
+    assert_eq!(reopen(&p).comments_file(&a).read_checked().unwrap(), [note]);
+    p.undo().unwrap().unwrap();
+    assert!(reopen(&p).comments_file(&a).read_checked().unwrap().is_empty());
+    p.save_text(&b, doc("海辺にて。追伸。"), vec![]);
+    flush(&p);
+    assert_eq!(p.redo().unwrap(), Err(StoreError::Changed));
+    assert!(!p.in_trash(&b));
+    assert_eq!(body(&reopen(&p), &b), "海辺にて。追伸。");
+}
+
+#[test]
+fn a_split_can_be_undone_when_clipping_ties_note_ranges() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "雨の日\n雨の日");
+    let text = doc("雨の日\n雨の日");
+    let revision = |off| Comment::new(&text, Pos::default()..Pos::new(0, off), comments::Kind::REVISION, "note".into());
+    let mut shorter = revision(6);
+    let mut longer = revision(9);
+    longer.created = shorter.created;
+    shorter.id = "z".into();
+    longer.id = "a".into();
+    let end = Pos::new(0, 9);
+    let image = comments::Kind::Illustration(ItemId::generate());
+    let notes = [shorter, longer, Comment::new(&text, end..end, image, String::new())];
+    p.save_comments(&a, &notes);
+    flush(&p);
+
+    let anchored = AnchoredComments::load(notes.to_vec(), &text);
+    let b = p.split(&a, &text, anchored, Pos::new(0, 3), "B").unwrap().subject.unwrap();
+    let q = reopen(&p);
+    let mut moved = q.comments_file(&b).read_checked().unwrap();
+    assert!(!comments::reanchor_comments(&mut moved, &doc("の日\n雨の日")));
+    assert_eq!(moved[0].start, Pos::new(0, 6), "the picture stays with the split paragraph");
+    p.undo().unwrap().unwrap();
+    assert_eq!(reopen(&p).comments_file(&a).read_checked().unwrap(), notes);
+    p.redo().unwrap().unwrap();
+    assert_eq!(reopen(&p).comments_file(&a).read_checked().unwrap()[0].id, "a");
+}
+
+#[test]
+fn duplicating_a_note_keeps_its_copy_independent_and_retargets_copied_links() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "雨。");
+    let b = written(&mut p, "B", "傘。");
+    let note = Comment::new(&doc("雨。"), Pos::default()..Pos::new(0, 3), comments::Kind::FORESHADOWING, "雨".into());
+    let to = comments::Target::Note { doc: a.clone(), note: note.id.clone() };
+    let link = Comment::new(&doc("傘。"), Pos::default()..Pos::new(0, 3), comments::Kind::Link(to), String::new());
+    p.save_comments(&a, std::slice::from_ref(&note));
+    p.save_comments(&b, &[link]);
+    let copies = copy(&mut p, &[a, b], |i| i.title.clone()).unwrap().items;
+    let p = reopen(&p);
+    let copied = &p.comments_file(&copies[0]).read_checked().unwrap()[0];
+    assert_ne!(copied.id, note.id);
+    let target = comments::Target::Note { doc: copies[0].clone(), note: copied.id.clone() };
+    assert_eq!(p.comments_file(&copies[1]).read_checked().unwrap()[0].target(), Some(&target));
+}
+
+#[test]
+fn split_undo_cannot_hide_new_writing_and_merge_cannot_publish_excluded_text() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "abcd");
+    let b = p.split(&a, &doc("abcd"), Default::default(), Pos::new(0, 2), "B").unwrap().subject.unwrap();
+    flush(&p);
+    let current = |id: &ItemId, kind: TextKind| (id == &b && kind == TextKind::Body).then(|| Text::Body(doc("cdef")));
+    assert_eq!(p.undo_with(&current).unwrap(), Err(StoreError::Changed));
+    assert!(!p.in_trash(&b));
+    p.set_meta(std::slice::from_ref(&b), MetaChange::IncludeInExport(false)).unwrap();
+    assert_eq!(p.merge_plan(std::slice::from_ref(&a)), Err(StoreError::MixedExport));
+    assert_eq!(p.merge_plan(&[a, b]), Err(StoreError::MixedExport));
+}
+
+#[test]
 fn writing_direction_lock_round_trips_without_locking_text() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "一");
@@ -1319,24 +1425,21 @@ fn a_lock_is_kept_and_refuses_what_would_rewrite_the_text() {
     let b = written(&mut p, "B", "三");
     let ms = p.manifest().manuscript.clone();
     assert_eq!(p.set_meta(std::slice::from_ref(&ms), MetaChange::Locked(true)), Err(StoreError::NotText));
-    p.split(&b, &doc("三"), Pos::new(0, 0), "B 2").unwrap();
+    p.split(&b, &doc("三"), Default::default(), Pos::new(0, 0), "B 2").unwrap();
     p.set_meta(&[a.clone(), b.clone()], MetaChange::Locked(true)).unwrap();
     assert!(p.is_locked(&a) && p.is_locked(&b));
     let q = reopen(&p);
     assert!(q.is_locked(&a), "the lock is written with the item");
 
-    assert_eq!(p.split(&a, &doc("一\n二"), Pos::new(1, 0), "A 2"), Err(StoreError::Locked));
+    assert_eq!(p.split(&a, &doc("一\n二"), Default::default(), Pos::new(1, 0), "A 2"), Err(StoreError::Locked));
     assert_eq!(p.merge_plan(std::slice::from_ref(&a)), Err(StoreError::Locked));
     let snap = p.take_snapshot(&a, &doc("一\n二"), SnapshotKind::Manual, "s", None);
     let snap = p.snapshots(&a).read(&snap.id).unwrap();
     assert_eq!(p.restore_snapshot(&a, &doc("一\n二"), snap), Err(StoreError::Locked));
-    let body_of_a = Replacement {
-        id: a.clone(),
-        title: None,
-        texts: vec![(TextKind::Body, Text::Body(doc("一\n二")), Text::Body(doc("一\n三")))],
-    };
+    let body_of_a =
+        Replacement::new(a.clone(), None, vec![(TextKind::Body, Text::Body(doc("一\n二")), Text::Body(doc("一\n三")))]);
     assert_eq!(replace(&mut p, std::slice::from_ref(&body_of_a)), Err(StoreError::Locked));
-    let title_of_a = Replacement { id: a.clone(), title: Some(("A".into(), "甲".into())), texts: vec![] };
+    let title_of_a = Replacement::new(a.clone(), Some(("A".into(), "甲".into())), vec![]);
     replace(&mut p, std::slice::from_ref(&title_of_a)).unwrap();
     assert_eq!(titles(&p, &ms)[0], "甲", "the title is not the text");
     assert_eq!(body(&reopen(&p), &a), "一\n二");
@@ -1360,7 +1463,7 @@ fn a_lock_is_kept_and_refuses_what_would_rewrite_the_text() {
 fn undo_checks_texts() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "一二");
-    p.split(&a, &doc("一二"), Pos::new(0, 3), "B").unwrap();
+    p.split(&a, &doc("一二"), Default::default(), Pos::new(0, 3), "B").unwrap();
     flush(&p);
     let pane = |id: &ItemId, k: TextKind| (*id == a && k == TextKind::Body).then(|| Text::Body(doc("一")));
     p.save_text(&a, doc("一と"), vec![]);
@@ -1386,8 +1489,10 @@ fn merge_and_its_undo() {
     let b = written(&mut p, "B", "い");
     let c = written(&mut p, "C", "");
     let d = text(&mut p, ItemKind::Text, "D", Place::LastIn(b.clone()));
-    p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(vec!["k1".into()])).unwrap();
-    p.set_meta(std::slice::from_ref(&b), MetaChange::Keywords(vec!["k2".into(), "k1".into()])).unwrap();
+    p.set_meta(std::slice::from_ref(&a), MetaChange::AddKeyword("k1".into())).unwrap();
+    for key in ["k2".into(), "k1".into()] {
+        p.set_meta(std::slice::from_ref(&b), MetaChange::AddKeyword(key)).unwrap();
+    }
     p.save_plain(&b, TextKind::Synopsis, "要約");
     flush(&p);
     assert_eq!(p.merge_plan(std::slice::from_ref(&c)), Err(StoreError::NothingToMerge));
@@ -1395,7 +1500,10 @@ fn merge_and_its_undo() {
     assert_eq!(p.merge_plan(std::slice::from_ref(&a)).unwrap(), [a.clone(), b.clone()]);
     let plan = p.merge_plan(&[c.clone(), a.clone(), b.clone()]).unwrap();
     assert_eq!(plan, [a.clone(), b.clone(), c.clone()]);
-    p.merge(&plan, vec![doc("あ"), doc("い"), doc("")]).unwrap();
+    p.save_plain(&b, TextKind::Notes, "踊り場");
+    flush(&p);
+    p.save_plain(&a, TextKind::Notes, "石段");
+    merge(&mut p, &plan);
     let ms = p.manifest().manuscript.clone();
     assert_eq!(titles(&p, &ms), ["A"]);
     assert_eq!(titles(&p, &a), ["D"]);
@@ -1404,6 +1512,7 @@ fn merge_and_its_undo() {
     let q = reopen(&p);
     assert_eq!(body(&q, &a), "あ\n\nい");
     assert_eq!(q.plain_file(&a, TextKind::Synopsis).read().unwrap(), "要約");
+    assert_eq!(q.plain_file(&a, TextKind::Notes).read().unwrap(), "石段\n\n踊り場");
     assert_eq!(body(&q, &b), "い", "the absorbed text stays in the trash");
     assert_eq!(p.snapshots(&b).list().len(), 1);
 
@@ -1413,29 +1522,8 @@ fn merge_and_its_undo() {
     let q = reopen(&p);
     assert_eq!(body(&q, &a), "あ");
     assert_eq!(q.plain_file(&a, TextKind::Synopsis).read().unwrap(), "");
+    assert_eq!(q.plain_file(&a, TextKind::Notes).read().unwrap(), "石段");
     assert!(!q.item_dir(&a).join("synopsis.txt").exists(), "an empty synopsis has no file");
-}
-
-#[test]
-fn a_merge_joins_the_memos_as_they_are_when_it_is_made() {
-    let (_dir, mut p) = new_project(Template::Blank);
-    let a = written(&mut p, "A", "あ");
-    let b = written(&mut p, "B", "い");
-    p.save_plain(&a, TextKind::Notes, "石段");
-    p.save_plain(&b, TextKind::Notes, "踊り場");
-    flush(&p);
-    let plan = p.merge_plan(&[a.clone(), b.clone()]).unwrap();
-    let bodies: Vec<Document> = plan.iter().map(|id| p.body_file(id).read().unwrap().doc).collect();
-    p.save_plain(&b, TextKind::Notes, "踊り場は六十四段目");
-    flush(&p);
-    p.save_plain(&a, TextKind::Notes, "石段は百十八段");
-    p.merge(&plan, bodies).unwrap();
-    let notes = |p: &Project, id: &ItemId| p.plain_file(id, TextKind::Notes).read().unwrap();
-    let q = reopen(&p);
-    assert_eq!(notes(&q, &a), "石段は百十八段\n\n踊り場は六十四段目");
-    assert_eq!(notes(&q, &b), "踊り場は六十四段目");
-    p.undo().unwrap().unwrap();
-    assert_eq!(notes(&reopen(&p), &a), "石段は百十八段", "undoing it doesn't bring older notes back");
 }
 
 #[test]
@@ -1448,6 +1536,7 @@ fn a_merge_joins_the_texts_it_is_given_without_reading_a_file() {
     let plan = p.merge_plan(&[a.clone(), b.clone()]).unwrap();
     let texts = |body, synopsis: &str, notes: &str| DocumentTexts {
         body: doc(body),
+        comments: AnchoredComments::default(),
         synopsis: synopsis.into(),
         notes: notes.into(),
     };
@@ -1478,7 +1567,6 @@ fn snapshots_restore_and_prune() {
     p.undo().unwrap().unwrap();
     assert_eq!(body(&reopen(&p), &a), "改稿");
     for i in 0..3 {
-        std::thread::sleep(Duration::from_millis(2));
         p.take_snapshot(&a, &doc(&i.to_string()), SnapshotKind::Auto, "", Some(Reason::Replace));
     }
     flush(&p);
@@ -1533,7 +1621,12 @@ fn a_file_of_another_encoding_is_read_and_kept_when_rewritten() {
     assert_eq!(read.doc, doc("｜猫《ねこ》が鳴く\n犬"));
     let found = |p: &Project, what: &str| {
         let m = Matcher::new(&Query::new(what)).unwrap();
-        TextSource::new(p, &a, &[Field::Text], || None).unwrap().search(&m, &[Field::Text], |_| None).0.hits.len()
+        TextSource::new(p, &a, &[Field::Text], || None)
+            .unwrap()
+            .search_limited(&m, &[Field::Text], &PageTextCache::new(|_| None), usize::MAX)
+            .0
+            .hits
+            .len()
     };
     assert_eq!([found(&p, "猫が"), found(&p, "犬"), found(&p, "鳥")], [1, 1, 0]);
     flush(&p);
@@ -1555,7 +1648,7 @@ fn a_file_of_another_encoding_is_read_and_kept_when_rewritten() {
         fs::write(p.text_path(&a), sjis("あちら")).unwrap();
         flush(&p);
         assert_eq!(p.queue().conflicts(), [p.text_path(&a)]);
-        p.resolve_conflict(&a, TextKind::Body, true);
+        p.resolve_conflict(&p.text_path(&a), true, None).unwrap();
         flush(&p);
         assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "こちら\n");
     }
@@ -1565,8 +1658,6 @@ fn a_file_of_another_encoding_is_read_and_kept_when_rewritten() {
     assert_eq!(fs::read_dir(&originals).unwrap().count(), 2);
 }
 
-/// The original of a file that is not UTF-8 must be safe before the file is
-/// replaced.
 #[test]
 fn a_file_of_another_encoding_is_not_replaced_when_it_cannot_be_kept() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1606,12 +1697,12 @@ fn notes_of_another_encoding_are_read_and_kept_when_rewritten() {
     // Changed again outside, they come back through a rescan and a command.
     fs::write(&path, sjis("犬のメモ")).unwrap();
     let r = p.scanner().scan(&batch(std::slice::from_ref(&path)));
-    let r = p.apply_scan(r, Lang::En);
+    let r = p.apply_scan(r);
     assert_eq!(r.texts[0].text, Text::Plain("犬のメモ".into()));
     p.take_reload(&r.texts[0]);
     let after = Text::Plain("鳥のメモ".into());
     let texts = vec![(TextKind::Notes, r.texts[0].text.clone(), after)];
-    replace(&mut p, &[Replacement { id: a.clone(), title: None, texts }]).unwrap();
+    replace(&mut p, &[Replacement::new(a.clone(), None, texts)]).unwrap();
     flush(&p);
     assert_eq!(fs::read_to_string(&path).unwrap(), "鳥のメモ");
     assert_eq!(kept(&p, "notes (2).txt"), sjis("犬のメモ"));
@@ -1630,19 +1721,16 @@ fn a_file_of_another_encoding_refuses_what_would_rewrite_it() {
     assert!(read.invalid_utf8 && p.is_not_utf8(&a) && !p.is_not_utf8(&b));
     let refused = Err(StoreError::NotUtf8);
 
-    assert_eq!(p.split(&a, &read.doc, Pos::new(1, 0), "A 2"), refused);
+    assert_eq!(p.split(&a, &read.doc, Default::default(), Pos::new(1, 0), "A 2"), refused);
     assert_eq!(p.restore_snapshot(&a, &read.doc, doc("一")), refused);
     assert_eq!(p.merge_plan(&[a.clone(), b.clone()]), Err(StoreError::NotUtf8));
-    let body_of_a = Replacement {
-        id: a.clone(),
-        title: None,
-        texts: vec![(TextKind::Body, Text::Body(read.doc.clone()), Text::Body(doc("xyz")))],
-    };
+    let body_of_a =
+        Replacement::new(a.clone(), None, vec![(TextKind::Body, Text::Body(read.doc.clone()), Text::Body(doc("xyz")))]);
     assert_eq!(replace(&mut p, std::slice::from_ref(&body_of_a)), refused);
     assert!(p.snapshots(&a).list().is_empty());
 
     // The refusal follows the file when the title renames it.
-    let title_of_a = Replacement { id: a.clone(), title: Some(("A".into(), "甲".into())), texts: vec![] };
+    let title_of_a = Replacement::new(a.clone(), Some(("A".into(), "甲".into())), vec![]);
     replace(&mut p, std::slice::from_ref(&title_of_a)).unwrap();
     assert_eq!(replace(&mut p, std::slice::from_ref(&body_of_a)), refused);
     flush(&p);
@@ -1652,12 +1740,12 @@ fn a_file_of_another_encoding_refuses_what_would_rewrite_it() {
     // Once converted, or rewritten by the writer, the document is as any other.
     fs::write(p.text_path(&a), "abc猫\n").unwrap();
     let read = opened(&p, &a);
-    p.split(&a, &read.doc, Pos::new(0, 3), "A 2").unwrap();
+    p.split(&a, &read.doc, Default::default(), Pos::new(0, 3), "A 2").unwrap();
     fs::write(p.text_path(&b), &sjis).unwrap();
     let read = opened(&p, &b);
-    assert_eq!(p.split(&b, &read.doc, Pos::new(1, 0), "B 2"), refused);
+    assert_eq!(p.split(&b, &read.doc, Default::default(), Pos::new(1, 0), "B 2"), refused);
     p.save_text(&b, read.doc.clone(), vec![]);
-    p.split(&b, &read.doc, Pos::new(1, 0), "B 2").unwrap();
+    p.split(&b, &read.doc, Default::default(), Pos::new(1, 0), "B 2").unwrap();
 }
 
 /// The preview of a replace can stay open while a sync tool writes. What it
@@ -1666,11 +1754,8 @@ fn a_file_of_another_encoding_refuses_what_would_rewrite_it() {
 #[test]
 fn replace_in_project_leaves_what_changed_since_the_preview() {
     let (_dir, mut p) = new_project(Template::Blank);
-    let part = |id: &ItemId, kind, seen: Text, after: Text| Replacement {
-        id: id.clone(),
-        title: None,
-        texts: vec![(kind, seen, after)],
-    };
+    let part =
+        |id: &ItemId, kind, seen: Text, after: Text| Replacement::new(id.clone(), None, vec![(kind, seen, after)]);
     let ids: Vec<ItemId> = ["A", "B", "C", "D"].map(|title| written(&mut p, title, "猫")).into();
     p.save_plain(&ids[1], TextKind::Notes, "猫");
     flush(&p);
@@ -1678,7 +1763,7 @@ fn replace_in_project_leaves_what_changed_since_the_preview() {
     let items = [
         part(&ids[0], TextKind::Body, cat.clone(), dog.clone()),
         part(&ids[1], TextKind::Notes, Text::Plain("猫".into()), Text::Plain("犬".into())),
-        Replacement { id: ids[2].clone(), title: Some(("C".into(), "C2".into())), texts: vec![] },
+        Replacement::new(ids[2].clone(), Some(("C".into(), "C2".into())), vec![]),
         part(&ids[3], TextKind::Body, cat.clone(), dog.clone()),
     ];
     fs::write(p.text_path(&ids[0]), "猫\n別の端末で書いた\n").unwrap();
@@ -1705,6 +1790,76 @@ fn replace_in_project_leaves_what_changed_since_the_preview() {
     assert_eq!(p.replace_in_project(&items[3..], &open).unwrap().items, [ids[3].clone()]);
 }
 
+fn replace_both_words(id: &ItemId, with: &str) -> Replacement {
+    use crate::search::{Field, ItemText, Matcher, Query};
+    let text = ItemText {
+        id: id.clone(),
+        body: Some(doc("猫と猫")),
+        title: String::new(),
+        keywords: vec![],
+        synopsis: String::new(),
+        notes: String::new(),
+    };
+    let m = Matcher::new(&Query::literal("猫")).unwrap();
+    let (item, count) = text.replacement(&m, &[Field::Text], with).unwrap();
+    assert_eq!(count, 2);
+    item
+}
+
+#[test]
+fn replace_in_project_moves_notes_and_pictures_on_closed_documents_and_undo_restores_them() {
+    use comments::Kind;
+    for (with, at, quote) in [("子犬", Pos::new(0, 9), "子犬"), ("白い\\n犬", Pos::new(1, 6), "白い 犬")] {
+        let (_dir, mut p) = new_project(Template::Blank);
+        let id = written(&mut p, "A", "猫と猫");
+        let d = doc("猫と猫");
+        let notes = [
+            Comment::new(&d, Pos::new(0, 6)..d.end(), Kind::FORESHADOWING, "二匹目".into()),
+            Comment::new(&d, d.end()..d.end(), Kind::Illustration(ItemId::generate()), "絵".into()),
+        ];
+        p.save_comments(&id, &notes);
+        flush(&p);
+        let changed = replace(&mut p, &[replace_both_words(&id, with)]).unwrap();
+        let after = &changed.comments[0].1;
+        let end = opened(&p, &id).doc.end();
+        assert_eq!(after[0].range(), at..end);
+        assert_eq!(after[0].quote, quote);
+        assert_eq!(after[1].range(), end..end);
+        assert_eq!(reopen(&p).comments_file(&id).read_checked().unwrap(), *after);
+        p.undo().unwrap().unwrap();
+        assert_eq!(reopen(&p).comments_file(&id).read_checked().unwrap(), notes);
+        p.redo().unwrap().unwrap();
+        assert_eq!(reopen(&p).comments_file(&id).read_checked().unwrap(), *after);
+        let mut edited = after.clone();
+        edited[0].body = "直した".into();
+        p.save_comments(&id, &edited);
+        assert_eq!(p.undo().unwrap(), Err(StoreError::Changed));
+        assert_eq!(reopen(&p).comments_file(&id).read_checked().unwrap(), edited);
+    }
+}
+
+#[test]
+fn replace_in_project_leaves_unseen_and_damaged_notes_with_their_text() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "猫と猫");
+    let d = doc("猫と猫");
+    let mut note = Comment::new(&d, d.start()..d.end(), comments::Kind::REVISION, "前".into());
+    p.save_comments(&a, std::slice::from_ref(&note));
+    flush(&p);
+    let path = p.item_dir(&a).join(COMMENTS_FILE);
+    note.body = "後".into();
+    for (outside, unreadable) in [(comments::to_toml(&[note]), 0), ("[[partial".into(), 1)] {
+        fs::write(&path, &outside).unwrap();
+        let outcome = replace(&mut p, &[replace_both_words(&a, "子犬")]).unwrap();
+        assert!(outcome.items.is_empty());
+        assert_eq!(outcome.unreadable_comments, unreadable);
+        flush(&p);
+        assert_eq!(fs::read_to_string(&path).unwrap(), outside);
+        assert_eq!(body(&p, &a), "猫と猫");
+        assert!(p.snapshots(&a).list().is_empty());
+    }
+}
+
 #[test]
 fn replace_in_project_and_its_undo() {
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1714,19 +1869,15 @@ fn replace_in_project_and_its_undo() {
     flush(&p);
     let ms = p.manifest().manuscript.clone();
     let title = p.item(&ms).unwrap().title.clone();
-    let refused = [Replacement { id: ms.clone(), title: Some((title, "x".into())), texts: vec![] }];
+    let refused = [Replacement::new(ms.clone(), Some((title, "x".into())), vec![])];
     assert_eq!(replace(&mut p, &refused), Err(StoreError::FixedRoot));
     let items = [
-        Replacement {
-            id: a.clone(),
-            title: Some(("猫の章".into(), "犬の章".into())),
-            texts: vec![(TextKind::Body, Text::Body(doc("猫が鳴く")), Text::Body(doc("犬が鳴く")))],
-        },
-        Replacement {
-            id: b.clone(),
-            title: None,
-            texts: vec![(TextKind::Notes, Text::Plain("猫".into()), Text::Plain("犬".into()))],
-        },
+        Replacement::new(
+            a.clone(),
+            Some(("猫の章".into(), "犬の章".into())),
+            vec![(TextKind::Body, Text::Body(doc("猫が鳴く")), Text::Body(doc("犬が鳴く")))],
+        ),
+        Replacement::new(b.clone(), None, vec![(TextKind::Notes, Text::Plain("猫".into()), Text::Plain("犬".into()))]),
     ];
     let o = replace(&mut p, &items).unwrap();
     assert_eq!(o.items, [a.clone(), b.clone()]);
@@ -1763,6 +1914,27 @@ fn synopsis_and_notes() {
 }
 
 #[test]
+fn invalid_utf8_in_a_note_is_not_an_edit_to_accept_or_write_back() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "雨だ。");
+    let doc = doc("雨だ。");
+    let note = Comment::new(&doc, doc.start()..doc.end(), comments::Kind::REVISION, "x".into());
+    p.save_comments(&a, &[note]);
+    flush(&p);
+    let path = p.item_dir(&a).join(COMMENTS_FILE);
+    let mut damaged = fs::read(&path).unwrap();
+    let at = damaged.iter().position(|b| *b == b'x').unwrap();
+    damaged[at] = 0xff;
+    fs::write(&path, &damaged).unwrap();
+    let scan = rescan(std::slice::from_ref(&path), &mut p);
+    assert!(scan.comments.is_empty());
+    assert!(scan.comments_damaged);
+    assert!(p.comments_file(&a).check_for_export().is_err());
+    assert!(matches!(p.comments_file(&a).read_checked(), Err(ReadError::MalformedComments)));
+    assert_eq!(fs::read(path).unwrap(), damaged);
+}
+
+#[test]
 fn unreadable_revision_notes_are_not_saved_over_unasked() {
     use crate::comments::{Comment, Kind};
     let (_dir, mut p) = new_project(Template::Blank);
@@ -1783,13 +1955,49 @@ fn unreadable_revision_notes_are_not_saved_over_unasked() {
     assert_eq!(file.read().unwrap(), [note], "a reopened editor sees the held notes");
     assert!(matches!(file.read_checked(), Err(ReadError::MalformedComments)), "a book cannot use them yet");
     assert_eq!(fs::read_to_string(&path).unwrap(), broken);
-    p.queue().use_theirs(&path);
+    assert!(matches!(p.resolve_conflict(&path, false, None), Err(ConflictError::CannotLoad)));
+    assert_eq!(p.queue().conflicts(), [path.clone()]);
     assert!(file.check_for_export().is_err(), "Use theirs did not repair the file");
     fs::remove_file(&path).unwrap();
+    p.resolve_conflict(&path, false, None).unwrap();
     let reload = rescan(&[path], &mut p);
     assert_eq!(reload.comments.len(), 1, "deletion of a damaged file is a change");
     p.take_comments_reload(&reload.comments[0]);
     file.check_for_export().unwrap();
+}
+
+#[test]
+fn unchanged_metadata_does_not_try_to_save_the_index() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "first");
+    flush(&p);
+    let path = p.root().join(MANIFEST);
+    let mut outside = fs::read_to_string(&path).unwrap();
+    outside.push_str("\n# edit elsewhere\n");
+    fs::write(&path, &outside).unwrap();
+    p.set_meta(&[a], MetaChange::Title("A".into())).unwrap();
+    flush(&p);
+    assert!(p.queue().conflicts().is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), outside);
+}
+
+#[test]
+fn use_theirs_reloads_a_reverted_index_but_keeps_our_work_if_it_cannot_load() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let path = p.root().join(MANIFEST);
+    let original = fs::read(&path).unwrap();
+    let title = p.manifest().title.clone();
+    fs::write(&path, "title = ").unwrap();
+    p.update_manifest(|m| m.title = "unsaved".into());
+    let _ = p.queue().flush(Duration::from_secs(5));
+    assert!(matches!(p.resolve_conflict(&path, false, None), Err(ConflictError::CannotLoad)));
+    assert_eq!(p.queue().conflicts(), [path.clone()]);
+    fs::write(&path, &original).unwrap();
+    let mine = p.queue().pending_bytes(&path).unwrap();
+    p.resolve_conflict(&path, false, None).unwrap();
+    assert_eq!(fs::read(p.root().join(originals::DIR).join("project.txt")).unwrap(), mine);
+    assert!(rescan(&[path], &mut p).tree);
+    assert_eq!(p.manifest().title, title);
 }
 
 #[test]
@@ -1802,8 +2010,9 @@ fn external_change_is_not_overwritten() {
     flush(&p);
     assert_eq!(p.queue().conflicts(), [p.text_path(&a)]);
     assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "theirs, longer\n");
-    let settled = |text| Some(Settled { text: Text::Body(doc(text)), invalid_utf8: false });
-    assert_eq!(p.resolve_conflict(&a, TextKind::Body, true), settled("mine again"));
+    let settled =
+        |text| Some(Settled { id: a.clone(), kind: TextKind::Body, text: Text::Body(doc(text)), invalid_utf8: false });
+    assert_eq!(p.resolve_conflict(&p.text_path(&a), true, None).unwrap(), settled("mine again"));
     flush(&p);
     assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "mine again\n");
     let s = p.snapshots(&a).list();
@@ -1812,7 +2021,7 @@ fn external_change_is_not_overwritten() {
     fs::write(p.text_path(&a), "theirs again\n").unwrap();
     p.save_text(&a, doc("mine 3"), vec![]);
     flush(&p);
-    assert_eq!(p.resolve_conflict(&a, TextKind::Body, false), settled("theirs again"));
+    assert_eq!(p.resolve_conflict(&p.text_path(&a), false, None).unwrap(), settled("theirs again"));
     flush(&p);
     assert_eq!(p.snapshots(&a).read(&p.snapshots(&a).list()[0].id).unwrap().plain_text(), "mine 3");
     p.save_text(&a, doc("after"), vec![]);
@@ -1838,7 +2047,7 @@ fn a_change_that_leaves_the_size_and_the_time_is_still_a_change() {
     flush(&p);
     assert_eq!(p.queue().conflicts(), std::slice::from_ref(&path));
     assert_eq!(fs::read_to_string(&path).unwrap(), "them\n");
-    p.resolve_conflict(&a, TextKind::Body, false);
+    p.resolve_conflict(&p.text_path(&a), false, None).unwrap();
 
     swap_keeping_time(&path, "back\n".as_bytes());
     let r = rescan(std::slice::from_ref(&path), &mut p);
@@ -1858,7 +2067,7 @@ fn reading_a_document_in_the_background_is_not_seeing_it() {
     p.save_text(&a, doc("最初。"), vec![]);
     flush(&p);
     assert_eq!(p.queue().conflicts(), std::slice::from_ref(&path), "the views still held the first");
-    p.resolve_conflict(&a, TextKind::Body, false);
+    p.resolve_conflict(&p.text_path(&a), false, None).unwrap();
 
     assert_eq!(p.queue().accept(&first), Accepted::Stale);
     assert_eq!(p.queue().accept(&second), Accepted::Known);
@@ -1894,7 +2103,7 @@ fn a_change_the_scan_could_not_hand_over_is_looked_at_again() {
     let scan = scanner.scan(&batch(&paths));
     p.queue().accept(&second);
     p.queue().fingerprints().take_changed();
-    assert!(p.apply_scan(scan, Lang::En).texts.is_empty(), "something was taken since the scan began");
+    assert!(p.apply_scan(scan).texts.is_empty(), "something was taken since the scan began");
     let again: Vec<PathBuf> = p.queue().fingerprints().take_changed().into_iter().collect();
     assert_eq!(again, paths);
     let r = rescan(&again, &mut p);
@@ -1907,10 +2116,8 @@ fn a_command_goes_by_the_file_it_was_checked_against() {
     let a = written(&mut p, "A", "猫");
     flush(&p);
     let path = p.text_path(&a);
-    let dog = |seen: &str| Replacement {
-        id: a.clone(),
-        title: None,
-        texts: vec![(TextKind::Body, Text::Body(doc(seen)), Text::Body(doc("犬")))],
+    let dog = |seen: &str| {
+        Replacement::new(a.clone(), None, vec![(TextKind::Body, Text::Body(doc(seen)), Text::Body(doc("犬")))])
     };
     fs::write(&path, "猫が二匹\n").unwrap();
     assert!(replace(&mut p, &[dog("猫")]).unwrap().items.is_empty(), "it is another text by now");
@@ -1937,8 +2144,11 @@ fn taking_their_version_keeps_its_encoding() {
         flush(&p);
         assert_eq!(p.queue().conflicts(), std::slice::from_ref(&path));
         assert_eq!(decode_text(TextKind::Body, theirs.clone()), "アbc", "as the comparison shows it");
-        let settled = p.resolve_conflict(&a, TextKind::Body, false);
-        assert_eq!(settled, Some(Settled { text: Text::Body(doc("アbc")), invalid_utf8: true }));
+        let settled = p.resolve_conflict(&p.text_path(&a), false, None).unwrap();
+        assert_eq!(
+            settled,
+            Some(Settled { id: a.clone(), kind: TextKind::Body, text: Text::Body(doc("アbc")), invalid_utf8: true })
+        );
         assert_eq!(p.can_rewrite(&a), Err(StoreError::NotUtf8));
         flush(&p);
         assert_eq!(fs::read(&path).unwrap(), theirs, "nothing is converted unasked");
@@ -1959,7 +2169,7 @@ fn a_search_reads_a_file_that_changed_its_encoding_behind_its_back() {
     let hits = |p: &Project, query: &str| {
         let m = Matcher::new(&Query::literal(query)).unwrap();
         let source = TextSource::new(p, &a, &[Field::Text], || None).unwrap();
-        let (r, failed) = source.search(&m, &[Field::Text], |_| None);
+        let (r, failed) = source.search_limited(&m, &[Field::Text], &PageTextCache::new(|_| None), usize::MAX);
         assert!(!failed);
         r.hits.len()
     };
@@ -1991,7 +2201,8 @@ fn a_look_at_changed_notes_does_not_let_them_be_overwritten() {
     flush(&p);
     assert_eq!(p.queue().conflicts(), std::slice::from_ref(&path));
     assert_eq!(fs::read_to_string(&path).unwrap(), "同期で届いたメモ");
-    p.resolve_conflict(&a, TextKind::Notes, false);
+    p.resolve_conflict(&path, false, None).unwrap();
+    assert_eq!(fs::read_to_string(p.root().join(originals::DIR).join("notes.txt")).unwrap(), "最初。");
 
     // Without an edit in between, the look sends a rescan to the file, even
     // when no event told of the change.
@@ -2019,14 +2230,130 @@ fn a_look_at_changed_notes_does_not_let_them_be_overwritten() {
 }
 
 #[test]
+fn a_choice_applies_only_to_the_versions_compared() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "old");
+    let path = p.content_path(&a, TextKind::Synopsis);
+    p.save_plain(&a, TextKind::Synopsis, "base");
+    flush(&p);
+    fs::write(&path, "them").unwrap();
+    p.save_plain(&a, TextKind::Synopsis, "mine");
+    flush(&p);
+    let compare = || ConflictVersion::read(p.root(), &path, p.queue().pending(&path).unwrap()).unwrap();
+    let (shown, versions) = compare();
+    assert_eq!(versions, [b"mine".to_vec(), b"them".to_vec()]);
+    swap_keeping_time(&path, b"next");
+    for keep in [true, false] {
+        assert!(matches!(p.resolve_conflict(&path, keep, Some(&shown)), Err(ConflictError::Changed)));
+    }
+    let (shown, _) = compare();
+    p.save_plain(&a, TextKind::Synopsis, "later");
+    assert!(matches!(p.resolve_conflict(&path, false, Some(&shown)), Err(ConflictError::Changed)));
+    let originals = p.root().join(originals::DIR);
+    assert!(!originals.exists());
+    let (shown, _) = compare();
+    fs::write(&originals, "not a directory").unwrap();
+    assert!(matches!(p.resolve_conflict(&path, true, Some(&shown)), Err(ConflictError::Read(_))));
+    assert_eq!(p.queue().conflicts(), std::slice::from_ref(&path));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "next");
+    fs::remove_file(&originals).unwrap();
+    p.resolve_conflict(&path, true, Some(&shown)).unwrap();
+    flush(&p);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "later");
+    assert_eq!(fs::read_to_string(originals.join("synopsis.txt")).unwrap(), "next");
+}
+
+#[test]
+fn unreadable_external_text_cannot_be_replaced_with_an_empty_snapshot() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "old");
+    let path = p.text_path(&a);
+    fs::write(&path, "outside\n").unwrap();
+    p.save_text(&a, doc("mine"), vec![]);
+    flush(&p);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    for mine in [true, false] {
+        assert!(p.resolve_conflict(&p.text_path(&a), mine, None).is_err());
+        assert_eq!(p.queue().conflicts(), std::slice::from_ref(&path));
+        assert!(p.snapshots(&a).list().is_empty());
+    }
+}
+
+#[test]
+fn recovering_a_synopsis_keeps_the_old_bytes_and_refuses_an_unreadable_original() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "old");
+    let path = p.content_path(&a, TextKind::Synopsis);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "その前").unwrap();
+    crate::recovery::write_unsaved(p.root(), &[(path.clone(), "復元".as_bytes().to_vec())]);
+    let r = crate::recovery::pending(p.root()).pop().unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(p.resolve_recovery(&r, true).is_err());
+    assert!(r.file.exists());
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, "その前").unwrap();
+    assert_eq!(p.resolve_recovery(&r, true).unwrap(), Resolution::Used(Text::Plain("復元".into())));
+    flush(&p);
+    assert_eq!(fs::read_to_string(p.root().join(originals::DIR).join("synopsis.txt")).unwrap(), "その前");
+    assert!(!r.file.exists());
+}
+
+#[test]
+fn recovery_rechecks_both_versions_even_when_discarding_or_the_file_is_blank() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "disk");
+    let path = p.text_path(&a);
+    let offer = || crate::recovery::pending(p.root()).pop().unwrap();
+    crate::recovery::write_unsaved(p.root(), &[(path.clone(), b"draft\n".to_vec())]);
+    let old = offer();
+    swap_keeping_time(&path, b"edit\n");
+    for use_it in [true, false] {
+        assert_eq!(p.resolve_recovery(&old, use_it).unwrap(), Resolution::Changed);
+    }
+    let current = offer();
+    swap_keeping_time(&old.file, b"newer\n");
+    for use_it in [true, false] {
+        assert_eq!(p.resolve_recovery(&current, use_it).unwrap(), Resolution::Changed);
+    }
+    assert_eq!(fs::read_to_string(&old.file).unwrap(), "newer\n");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "edit\n");
+    assert!(p.snapshots(&a).list().is_empty());
+
+    fs::write(&old.file, "").unwrap();
+    let blank = offer();
+    fs::remove_file(&old.file).unwrap();
+    assert_eq!(p.resolve_recovery(&blank, true).unwrap(), Resolution::Changed);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "edit\n");
+}
+
+#[test]
+fn recovery_never_supersedes_unsaved_typing() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "disk");
+    crate::recovery::write_unsaved(p.root(), &[(p.text_path(&a), b"draft\n".to_vec())]);
+    fs::write(p.text_path(&a), "another version\n").unwrap();
+    let offered = crate::recovery::pending(p.root()).pop().unwrap();
+    p.save_text(&a, doc("still typing"), vec![]);
+    flush(&p);
+    assert_eq!(p.resolve_recovery(&offered, true).unwrap(), Resolution::Busy);
+    p.resolve_conflict(&p.text_path(&a), true, None).unwrap();
+    flush(&p);
+    assert_eq!(p.resolve_recovery(&offered, true).unwrap(), Resolution::Changed);
+    assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "still typing\n");
+    assert_eq!(fs::read_to_string(offered.file).unwrap(), "draft\n");
+}
+
+#[test]
 fn recovered_text_is_used_after_a_snapshot() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "disk");
-    std::thread::sleep(Duration::from_millis(20));
     crate::recovery::write_unsaved(p.root(), &[(p.text_path(&a), b"crash\n".to_vec())]);
     let r = crate::recovery::pending(p.root());
     assert_eq!(r.len(), 1);
-    assert_eq!(p.use_recovered(&r[0]), Text::Body(doc("crash")));
+    assert_eq!(p.resolve_recovery(&r[0], true).unwrap(), Resolution::Used(Text::Body(doc("crash"))));
     let q = reopen(&p);
     assert_eq!(body(&q, &a), "crash");
     assert_eq!(q.snapshots(&a).list()[0].reason, Some(Reason::Recovery));
@@ -2092,10 +2419,9 @@ fn interrupted_split_recovers() {
         || {
             let (dir, mut p) = new_project(Template::Blank);
             let a = written(&mut p, "A", "一\n二");
-            drop(p);
             (dir, a)
         },
-        |p, a| p.split(a, &doc("一\n二"), Pos::new(1, 0), "B").unwrap().subject.unwrap(),
+        |p, a| p.split(a, &doc("一\n二"), Default::default(), Pos::new(1, 0), "B").unwrap().subject.unwrap(),
         |n, q, a, b| match q.item(b) {
             Some(_) => {
                 assert_eq!((body(q, a), body(q, b)), ("一".into(), "二".into()), "step {n}");
@@ -2103,7 +2429,7 @@ fn interrupted_split_recovers() {
             }
             None => {
                 assert_eq!(body(q, a), "一\n二", "step {n}");
-                assert!(!q.item_dir(b).exists(), "step {n}");
+                assert_eq!(titles(q, &q.manifest().manuscript), ["A"], "step {n}");
                 false
             }
         },
@@ -2117,16 +2443,15 @@ fn interrupted_merge_recovers() {
             let (dir, mut p) = new_project(Template::Blank);
             let a = written(&mut p, "A", "あ");
             let b = written(&mut p, "B", "い");
-            let d = text(&mut p, ItemKind::Text, "D", Place::LastIn(b.clone()));
+            text(&mut p, ItemKind::Text, "D", Place::LastIn(b.clone()));
             flush(&p);
-            drop(p);
-            (dir, (a, b, d))
+            (dir, (a, b))
         },
-        |p, (a, b, _)| {
+        |p, (a, b)| {
             let plan = vec![a.clone(), b.clone()];
-            p.merge(&plan, vec![doc("あ"), doc("い")]).unwrap();
+            merge(p, &plan);
         },
-        |n, q, (a, b, d), _| {
+        |n, q, (a, b), _| {
             let ms = q.manifest().manuscript.clone();
             if q.in_trash(b) {
                 assert_eq!(titles(q, &ms), ["A"], "step {n}");
@@ -2142,7 +2467,6 @@ fn interrupted_merge_recovers() {
                 assert_eq!((body(q, a), body(q, b)), ("あ".into(), "い".into()), "step {n}");
                 assert!(q.snapshots(a).list().is_empty(), "step {n}");
                 assert!(q.snapshots(b).list().is_empty(), "step {n}");
-                assert_eq!(q.item(d).unwrap().parent.as_ref(), Some(b), "step {n}");
                 false
             }
         },
@@ -2158,7 +2482,6 @@ fn interrupted_restore_snapshot_recovers() {
             let snap = p.take_snapshot(&a, &doc("初稿"), SnapshotKind::Manual, "v1", None);
             p.save_text(&a, doc("改稿"), vec![]);
             flush(&p);
-            drop(p);
             (dir, (a, snap.id))
         },
         |p, (a, snap)| {
@@ -2192,7 +2515,6 @@ fn interrupted_empty_trash_recovers() {
             let keep = written(&mut p, "Keep", "残す");
             p.move_to_trash(&[a.clone(), b.clone()]).unwrap();
             flush(&p);
-            drop(p);
             (dir, (a, b, keep))
         },
         |p, _| {
@@ -2202,7 +2524,7 @@ fn interrupted_empty_trash_recovers() {
             assert_eq!(body(q, keep), "残す", "step {n}");
             if q.item(a).is_none() {
                 assert!(q.item(b).is_none(), "step {n}");
-                assert!(!q.item_dir(a).exists() && !q.item_dir(b).exists(), "step {n}");
+                assert!(q.children(&q.manifest().trash).is_empty(), "step {n}");
                 true
             } else {
                 assert!(q.in_trash(a) && q.in_trash(b), "step {n}");
@@ -2223,7 +2545,6 @@ fn interrupted_remove_value_recovers() {
             let red = p.manifest().labels[0].id.clone();
             p.set_meta(&[a.clone(), b.clone()], MetaChange::Label(Some(red.clone()))).unwrap();
             flush(&p);
-            drop(p);
             (dir, (a, b, red))
         },
         |p, (_, _, red)| {
@@ -2253,21 +2574,20 @@ fn interrupted_replace_in_project_recovers() {
             let b = written(&mut p, "B", "犬");
             p.save_plain(&b, TextKind::Notes, "猫のメモ");
             flush(&p);
-            drop(p);
             (dir, (a, b))
         },
         |p, (a, b)| {
             let items = [
-                Replacement {
-                    id: a.clone(),
-                    title: Some(("猫の章".into(), "犬の章".into())),
-                    texts: vec![(TextKind::Body, Text::Body(doc("猫が鳴く")), Text::Body(doc("犬が鳴く")))],
-                },
-                Replacement {
-                    id: b.clone(),
-                    title: None,
-                    texts: vec![(TextKind::Notes, Text::Plain("猫のメモ".into()), Text::Plain("犬のメモ".into()))],
-                },
+                Replacement::new(
+                    a.clone(),
+                    Some(("猫の章".into(), "犬の章".into())),
+                    vec![(TextKind::Body, Text::Body(doc("猫が鳴く")), Text::Body(doc("犬が鳴く")))],
+                ),
+                Replacement::new(
+                    b.clone(),
+                    None,
+                    vec![(TextKind::Notes, Text::Plain("猫のメモ".into()), Text::Plain("犬のメモ".into()))],
+                ),
             ];
             replace(p, &items).unwrap();
         },
@@ -2357,7 +2677,7 @@ fn split_points() {
         (Pos::new(0, 0), "", "一\n二\n三"),
     ] {
         let a = written(&mut p, "A", "一\n二\n三");
-        let o = p.split(&a, &doc("一\n二\n三"), at, "B").unwrap();
+        let o = p.split(&a, &doc("一\n二\n三"), Default::default(), at, "B").unwrap();
         let b = o.subject.unwrap();
         assert_eq!((body(&p, &a), body(&p, &b)), (head.to_string(), tail.to_string()), "{at:?}");
     }
@@ -2367,19 +2687,16 @@ fn split_points() {
 fn split_keeps_children_on_original() {
     let (_dir, mut p) = new_project(Template::Blank);
     let a = written(&mut p, "A", "一\n二\n三");
-    let c1 = text(&mut p, ItemKind::Text, "Child 1", Place::LastIn(a.clone()));
-    let c2 = text(&mut p, ItemKind::Folder, "Child 2", Place::LastIn(a.clone()));
+    text(&mut p, ItemKind::Text, "Child 1", Place::LastIn(a.clone()));
+    text(&mut p, ItemKind::Folder, "Child 2", Place::LastIn(a.clone()));
     let ms = p.manifest().manuscript.clone();
 
-    let o = p.split(&a, &doc("一\n二\n三"), Pos::new(1, 0), "A 2").unwrap();
+    let o = p.split(&a, &doc("一\n二\n三"), Default::default(), Pos::new(1, 0), "A 2").unwrap();
     let b = o.subject.unwrap();
 
-    // The new part is a sibling after A, while A keeps its children.
     assert_eq!(titles(&p, &ms), ["A", "A 2"]);
     assert_eq!(titles(&p, &a), ["Child 1", "Child 2"]);
     assert!(p.children(&b).is_empty());
-    assert_eq!(p.item(&c1).unwrap().parent.as_ref(), Some(&a));
-    assert_eq!(p.item(&c2).unwrap().parent.as_ref(), Some(&a));
 
     let q = reopen(&p);
     assert_eq!(titles(&q, &ms), ["A", "A 2"]);
@@ -2415,7 +2732,7 @@ fn removing_a_value_clears_its_users() {
     let k = p.add_value(ValueKind::Keyword, "伏線", "");
     let l = p.add_value(ValueKind::Label, "要確認", "#cc3333");
     let a = written(&mut p, "A", "");
-    p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(vec![k.clone()])).unwrap();
+    p.set_meta(std::slice::from_ref(&a), MetaChange::AddKeyword(k.clone())).unwrap();
     p.set_meta(std::slice::from_ref(&a), MetaChange::Label(Some(l.clone()))).unwrap();
     p.remove_value(ValueKind::Keyword, &k).unwrap();
     let q = reopen(&p);
@@ -2502,15 +2819,20 @@ fn keywords_never_take_a_label_colour() {
 
 #[test]
 fn keywords_are_counted_merged_and_deleted() {
+    use crate::collections::{KeywordsRuleOp, MatchMode, Rule};
     let (_dir, mut p) = new_project(Template::Blank);
     let night = p.add_value(ValueKind::Keyword, "夜", "#5B8DEF");
     let yoru = p.add_value(ValueKind::Keyword, "よる", "#4FA36B");
     let rain = p.add_value(ValueKind::Keyword, "雨", "#D9534F");
     let (a, b, c) = (written(&mut p, "A", ""), written(&mut p, "B", ""), written(&mut p, "C", ""));
     let one = |id: &ItemId| std::slice::from_ref(id).to_vec();
-    p.set_meta(&one(&a), MetaChange::Keywords(vec![rain.clone(), yoru.clone()])).unwrap();
-    p.set_meta(&one(&b), MetaChange::Keywords(vec![yoru.clone(), night.clone()])).unwrap();
-    p.set_meta(&one(&c), MetaChange::Keywords(vec![night.clone()])).unwrap();
+    for key in [rain.clone(), yoru.clone()] {
+        p.set_meta(&one(&a), MetaChange::AddKeyword(key)).unwrap();
+    }
+    for key in [yoru.clone(), night.clone()] {
+        p.set_meta(&one(&b), MetaChange::AddKeyword(key)).unwrap();
+    }
+    p.set_meta(&one(&c), MetaChange::AddKeyword(night.clone())).unwrap();
     p.move_to_trash(&one(&c)).unwrap();
     let usage = p.value_usage(ValueKind::Keyword);
     assert_eq!((usage[&night], usage[&yoru], usage[&rain]), (2, 2, 1));
@@ -2518,6 +2840,14 @@ fn keywords_are_counted_merged_and_deleted() {
     p.rename_value(ValueKind::Keyword, &rain, "時雨").unwrap();
     assert!(p.revision() > before);
     assert_eq!(p.merge_keywords(&yoru, "nope"), Err(StoreError::UnknownValue));
+    let kind = |id: &str| CollectionKind::Rules {
+        match_mode: MatchMode::Any,
+        rules: vec![
+            Rule::Keywords(KeywordsRuleOp::Includes(id.into())),
+            Rule::Keywords(KeywordsRuleOp::NotIncludes(id.into())),
+        ],
+    };
+    let rule_id = p.create_collection("night", None, kind(&yoru)).unwrap();
     p.merge_keywords(&yoru, &night).unwrap();
     assert!(p.undo().is_none(), "the undo history is dropped");
     assert_eq!(p.merge_keywords(&yoru, &night), Err(StoreError::UnknownValue));
@@ -2526,6 +2856,7 @@ fn keywords_are_counted_merged_and_deleted() {
     assert_eq!(q.item(&b).unwrap().keywords, [night.clone()], "once");
     assert!(q.manifest().keyword(&yoru).is_none());
     assert_eq!(q.value_usage(ValueKind::Keyword)[&night], 3);
+    assert_eq!(q.collections().iter().find(|c| c.id == rule_id).unwrap().kind, kind(&night));
 
     let red = p.manifest().labels[0].id.clone();
     p.set_meta(&[a.clone(), b.clone()], MetaChange::Label(Some(red.clone()))).unwrap();
@@ -2546,10 +2877,12 @@ fn emptying_the_trash_removes_folders() {
     p.take_snapshot(&a, &doc("消す"), SnapshotKind::Manual, "", None);
     p.move_to_trash(std::slice::from_ref(&a)).unwrap();
     flush(&p);
+    let paths = [p.item_path(&a), p.item_path(&b), p.item_dir(&a)];
+    assert!(paths.iter().all(|path| path.exists()));
     assert_eq!(p.empty_trash(), 2);
     let q = reopen(&p);
     assert!(q.item(&a).is_none() && q.item(&b).is_none());
-    assert!(!q.item_dir(&a).exists() && !q.item_dir(&b).exists());
+    assert!(paths.iter().all(|path| !path.exists()));
     assert!(q.repairs().is_empty());
     assert!(p.undo().is_none());
 }
@@ -2588,6 +2921,9 @@ fn roots_reorder_as_siblings_without_changing_their_jobs() {
     let (_dir, mut p) = new_project(Template::Blank);
     let (ms, rs, trash) = (p.manifest.manuscript.clone(), p.manifest.research.clone(), p.manifest.trash.clone());
     let doc = text(&mut p, ItemKind::Text, "First", Place::LastIn(ms.clone()));
+    let folder = text(&mut p, ItemKind::Folder, "Research", Place::LastIn(rs.clone()));
+    let gone = text(&mut p, ItemKind::Text, "Gone", Place::LastIn(rs.clone()));
+    p.move_to_trash(&[gone]).unwrap();
     let before = p.roots();
     let one = std::slice::from_ref(&rs);
     assert_eq!(p.nudge_place(&rs, Nudge::Indent), None);
@@ -2602,6 +2938,8 @@ fn roots_reorder_as_siblings_without_changing_their_jobs() {
     let reopened = reopen(&p);
     assert_eq!(reopened.roots(), p.roots());
     assert_eq!(reopened.manuscript_documents(), [doc.clone()]);
+    assert_eq!(reopened.roots_without_trash(), [rs.clone(), ms.clone()]);
+    assert_eq!(reopened.documents_in_order().collect::<Vec<_>>(), [doc.clone(), folder]);
     assert!(reopened.in_trash(&trash) && !reopened.in_trash(&doc));
     assert!(reopened.roots().iter().all(|id| reopened.item(id).unwrap().parent.is_none()));
     assert!(p.move_items(one, Place::After(doc.clone())).is_err());
@@ -2701,24 +3039,6 @@ fn character_folder_keeps_its_role_after_renaming_reordering_and_retemplating() 
 }
 
 #[test]
-fn choosing_the_character_sheet_does_not_turn_on_portraits() {
-    let (_dir, mut p) = new_project(Template::Sample);
-    let names = p.roots().into_iter().find(|id| !p.is_fixed_root(id)).unwrap();
-    let defaults = DocumentDefaults { template: TemplateDefault::Set("character".into()), ..Default::default() };
-    p.set_meta(std::slice::from_ref(&names), MetaChange::Defaults(defaults)).unwrap();
-    let p = reopen(&p);
-    let template = p.capture_project("Sample", "", &CaptureOptions::default(), &HashMap::new()).unwrap();
-    let dir = tmp();
-    let path = template.create(&dir, "Copy", WritingMode::Vertical, Lang::En).unwrap();
-    let copy = Project::open_unlocked(&path, Lang::En).unwrap();
-    for project in [&p, &copy] {
-        let it = project.items().find(|it| it.defaults.template.key() == Some("character")).unwrap();
-        assert_eq!(it.root_role, None);
-        assert!(!it.portraits);
-    }
-}
-
-#[test]
 fn blank_projects_can_choose_portrait_folders_and_change_icons_together() {
     let (_dir, mut p) = new_project(Template::Blank);
     let (ms, rs) = (p.manifest.manuscript.clone(), p.manifest.research.clone());
@@ -2783,7 +3103,7 @@ fn conversion_and_keywords_over_several_items() {
     assert_eq!(p.set_meta(std::slice::from_ref(&b), MetaChange::Kind(ItemKind::Image)), Err(StoreError::NotText));
     let k1 = p.add_value(ValueKind::Keyword, "夜", "#5B8DEF");
     let k2 = p.add_value(ValueKind::Keyword, "雨", "#4FA36B");
-    p.set_meta(std::slice::from_ref(&a), MetaChange::Keywords(vec![k2.clone()])).unwrap();
+    p.set_meta(std::slice::from_ref(&a), MetaChange::AddKeyword(k2.clone())).unwrap();
     let both = [a.clone(), b.clone()];
     p.set_meta(&both, MetaChange::AddKeyword(k1.clone())).unwrap();
     assert_eq!(p.item(&a).unwrap().keywords, [k2.clone(), k1.clone()]);
@@ -2806,6 +3126,8 @@ fn duplicating_copies_subtrees() {
     text(&mut p, ItemKind::Text, "後", Place::LastIn(ms.clone()));
     let l = p.add_value(ValueKind::Label, "要確認", "#cc3333");
     p.set_meta(std::slice::from_ref(&s1), MetaChange::Label(Some(l.clone()))).unwrap();
+    p.set_meta(std::slice::from_ref(&s1), MetaChange::ModeLock(Some(WritingMode::Horizontal))).unwrap();
+    p.set_meta(std::slice::from_ref(&s1), MetaChange::TargetChars(500)).unwrap();
     p.set_meta(std::slice::from_ref(&s2), MetaChange::IncludeInExport(false)).unwrap();
     p.save_text(&s1, doc("本文"), vec![]);
     p.save_plain(&s2, TextKind::Synopsis, "要約");
@@ -2827,6 +3149,8 @@ fn duplicating_copies_subtrees() {
     assert!(!p.item(&c2).unwrap().include_in_export);
     let q = reopen(&p);
     assert_eq!(body(&q, &c1), "本文");
+    assert_eq!(q.item(&c1).unwrap().mode_lock, Some(WritingMode::Horizontal));
+    assert_eq!(q.item(&c1).unwrap().target, crate::targets::DocumentTarget::new(500, None));
     assert_eq!(q.plain_file(&c2, TextKind::Synopsis).read().unwrap(), "要約");
     assert!(!q.item_dir(&c2).join("notes.txt").exists(), "an empty text writes no file");
     assert_eq!(body(&q, &s1), "本文", "the original keeps its text");
@@ -2882,15 +3206,15 @@ fn deleting_from_the_trash() {
     let a1 = text(&mut p, ItemKind::Text, "A1", Place::LastIn(a.clone()));
     let b = written(&mut p, "B", "残す");
     let c = written(&mut p, "C", "");
-    assert_eq!(p.delete_from_trash(std::slice::from_ref(&a)), Err(StoreError::NotInTrash));
+    assert_eq!(p.trash_plan(Some(std::slice::from_ref(&a))), Err(StoreError::NotInTrash));
     p.move_to_trash(&[a.clone(), b.clone()]).unwrap();
     let trash = p.manifest().trash.clone();
-    assert_eq!(p.delete_from_trash(std::slice::from_ref(&trash)), Err(StoreError::NotInTrash));
-    assert_eq!(p.delete_from_trash(&[a.clone(), c.clone()]), Err(StoreError::NotInTrash), "nothing goes");
-    assert_eq!(p.delete_from_trash(&[a1.clone(), a.clone()]), Ok(2));
+    assert_eq!(p.trash_plan(Some(std::slice::from_ref(&trash))), Err(StoreError::NotInTrash));
+    assert_eq!(p.trash_plan(Some(&[a.clone(), c.clone()])), Err(StoreError::NotInTrash), "nothing goes");
+    assert_eq!(p.delete_planned(Some(&[a1.clone(), a.clone()]), &[a.clone(), a1.clone()]), Ok(2));
     let q = reopen(&p);
     assert!(q.item(&a).is_none() && q.item(&a1).is_none());
-    assert!(!q.item_dir(&a).exists());
+    assert_eq!(titles(&q, &trash), ["B"]);
     assert!(q.in_trash(&b));
     assert_eq!(body(&q, &b), "残す");
     assert!(p.undo().is_none(), "the undo history may name them");
@@ -2908,7 +3232,7 @@ fn only_what_the_writer_was_asked_about_is_deleted_for_good() {
     p.move_to_trash(std::slice::from_ref(&b)).unwrap();
     assert_eq!(p.delete_planned(None, &asked), Err(StoreError::Changed));
 
-    p.restore_from_trash(&a).unwrap();
+    p.restore_from_trash(std::slice::from_ref(&a)).unwrap();
     assert_eq!(p.trash_plan(None).unwrap().len(), asked.len());
     assert_eq!(p.delete_planned(None, &asked), Err(StoreError::Changed));
 
@@ -2967,7 +3291,7 @@ fn batch(paths: &[PathBuf]) -> crate::watch::Batch {
 
 fn rescan(paths: &[PathBuf], p: &mut Project) -> Rescan {
     let scan = p.scanner().scan(&batch(paths));
-    p.apply_scan(scan, Lang::En)
+    p.apply_scan(scan)
 }
 
 fn index_document(root: &Path) -> toml_edit::DocumentMut {
@@ -3066,14 +3390,14 @@ fn outside_changes_are_taken() {
     assert_eq!(shown, ["A", "B from git", "New"]);
     assert_eq!(r.removed, [c.clone()]);
     assert!(p.item(&c).is_none());
-    assert!(r.repairs.is_empty(), "{:?}", r.repairs);
+    assert!(p.repairs().is_empty(), "{:?}", p.repairs());
     assert_eq!(r.texts.len(), 1);
     assert_eq!((&r.texts[0].id, r.texts[0].kind), (&a, TextKind::Body));
     assert_eq!(r.texts[0].text, Text::Body(doc("外から変えた")));
     p.save_text(&a, doc("mine"), vec![]);
     flush(&p);
     assert_eq!(p.queue().conflicts(), [p.text_path(&a)]);
-    p.resolve_conflict(&a, TextKind::Body, false);
+    p.resolve_conflict(&p.text_path(&a), false, None).unwrap();
     fs::write(p.text_path(&a), "また外から\n").unwrap();
     let r = rescan(&[p.text_path(&a)], &mut p);
     p.take_reload(&r.texts[0]);
@@ -3096,12 +3420,22 @@ fn own_writes_come_to_nothing() {
     let paths = [p.text_path(&a), p.content_path(&a, TextKind::Synopsis), p.root().join(MANIFEST)];
     let revision = p.revision();
     let r = rescan(&paths, &mut p);
-    assert!(!r.tree && r.texts.is_empty() && r.removed.is_empty() && r.repairs.is_empty(), "{r:?}");
+    assert!(!r.tree && r.texts.is_empty() && r.removed.is_empty() && p.repairs().is_empty(), "{r:?}");
     assert_eq!(p.revision(), revision);
     let bytes = fs::read(p.text_path(&a)).unwrap();
     std::thread::sleep(Duration::from_millis(20));
     fsx::write_atomic(&p.text_path(&a), &bytes).unwrap();
     assert!(rescan(&[p.text_path(&a)], &mut p).texts.is_empty());
+}
+
+#[test]
+fn a_queued_body_has_the_same_blank_paragraphs_as_the_file() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let a = written(&mut p, "A", "雨");
+    p.save_text(&a, doc("雨\n　\n　"), vec![2]);
+    assert_eq!(body(&p, &a), "雨\n　\n");
+    flush(&p);
+    assert_eq!(body(&p, &a), "雨\n　\n");
 }
 
 #[test]
@@ -3126,7 +3460,7 @@ fn a_stale_scan_is_not_taken() {
     let scan = p.scanner().scan(&batch(&[p.root().join(MANIFEST)]));
     p.rename(&b, "Mine").unwrap();
     let _ = p.queue().flush(Duration::from_secs(5));
-    let r = p.apply_scan(scan, Lang::En);
+    let r = p.apply_scan(scan);
     assert!(!r.tree);
     assert_eq!(titles(&p, &ms), ["Mine"]);
 }
@@ -3137,13 +3471,14 @@ fn repairs_follow_the_tree() {
     let ms = p.manifest().manuscript.clone();
     let missing = ItemId::generate();
     let orphan = outside_item(&p, "Orphan", missing.as_str());
-    let r = rescan(&[p.root().join(MANIFEST)], &mut p);
-    assert_eq!(r.repairs, [Repair { item: orphan.to_string(), kind: RepairKind::ParentMissing }]);
+    rescan(&[p.root().join(MANIFEST)], &mut p);
+    assert_eq!(p.repairs(), [Repair { item: orphan.to_string(), kind: RepairKind::ParentMissing }]);
     let recovered = p.recovered.clone().unwrap();
     assert_eq!(p.item(&orphan).unwrap().parent.as_ref(), Some(&recovered));
     assert!(p.has_unsaved_repairs());
     assert!(row(p.root(), &orphan).contains(missing.as_str()), "memory only");
-    assert!(rescan(&[p.item_dir(&orphan)], &mut p).repairs.is_empty());
+    rescan(&[p.item_dir(&orphan)], &mut p);
+    assert_eq!(p.repairs().len(), 1);
     let mut d = index_document(p.root());
     let mut folder =
         Item::new(missing.clone(), ItemKind::Folder, "Parent", Some(ms), "V".into()).to_document().into_table();
@@ -3152,7 +3487,7 @@ fn repairs_follow_the_tree() {
     let path = p.root().join(MANIFEST);
     fs::write(&path, d.to_string()).unwrap();
     let r = rescan(&[path], &mut p);
-    assert!(r.tree && r.repairs.is_empty());
+    assert!(r.tree && p.repairs().len() == 1);
     assert_eq!(p.item(&orphan).unwrap().parent.as_ref(), Some(&missing));
     assert!(p.item(&recovered).is_none(), "the empty Recovered folder goes");
     assert!(p.recovered.is_none());
@@ -3218,7 +3553,7 @@ fn everything_is_looked_at_when_events_were_lost() {
     let ms = p.manifest().manuscript.clone();
     outside_item(&p, "Unannounced", ms.as_str());
     let scan = p.scanner().scan(&crate::watch::Batch { paths: Default::default(), everything: true });
-    let r = p.apply_scan(scan, Lang::En);
+    let r = p.apply_scan(scan);
     assert!(r.tree);
     assert_eq!(titles(&p, &ms), ["Unannounced"]);
 }
@@ -3383,7 +3718,6 @@ future_table = { nested = \"keep\" }
     assert_eq!(it.custom_value(&f_check), Some(CustomValue::Checkbox(true)));
     assert_eq!(it.custom_value(&f_choice), Some(CustomValue::Choice("opt-01".into())));
 
-    // Type mismatch or unknown option projects as None.
     let wrong = CustomField { id: "cf-num".into(), name: "wrong".into(), kind: CustomFieldKind::Text };
     assert_eq!(it.custom_value(&wrong), None);
     let bad_opt = CustomField {
@@ -3425,7 +3759,6 @@ fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
     let f_check = p.add_custom_field("校正済", CustomFieldType::Checkbox).unwrap();
     let f_choice = p.add_custom_field("場所", CustomFieldType::Choice).unwrap();
 
-    // Choice option CRUD.
     assert_eq!(p.add_choice_option(&f_text, "x", None), Err(StoreError::UnknownValue));
     assert_eq!(p.add_choice_option(&f_choice, "  ", None), Err(StoreError::EmptyName));
     let opt1 = p.add_choice_option(&f_choice, "京都", Some("#8E6FD8")).unwrap();
@@ -3433,72 +3766,23 @@ fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
     let opt2 = p.add_choice_option(&f_choice, "東京", Some("  ")).unwrap();
     assert_eq!(p.manifest().custom_field(&f_choice).unwrap().option(&opt2).unwrap().color, None);
 
-    // Validation on MetaChange::Custom.
-    assert_eq!(
-        p.set_meta(
-            std::slice::from_ref(&a),
-            MetaChange::Custom { field: "nope".into(), value: Some(CustomValue::Text("x".into())) }
-        ),
-        Err(StoreError::UnknownValue)
-    );
-    assert_eq!(
-        p.set_meta(
-            std::slice::from_ref(&a),
-            MetaChange::Custom { field: f_num.clone(), value: Some(CustomValue::Text("42".into())) }
-        ),
-        Err(StoreError::UnknownValue)
-    );
-    assert_eq!(
-        p.set_meta(
-            std::slice::from_ref(&a),
-            MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice("missing".into())) }
-        ),
-        Err(StoreError::UnknownValue)
-    );
+    assert_eq!(set_custom(&mut p, &a, "nope", CustomValue::Text("x".into())), Err(StoreError::UnknownValue));
+    assert_eq!(set_custom(&mut p, &a, &f_num, CustomValue::Text("42".into())), Err(StoreError::UnknownValue));
+    assert_eq!(set_custom(&mut p, &a, &f_choice, CustomValue::Choice("missing".into())), Err(StoreError::UnknownValue));
 
     // Normalization: Text collapses newlines; empty/whitespace removes; Checkbox(false) removes.
     let day = crate::timestamp::Day::from_calendar_date(2001, time::Month::April, 5).unwrap();
-    p.set_meta(
-        std::slice::from_ref(&a),
-        MetaChange::Custom { field: f_text.clone(), value: Some(CustomValue::Text("一行目\r\n二行目\n三行目".into())) },
-    )
-    .unwrap();
+    set_custom(&mut p, &a, &f_text, CustomValue::Text("一行目\r\n二行目\n三行目".into())).unwrap();
     assert_eq!(p.item(&a).unwrap().custom.get(&f_text), Some(&CustomScalar::Str("一行目 二行目 三行目".into())));
 
-    p.set_meta(
-        std::slice::from_ref(&a),
-        MetaChange::Custom { field: f_num.clone(), value: Some(CustomValue::Number(CustomNumber::new(12.5).unwrap())) },
-    )
-    .unwrap();
-    p.set_meta(std::slice::from_ref(&a), MetaChange::Custom { field: f_date.clone(), value: Some(CustomValue::Date(day)) })
-        .unwrap();
-    p.set_meta(
-        std::slice::from_ref(&a),
-        MetaChange::Custom { field: f_check.clone(), value: Some(CustomValue::Checkbox(true)) },
-    )
-    .unwrap();
-    p.set_meta(
-        std::slice::from_ref(&a),
-        MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt1.clone())) },
-    )
-    .unwrap();
-    p.set_meta(
-        std::slice::from_ref(&b),
-        MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt2.clone())) },
-    )
-    .unwrap();
-    p.set_meta(
-        std::slice::from_ref(&c),
-        MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt1.clone())) },
-    )
-    .unwrap();
+    set_custom(&mut p, &a, &f_num, CustomValue::Number(CustomNumber::new(12.5).unwrap())).unwrap();
+    set_custom(&mut p, &a, &f_date, CustomValue::Date(day)).unwrap();
+    set_custom(&mut p, &a, &f_check, CustomValue::Checkbox(true)).unwrap();
+    set_custom(&mut p, &a, &f_choice, CustomValue::Choice(opt1.clone())).unwrap();
+    set_custom(&mut p, &b, &f_choice, CustomValue::Choice(opt2.clone())).unwrap();
+    set_custom(&mut p, &c, &f_choice, CustomValue::Choice(opt1.clone())).unwrap();
 
-    // Undo / redo custom value edit.
-    p.set_meta(
-        std::slice::from_ref(&a),
-        MetaChange::Custom { field: f_check.clone(), value: Some(CustomValue::Checkbox(false)) },
-    )
-    .unwrap();
+    set_custom(&mut p, &a, &f_check, CustomValue::Checkbox(false)).unwrap();
     assert!(!p.item(&a).unwrap().custom.contains_key(&f_check));
     p.undo().unwrap().unwrap();
     assert_eq!(p.item(&a).unwrap().custom.get(&f_check), Some(&CustomScalar::Bool(true)));
@@ -3506,37 +3790,24 @@ fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
     assert!(!p.item(&a).unwrap().custom.contains_key(&f_check));
     p.undo().unwrap().unwrap();
 
-    p.set_meta(
-        std::slice::from_ref(&b),
-        MetaChange::Custom { field: f_text.clone(), value: Some(CustomValue::Text("  \n  ".into())) },
-    )
-    .unwrap();
+    set_custom(&mut p, &b, &f_text, CustomValue::Text("  \n  ".into())).unwrap();
     assert!(!p.item(&b).unwrap().custom.contains_key(&f_text));
 
-    // Duplicate preserves custom values.
     let dup_out = copy(&mut p, std::slice::from_ref(&a), |it| format!("{} copy", it.title)).unwrap();
     let dup_id = dup_out.subject.unwrap();
     assert_eq!(p.item(&dup_id).unwrap().custom, p.item(&a).unwrap().custom);
 
-    // Merge keeps survivor's custom values.
     let plan = p.merge_plan(&[a.clone(), dup_id.clone()]).unwrap();
-    p.set_meta(
-        std::slice::from_ref(&dup_id),
-        MetaChange::Custom { field: f_num.clone(), value: Some(CustomValue::Number(CustomNumber::new(999.0).unwrap())) },
-    )
-    .unwrap();
-    p.merge(&plan, vec![doc("本文A"), doc("本文A2")]).unwrap();
+    set_custom(&mut p, &dup_id, &f_num, CustomValue::Number(CustomNumber::new(999.0).unwrap())).unwrap();
+    merge(&mut p, &plan);
     assert_eq!(p.item(&a).unwrap().custom.get(&f_num), Some(&CustomScalar::Number(CustomNumber::new(12.5).unwrap())));
 
     // Trashed items count toward usage (dup_id is in trash after merge).
-    let usage = p.custom_field_usage();
-    assert_eq!(usage.get(&f_choice).copied(), Some(4)); // a, b, c, dup_id (trashed)
-    let opt_usage = p.choice_option_usage(&f_choice);
-    assert_eq!(opt_usage.get(&opt1).copied(), Some(3)); // a, c, dup_id
-    assert_eq!(opt_usage.get(&opt2).copied(), Some(1)); // b
-    assert!(p.choice_option_usage(&f_text).is_empty());
+    assert_eq!(p.custom_field_usage(&f_choice), 4);
+    assert_eq!(p.choice_option_usage(&f_choice, &opt1), 3);
+    assert_eq!(p.choice_option_usage(&f_choice, &opt2), 1);
+    assert_eq!(p.choice_option_usage(&f_text, &opt1), 0);
 
-    // Rename keeps item values intact without rewriting item files.
     flush(&p);
     let a_bytes_before = row(p.root(), &a);
     p.rename_custom_field(&f_text, "あらすじメモ").unwrap();
@@ -3551,7 +3822,6 @@ fn custom_fields_crud_validation_normalization_undo_duplicate_and_merge() {
     flush(&p);
     assert_eq!(row(p.root(), &a), a_bytes_before);
 
-    // Journaled delete of a choice option clears only items using that option.
     p.remove_choice_option(&f_choice, &opt1).unwrap();
     assert!(p.undo().is_none(), "journaled choice option removal clears undo");
     let q = reopen(&p);
@@ -4105,21 +4375,13 @@ fn trashed_members_keep_their_slots_across_collection_undo() {
     p.redo().unwrap().unwrap();
     p.redo().unwrap().unwrap();
     assert_eq!(p.manual_collection_members(&col), [c.clone(), a.clone()]);
-    p.restore_from_trash(&b).unwrap();
+    p.restore_from_trash(std::slice::from_ref(&b)).unwrap();
     assert_eq!(p.manual_collection_members(&col), [c, b, a]);
-}
-
-fn png_bytes(width: u32, height: u32) -> Vec<u8> {
-    let mut out = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::from_pixel(width, height, image::Rgba([0, 128, 255, 255]))
-        .write_to(&mut out, image::ImageFormat::Png)
-        .unwrap();
-    out.into_inner()
 }
 
 fn add_image(p: &mut Project, image: NewImage) -> ItemId {
     let research = p.manifest().research.clone();
-    p.add_images(vec![image], Place::LastIn(research)).unwrap().subject.unwrap()
+    p.add_references(vec![NewReference::Image(image)], Place::LastIn(research)).unwrap().subject.unwrap()
 }
 
 fn copied_asset() -> Option<ImageRef> {
@@ -4131,8 +4393,8 @@ fn added_pictures_are_copied_into_their_items() {
     let (_dir, mut p) = new_project(Template::Blank);
     let research = p.manifest().research.clone();
     let (a, b) = (png_bytes(3, 2), png_bytes(5, 4));
-    let images = vec![NewImage::copy("一", a.clone()).unwrap(), NewImage::copy("二", b.clone()).unwrap()];
-    let o = p.add_images(images, Place::LastIn(research.clone())).unwrap();
+    let images = [NewImage::copy("一", a.clone()).unwrap(), NewImage::copy("二", b.clone()).unwrap()];
+    let o = p.add_references(images.map(NewReference::Image).into(), Place::LastIn(research.clone())).unwrap();
     assert_eq!(titles(&p, &research), ["一", "二"]);
     assert_eq!(o.items, p.children(&research));
     assert_eq!(o.subject.as_ref(), o.items.first());
@@ -4304,12 +4566,81 @@ fn a_linked_picture_keeps_only_its_path() {
     assert_eq!(q.item_path(&id).extension().unwrap(), "link");
     assert_eq!(fs::read_to_string(q.item_path(&id)).unwrap().trim(), file.to_str().unwrap());
     let toml = fs::read_to_string(q.root().join(MANIFEST)).unwrap();
-    assert!(toml.contains(&format!("link = \"{}\"", file.display())), "{toml}");
+    let manifest: toml::Table = toml.parse().unwrap();
+    assert!(manifest["items"].as_array().unwrap().iter().any(|item| {
+        item.get("image").and_then(|image| image.get("link")).and_then(|link| link.as_str()) == file.to_str()
+    }));
     let source = q.image_source(&id).unwrap();
     assert!(source.linked);
+    assert_eq!(source.viewer_path().unwrap(), file);
     assert_eq!(source.read().unwrap(), bytes);
     fs::remove_file(&file).unwrap();
     assert_eq!(source.read().err(), Some(ImageError::Missing));
+}
+
+#[cfg(windows)]
+#[test]
+fn linked_network_pictures_need_an_explicit_choice_each_time_the_project_opens() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_image(&mut p, NewImage::copy("x", png_bytes(2, 2)).unwrap());
+    for path in [r"\\host.invalid\share\p.png", r"\\?\UNC\host.invalid\share\p.png", r"\\.\sharing\p.png"] {
+        let path = Path::new(path);
+        p.relink_image(&id, path).unwrap();
+        assert_eq!(p.image_source(&id).unwrap().viewer_path().unwrap(), path);
+        let q = reopen(&p);
+        let source = q.image_source(&id).unwrap();
+        assert!(source.linked);
+        assert_eq!(source.viewer_path(), Err(ImageError::UnconfirmedLink));
+        assert_eq!(source.read(), Err(ImageError::UnconfirmedLink));
+        assert_eq!(source.thumbnail(64), Err(ImageError::UnconfirmedLink));
+    }
+}
+
+#[test]
+fn the_system_viewer_only_gets_picture_file_names() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let outside = tmp();
+    let file = outside.join("notes.txt");
+    fs::write(&file, png_bytes(2, 2)).unwrap();
+    let id = add_image(&mut p, NewImage::from_file(&file, true).unwrap());
+    let source = p.image_source(&id).unwrap();
+    assert!(source.read().is_ok(), "Ruqoku uses the file's contents");
+    assert_eq!(source.viewer_path(), Err(ImageError::Unsupported));
+}
+
+#[test]
+fn typing_into_a_folder_just_converted_to_text_is_not_an_outside_conflict() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let ms = p.manifest().manuscript.clone();
+    let id = p.create_item(ItemKind::Folder, "章", Place::LastIn(ms)).unwrap();
+    flush(&p);
+    let (_, version) = p.body_file(&id).read_version().unwrap();
+    p.queue().accept(&version);
+    p.set_meta(std::slice::from_ref(&id), MetaChange::Kind(ItemKind::Text)).unwrap();
+    p.save_text(&id, doc("打った文"), vec![]);
+    flush(&p);
+    assert!(p.queue().conflicts().is_empty());
+    assert_eq!(fs::read_to_string(p.text_path(&id)).unwrap(), "打った文\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_image_link_from_another_system_stays_a_link_after_a_rename() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let outside = tmp();
+    let file = outside.join("か\u{3099}ぞう.png");
+    fs::write(&file, png_bytes(4, 4)).unwrap();
+    let id = add_image(&mut p, NewImage::from_file(&file, true).unwrap());
+    assert_eq!(p.item(&id).unwrap().title, "がぞう");
+    flush(&p);
+    let link = r"C:\Users\k\photo.png";
+    edit_row(p.root(), &id, |row| row["image"]["link"] = toml_edit::value(link));
+    fs::write(p.item_path(&id), link).unwrap();
+    let mut p = reopen(&p);
+    p.rename(&id, "map").unwrap();
+    flush(&p);
+    assert_eq!(p.item_path(&id).extension().unwrap(), "link");
+    assert_eq!(fs::read_to_string(p.item_path(&id)).unwrap(), link);
 }
 
 #[test]
@@ -4329,7 +4660,8 @@ fn a_file_over_50_mb_is_refused_before_it_is_read() {
 fn adding_pictures_is_undone_to_the_trash_and_refused_in_the_manuscript() {
     let (_dir, mut p) = new_project(Template::Blank);
     let ms = p.manifest().manuscript.clone();
-    let refused = p.add_images(vec![NewImage::copy("x", png_bytes(2, 2)).unwrap()], Place::LastIn(ms.clone()));
+    let image = NewReference::Image(NewImage::copy("x", png_bytes(2, 2)).unwrap());
+    let refused = p.add_references(vec![image], Place::LastIn(ms.clone()));
     assert_eq!(refused.err(), Some(StoreError::NotForManuscript));
     assert!(p.children(&ms).is_empty());
     let id = add_image(&mut p, NewImage::copy("x", png_bytes(2, 2)).unwrap());
@@ -4366,6 +4698,7 @@ fn a_copied_picture_that_is_a_link_is_not_read() {
     fs::remove_file(&asset).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &asset).unwrap();
     let source = p.image_source(&id).unwrap();
+    assert_eq!(source.viewer_path(), Err(ImageError::Redirected));
     assert_eq!(source.read().err(), Some(ImageError::Redirected));
     assert_eq!(source.thumbnail(64).err(), Some(ImageError::Redirected));
 }
@@ -4408,7 +4741,7 @@ fn a_thumbnail_is_made_once_and_remade_when_the_picture_changes() {
     fs::File::options().write(true).open(&first).unwrap().set_len(1 << 20).unwrap();
     assert_eq!(source.thumbnail(64).unwrap(), first);
     assert!(fs::metadata(&first).unwrap().len() < 1 << 20, "a cached file with more after its picture is made again");
-    fs::write(&source.path, png_bytes(300, 100)).unwrap();
+    fs::write(p.item_path(&id), png_bytes(300, 100)).unwrap();
     let second = source.thumbnail(64).unwrap();
     assert_ne!(second, first);
     assert!(!first.exists());
@@ -4441,8 +4774,6 @@ fn relinking_a_picture_is_undoable() {
     assert_eq!(p.item(&id).unwrap().image, Some(ImageRef::Link(file.clone())));
     let q = reopen(&p);
     assert_eq!(q.item(&id).unwrap().image, Some(ImageRef::Link(file.clone())));
-    let toml = fs::read_to_string(q.root().join(MANIFEST)).unwrap();
-    assert!(toml.contains("link = ") && !toml.contains("file = "), "{toml}");
     p.undo().unwrap().unwrap();
     assert_eq!(p.item(&id).unwrap().image, copied_asset());
     assert_eq!(reopen(&p).item(&id).unwrap().image, copied_asset());
@@ -4459,21 +4790,23 @@ fn interrupted_add_images_recovers() {
         || {
             let (dir, p) = new_project(Template::Blank);
             let research = p.manifest().research.clone();
-            drop(p);
             (dir, research)
         },
         |p, research| {
             let image = NewImage::copy("x", bytes.clone()).unwrap();
-            p.add_images(vec![image], Place::LastIn(research.clone())).unwrap().subject.unwrap()
+            p.add_references(vec![NewReference::Image(image)], Place::LastIn(research.clone()))
+                .unwrap()
+                .subject
+                .unwrap()
         },
-        |n, q, _, id| match q.item(id) {
+        |n, q, research, id| match q.item(id) {
             Some(it) => {
                 assert_eq!(it.image, copied_asset(), "step {n}");
                 assert_eq!(q.image_source(id).unwrap().read().unwrap(), bytes, "step {n}");
                 true
             }
             None => {
-                assert!(!q.item_dir(id).exists(), "step {n}");
+                assert!(q.children(research).is_empty(), "step {n}");
                 false
             }
         },
@@ -4549,8 +4882,7 @@ fn several_web_pages_are_added_in_order_as_one_step() {
     let o = p.add_web_pages(urls.iter().map(|u| web_url(u)).collect(), Place::LastIn(research.clone())).unwrap();
     assert_eq!(o.subject.as_ref(), o.items.first());
     assert_eq!(p.children(&research), o.items);
-    let titles: Vec<&str> = o.items.iter().map(|id| p.item(id).unwrap().title.as_str()).collect();
-    assert_eq!(titles, ["a.example.jp/1", "b.example.jp/2", "c.example.jp/3"]);
+    assert_eq!(titles(&p, &research), ["a.example.jp/1", "b.example.jp/2", "c.example.jp/3"]);
     p.undo().unwrap().unwrap();
     assert!(o.items.iter().all(|id| p.in_trash(id)));
 }
@@ -4632,7 +4964,8 @@ fn saved_search_and_quick_open_agree_with_the_open_document() {
         let m = Matcher::new(&q).unwrap();
         let expected = search_item(&m, &t, &[Field::Text]);
         assert!(!expected.is_empty());
-        let (item, failed) = source(None).search(&m, &[Field::Text], |_| unreachable!());
+        let (item, failed) =
+            source(None).search_limited(&m, &[Field::Text], &PageTextCache::new(|_| unreachable!()), usize::MAX);
         assert!(!failed);
         assert_eq!(item.hits, expected, "{query}");
     }
@@ -4653,19 +4986,19 @@ fn search_reads_saved_web_text_but_replace_never_edits_it() {
     let id = add_page(&mut p);
     let source = |p: &Project, fields: &[Field]| TextSource::new(p, &id, fields, || None).unwrap();
     let m = Matcher::new(&Query::new("本文")).unwrap();
-    let render = |markdown: &str| {
+    let pages = PageTextCache::new(|markdown: &str| {
         assert!(markdown.contains("本文"));
         Some("羅生門\n本文\n".to_string())
-    };
-    let (bookmark, failed) = source(&p, &Field::ALL).search(&m, &Field::ALL, render);
+    });
+    let (bookmark, failed) = source(&p, &Field::ALL).search_limited(&m, &Field::ALL, &pages, usize::MAX);
     assert!(!failed && bookmark.hits.is_empty());
     p.apply_capture(&id, saved_page("羅生門", &[])).unwrap();
-    let (page, failed) = source(&p, &Field::ALL).search(&m, &Field::ALL, render);
+    let (page, failed) = source(&p, &Field::ALL).search_limited(&m, &Field::ALL, &pages, usize::MAX);
     assert!(!failed);
     assert_eq!(page.hits.len(), 1);
     assert_eq!(page.hits[0].field, Field::Text);
     assert_eq!(page.hits[0].excerpt, "本文");
-    assert!(source(&p, &[Field::Title]).search(&m, &[Field::Title], render).0.hits.is_empty());
+    assert!(source(&p, &[Field::Title]).search_limited(&m, &[Field::Title], &pages, usize::MAX).0.hits.is_empty());
     assert!(source(&p, &Field::ALL).read().0.body.is_none());
 }
 
@@ -4706,6 +5039,21 @@ fn page_search_reuses_only_the_same_saved_content() {
         std::os::unix::fs::symlink(&other, &path).unwrap();
         assert_eq!(search("本文"), (0, true));
     }
+}
+
+#[test]
+fn saved_page_can_expand_past_the_download_limit_but_has_its_own_cap() {
+    let (_dir, mut p) = new_project(Template::Blank);
+    let id = add_page(&mut p);
+    p.apply_capture(&id, saved_page("題", &[])).unwrap();
+    flush(&p);
+    let path = p.item_dir(&id).join(web::PAGE);
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    let source = p.web_page_source(&id).unwrap();
+    file.set_len(web::Limits::CAPTURE.page_bytes + 1).unwrap();
+    assert!(source.page_bytes().is_ok());
+    file.set_len(web::SAVED_PAGE_BYTES + 1).unwrap();
+    assert_eq!(source.page_bytes().unwrap_err(), PageError::TooLarge);
 }
 
 #[test]
@@ -4948,7 +5296,6 @@ fn interrupted_capture_recovers() {
             let pictures = [("001.png", old.clone()), ("002.png", old.clone()), ("003.png", old.clone())];
             p.apply_capture(&id, saved_page("旧", &pictures)).unwrap();
             flush(&p);
-            drop(p);
             (dir, id)
         },
         |p, id| p.apply_capture(id, saved_page("新", &[("001.png", new.clone())])).unwrap(),

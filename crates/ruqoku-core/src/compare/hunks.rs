@@ -3,7 +3,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use super::{Hunk, seq, shares_a_fifth};
-use crate::doc::{Mark as Emphasis, Paragraph, SpanKind};
+use crate::doc::{Paragraph, SpanKind};
 use crate::text;
 
 const ANCHOR_WINDOW: usize = 3;
@@ -12,17 +12,10 @@ const LONGEST_COINCIDENCE: usize = 3;
 
 type UnitChange = (Range<usize>, Range<usize>);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Annotation<'a> {
-    Plain,
-    Emphasis(Emphasis),
-    Ruby(&'a str),
-}
-
 pub(super) struct Unit<'a> {
     start: usize,
     text: &'a str,
-    annotation: Annotation<'a>,
+    annotation: Option<&'a SpanKind>,
     pub hash: u64,
 }
 
@@ -42,12 +35,8 @@ pub(super) fn units(p: &Paragraph) -> Vec<Unit<'_>> {
             next_span += 1;
         }
         let span = p.spans.get(next_span).filter(|s| s.start <= start && end <= s.end);
-        let annotation = match span.map(|s| &s.kind) {
-            Some(SpanKind::Ruby(reading)) => Annotation::Ruby(reading),
-            Some(SpanKind::Emphasis(mark)) => Annotation::Emphasis(*mark),
-            None => Annotation::Plain,
-        };
-        let ruby_span = matches!(annotation, Annotation::Ruby(_)).then_some(next_span);
+        let annotation = span.map(|s| &s.kind);
+        let ruby_span = annotation.is_some_and(SpanKind::is_ruby).then_some(next_span);
         let continues_ruby = ruby_span.is_some() && ruby_span == open_ruby_span;
         open_ruby_span = ruby_span;
         match out.last_mut() {

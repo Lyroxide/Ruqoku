@@ -67,8 +67,6 @@ pub struct PopupMenuItem {
     handler: Option<Handler>,
 }
 
-impl FluentBuilder for PopupMenuItem {}
-
 impl PopupMenuItem {
     fn blank(what: What) -> Self {
         Self {
@@ -439,7 +437,6 @@ impl PopupMenu {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.selected = None;
         cx.emit(DismissEvent);
         if let Some(parent) = self.parent.as_ref().and_then(WeakEntity::upgrade) {
             parent.update(cx, |parent, cx| parent.close(window, cx));
@@ -452,11 +449,18 @@ impl PopupMenu {
     }
 
     fn pressed_outside(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let parent = self.parent.as_ref().and_then(WeakEntity::upgrade);
-        let on_parent = parent.is_some_and(|parent| parent.read(cx).bounds.contains(&event.position));
-        if !on_parent && self.open_submenu().is_none() {
-            self.close(window, cx);
+        if self.open_submenu().is_some() {
+            return;
         }
+        let mut ancestor = self.parent.clone();
+        while let Some(menu) = ancestor.and_then(|m| m.upgrade()) {
+            let menu = menu.read(cx);
+            if menu.bounds.contains(&event.position) {
+                return;
+            }
+            ancestor = menu.parent.clone();
+        }
+        self.close(window, cx);
     }
 
     fn is_list(&self) -> bool {
@@ -811,8 +815,7 @@ impl RenderOnce for Dropdown {
                     return menu;
                 }
                 let MenuTargets { focus_before, text } = shown.read(cx).targets(window, cx);
-                let fill = fill.clone();
-                let menu = PopupMenu::after(focus_before, window, cx, move |menu, window, cx| {
+                let menu = PopupMenu::after(focus_before, window, cx, |menu, window, cx| {
                     fill(PopupMenu { fallback_text_context: text, ..menu }, window, cx)
                 });
                 shown.update(cx, |shown, _| shown.menu = Some(menu.clone()));
@@ -1009,10 +1012,7 @@ impl<E: ParentElement + IntoElement + 'static> Element for ContextMenu<E> {
             .absolute()
             .size_0()
         });
-        let mut element = match self.element.take() {
-            Some(element) => element.children(menu).into_any_element(),
-            None => div().into_any_element(),
-        };
+        let mut element = self.element.take().expect("laid out once").children(menu).into_any_element();
         let layout = element.request_layout(window, cx);
         (layout, ContextMenuLayout { element, open, holds_point })
     }

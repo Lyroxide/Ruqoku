@@ -43,6 +43,10 @@ fn shelve(cx: &mut TestAppContext, books: &[(&Path, &str, usize)]) {
     let mut recent = RecentList::default();
     for (path, title, chars) in books.iter().rev() {
         recent.touch(path, title, Some(*chars));
+        if path.is_dir() {
+            let project = Project::open_unlocked(path, Lang::En).unwrap();
+            recent.update_details(path, Details::new(&project, None, Lang::En));
+        }
     }
     list(cx, &recent);
 }
@@ -100,16 +104,15 @@ impl Cover {
         self.settle(cx);
     }
 
-    fn bounds(&self, cx: &mut TestAppContext, selector: &str) -> Option<Bounds<Pixels>> {
-        let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
+    fn bounds(&self, cx: &mut TestAppContext, selector: &'static str) -> Option<Bounds<Pixels>> {
         VisualTestContext::from_window(self.window, cx).debug_bounds(selector)
     }
 
-    fn shown(&self, cx: &mut TestAppContext, selector: &str) -> bool {
+    fn shown(&self, cx: &mut TestAppContext, selector: &'static str) -> bool {
         self.bounds(cx, selector).is_some()
     }
 
-    fn click(&self, cx: &mut TestAppContext, selector: &str) {
+    fn click(&self, cx: &mut TestAppContext, selector: &'static str) {
         let position = self.bounds(cx, selector).unwrap_or_else(|| panic!("{selector} is not shown")).center();
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
         self.with(cx, |w, cx| {
@@ -130,17 +133,7 @@ impl Cover {
     }
 
     fn write(&self, cx: &mut TestAppContext, text: &str) {
-        for c in text.chars() {
-            let c = c.to_string();
-            self.with(cx, |w, cx| {
-                let Ok(mut key) = Keystroke::parse_with_os(&c, cx.platform_info().os) else {
-                    panic!("bad keystroke {c}")
-                };
-                key.key_char = Some(c.clone());
-                w.dispatch_keystroke(key, cx);
-                frame(w, cx);
-            });
-        }
+        type_in(cx, self.window, text);
         self.settle(cx);
     }
 
@@ -217,25 +210,25 @@ fn the_cover_goes_on_with_the_book_opened_last(cx: &mut TestAppContext) {
     recent.update_details(&light, details);
     list(cx, &recent);
     let cover = jacket(cx, 1520.0, 990.0);
-    let column = |path: &Path| format!("recent-{}", path.display());
+    let column = |path: &Path| selector("recent", path.display());
 
     let said = ["Keep writing: 灯台", "ここまで1,783字", "「霧の向こうで、鐘が鳴った。」", "第一章・港"];
     cover.reads(cx, &said);
     cover.reads(cx, &[&format!("This book's number: {}", number(&light))]);
-    assert!(!cover.shown(cx, &column(&light)), "the front's book isn't on the back as well");
+    assert!(!cover.shown(cx, column(&light)), "the front's book isn't on the back as well");
     cover.press(cx, "enter");
     assert_eq!(cover.asked(), opens(&light));
     cover.click(cx, "cover-title");
     cover.click(cx, "cover-open");
     assert_eq!(cover.asked(), [opens(&light), opens(&light)].concat());
-    cover.click(cx, &column(&slope));
+    cover.click(cx, column(&slope));
     assert_eq!(cover.asked(), opens(&slope));
 
-    cover.click(cx, &column(&gone));
+    cover.click(cx, column(&gone));
     cover.reads(cx, &[&format!("Folder not found: {}", gone.display())]);
     cover.choose(cx, &["Find the folder…", "Remove from list"]);
-    assert!(!cover.shown(cx, &column(&gone)));
-    cover.click(cx, &column(&sea));
+    assert!(!cover.shown(cx, column(&gone)));
+    cover.click(cx, column(&sea));
     cover.choose(cx, &["Find the folder…"]);
     let elsewhere = dir.path().join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
@@ -245,7 +238,7 @@ fn the_cover_goes_on_with_the_book_opened_last(cx: &mut TestAppContext) {
         Some(vec![found])
     });
     cover.reads(cx, &["Keep writing: 海", "ここまで7字"]);
-    assert!(cover.shown(cx, &column(&light)));
+    assert!(cover.shown(cx, column(&light)));
     assert_eq!(cover.asked(), [""; 0]);
 }
 
@@ -303,8 +296,7 @@ fn books_without_a_column_are_counted_in_the_last(cx: &mut TestAppContext) {
     shelve(cx, &books);
     let cover = jacket(cx, 1280.0, 820.0);
     assert!(cover.shown(cx, "start-new"), "a list of lost books alone leaves the front to a new one");
-    let columns: Vec<bool> =
-        gone.iter().map(|(path, _)| cover.shown(cx, &format!("recent-{}", path.display()))).collect();
+    let columns: Vec<bool> = gone.iter().map(|(path, _)| cover.shown(cx, selector("recent", path.display()))).collect();
     let shown = columns.iter().take_while(|shown| **shown).count();
     assert!((1..14).contains(&shown), "{shown} columns");
     assert!(columns[shown..].iter().all(|shown| !shown), "the newest are the ones shown");
@@ -426,7 +418,7 @@ fn nothing_on_the_jacket_is_cut_off_in_a_window_of_any_size(cx: &mut TestAppCont
         listed.extend(lost.iter().map(|path| (path.as_path(), *title, 20)));
         shelve(cx, &listed);
         let cover = jacket(cx, width, height);
-        let inside = |cx: &mut TestAppContext, parts: &[&str]| {
+        let inside = |cx: &mut TestAppContext, parts: &[&'static str]| {
             for part in parts {
                 let b = cover.bounds(cx, part).unwrap_or_else(|| panic!("no {part} at {width} by {height}"));
                 let fits = b.left() >= px(-0.5)
@@ -450,22 +442,4 @@ fn nothing_on_the_jacket_is_cut_off_in_a_window_of_any_size(cx: &mut TestAppCont
         inside(cx, &["new-title", "new-choose", "new-cancel", "new-create"]);
         cover.with(cx, |w, _| w.remove_window());
     }
-}
-
-#[gpui::test]
-fn every_theme_has_a_jacket_in_the_light_and_in_the_dark(cx: &mut TestAppContext) {
-    ready(cx, true);
-    let dir = tempfile::TempDir::new().unwrap();
-    let light = book(dir.path(), "灯台");
-    shelve(cx, &[(&light, "灯台", 1783)]);
-    let cover = jacket(cx, 1280.0, 820.0);
-    for theme in BuiltIn::ALL {
-        for dark in [false, true] {
-            wear(cx, theme, dark);
-            cover.settle(cx);
-            assert!(cover.shown(cx, "cover-open"), "{theme:?}, dark: {dark}");
-        }
-    }
-    cover.press(cx, "enter");
-    assert_eq!(cover.asked(), opens(&light));
 }

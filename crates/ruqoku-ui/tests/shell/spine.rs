@@ -1,18 +1,14 @@
+use super::details::let_go;
 use super::*;
-use gpui_kit::{Pixels, Point};
 use ruqoku_core::memos::{MemoRef, SEPARATOR};
 use ruqoku_core::workspace::MIN_WINDOW;
 
-fn leak(s: String) -> &'static str {
-    Box::leak(s.into_boxed_str())
-}
-
 fn tab(id: &ItemId) -> &'static str {
-    leak(format!("spine-{id}"))
+    selector("spine", id)
 }
 
 fn row(id: &ItemId) -> &'static str {
-    leak(format!("tr-{id}"))
+    selector("tr", id)
 }
 
 struct Novel {
@@ -40,18 +36,14 @@ fn novel(cx: &mut TestAppContext, names: Option<[&str; 3]>, height: f32) -> Nove
 }
 
 impl Novel {
-    fn roots(&self, cx: &mut TestAppContext) -> Vec<ItemId> {
-        self.win.project(cx).read_with(cx, |m, _| m.project().roots())
-    }
-
     fn order(&self, cx: &mut TestAppContext) -> Vec<usize> {
-        let mut roots = self.roots(cx);
+        let mut roots = self.win.project(cx).read_with(cx, |m, _| m.project().roots());
         assert_eq!(roots.pop().as_ref(), Some(&self.trash), "the trash stays last");
         roots.iter().map(|r| self.folders.iter().position(|f| f == r).unwrap()).collect()
     }
 
     fn title(&self, cx: &mut TestAppContext, i: usize) -> String {
-        self.win.project(cx).read_with(cx, |m, _| m.project().item(&self.folders[i]).unwrap().title.clone())
+        self.win.title_of(cx, &self.folders[i])
     }
 
     fn drag_tab(&self, cx: &mut TestAppContext, i: usize, over: &'static str) {
@@ -66,36 +58,11 @@ impl Novel {
 }
 
 fn carry(cx: &mut TestAppContext, win: &Win, from: Point<Pixels>, to: Point<Pixels>) {
-    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
     win.with(cx, |w, cx| {
-        let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        frame(w, cx);
+        left_down(w, cx, from, 1);
         for position in [from + point(px(0.0), px(8.0)), to + point(px(0.0), px(1.0)), to] {
-            let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
-            w.dispatch_event(moved.to_platform_input(), cx);
-            frame(w, cx);
+            drag_to(w, cx, position);
         }
-    });
-    win.settle(cx);
-}
-
-fn let_go(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) {
-    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-    win.with(cx, |w, cx| {
-        w.dispatch_event(MouseUpEvent { button, position: at, modifiers, click_count: 1 }.to_platform_input(), cx);
-        frame(w, cx);
-    });
-    win.settle(cx);
-}
-
-fn right_click(cx: &mut TestAppContext, win: &Win, selector: &'static str) {
-    let position = win.bounds_of(cx, selector).center();
-    let (button, modifiers) = (MouseButton::Right, Modifiers::default());
-    win.with(cx, |w, cx| {
-        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
     });
     win.settle(cx);
 }
@@ -157,13 +124,13 @@ fn a_folder_moves_from_its_menu(cx: &mut TestAppContext) {
         "Move up",
         "Move down",
     ];
-    right_click(cx, &n.win, tab(&n.folders[2]));
+    n.win.right_click_on(cx, tab(&n.folders[2]));
     let json = n.win.a11y(cx);
     assert!(!json.contains("\"New child document\""), "a new document is a child already");
     n.win.choose_from_menu(cx, &entries[..13]);
     n.win.settle(cx);
     assert_eq!(n.order(cx), [0, 2, 1, 3, 4]);
-    right_click(cx, &n.win, tab(&n.folders[2]));
+    n.win.right_click_on(cx, tab(&n.folders[2]));
     n.win.choose_from_menu(cx, &entries);
     n.win.settle(cx);
     assert_eq!(n.order(cx), [0, 1, 2, 3, 4]);
@@ -295,26 +262,22 @@ fn a_new_document_is_named_in_the_list_whatever_the_panel_shows(cx: &mut TestApp
         win.press(cx, "enter");
         win.settle(cx);
         let made = win.items(cx).remove(0).expect("the new document");
-        let title = win.project(cx).read_with(cx, |m, _| m.project().item(&made).unwrap().title.clone());
+        let title = win.title_of(cx, &made);
         assert_eq!(title, "C", "from {panel:?}");
     }
     win.close(cx);
 }
 
 fn over_the_band(cx: &mut TestAppContext) -> (Fixture, Win) {
-    setup(cx);
-    let f = fixture();
-    let lines = vec!["あ".repeat(30); 10].join("\n");
-    set_texts(&f, &lines, &lines);
-    let win = open_sized(cx, &f.root, size(px(1440.0), px(1600.0)));
-    win.open_item(cx, &f.a);
+    let (f, win) = super::band::two_scenes(cx);
+    cx.simulate_window_resize(win.window, size(px(1440.0), px(1600.0)));
     win.settle(cx);
     (f, win)
 }
 
 fn choose_on_the_band(cx: &mut TestAppContext, win: &Win, id: &ItemId, key: &str) {
-    right_click(cx, win, leak(format!("band-scene-{id}")));
-    let entry = leak(format!("menu-row-{}", cx.update(|cx| cx.t(key))));
+    win.right_click_on(cx, selector("band-scene", id));
+    let entry = selector("menu-row", cx.update(|cx| cx.t(key)));
     win.click_on(cx, entry);
     win.settle(cx);
 }
@@ -405,10 +368,7 @@ fn a_name_is_typed_in_the_whole_list_when_the_filter_hides_its_row(cx: &mut Test
     win.type_text(cx, "C");
     win.press(cx, "enter");
     win.settle(cx);
-    let title = |cx: &mut TestAppContext, id: &ItemId| {
-        win.project(cx).read_with(cx, |m, _| m.project().item(id).unwrap().title.clone())
-    };
-    assert_eq!(title(cx, &made), "C");
+    assert_eq!(win.title_of(cx, &made), "C");
 
     tree.update(cx, |t, cx| t.select_only(&f.b, cx));
     filter(cx, "C");
@@ -420,7 +380,7 @@ fn a_name_is_typed_in_the_whole_list_when_the_filter_hides_its_row(cx: &mut Test
     win.type_text(cx, "D");
     win.press(cx, "enter");
     win.settle(cx);
-    assert_eq!(title(cx, &f.b), "D");
+    assert_eq!(win.title_of(cx, &f.b), "D");
     win.close(cx);
 }
 
@@ -439,8 +399,7 @@ fn only_what_the_list_shows_stays_chosen_after_a_restore(cx: &mut TestAppContext
     tree.update(cx, |t, cx| t.select_items(&both, cx));
     assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)).len(), 2, "both lie in the trash");
     win.focus_tree(cx);
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(TreeRestore), cx));
-    win.settle(cx);
+    win.dispatch_and_settle(cx, TreeRestore);
 
     let in_trash = |cx: &mut TestAppContext| {
         project.read_with(cx, |m, _| both.iter().filter(|id| m.project().in_trash(id)).cloned().collect::<Vec<_>>())
@@ -449,8 +408,7 @@ fn only_what_the_list_shows_stays_chosen_after_a_restore(cx: &mut TestAppContext
     let chosen = tree.read_with(cx, |t, cx| t.selection(cx));
     assert_eq!(chosen.len(), 1);
     assert_eq!(parent(cx, &win, &chosen[0]), open_folder(cx, &win));
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(TreeTrash), cx));
-    win.settle(cx);
+    win.dispatch_and_settle(cx, TreeTrash);
     assert_eq!(in_trash(cx), chosen, "what the list doesn't show stays where it is");
     win.close(cx);
 }
@@ -467,8 +425,7 @@ fn what_the_filter_hides_is_chosen_no_more(cx: &mut TestAppContext) {
     let chosen = |cx: &mut TestAppContext| tree.read_with(cx, |t, cx| t.selection(cx));
     let trash = |cx: &mut TestAppContext| {
         win.focus_tree(cx);
-        win.with(cx, |w, cx| w.dispatch_action(Box::new(TreeTrash), cx));
-        win.settle(cx);
+        win.dispatch_and_settle(cx, TreeTrash);
         let ids = [f.a.clone(), f.b.clone()];
         project.read_with(cx, |m, _| ids.map(|id| m.project().in_trash(&id)))
     };
@@ -500,7 +457,7 @@ fn what_a_closed_folder_hides_is_chosen_no_more(cx: &mut TestAppContext) {
     let inside = Place::LastIn(folder.clone());
     project.update(cx, |m, cx| m.command(cx, |p| p.move_items(std::slice::from_ref(&f.b), inside))).unwrap();
     let chosen = |cx: &mut TestAppContext| tree.read_with(cx, |t, cx| t.selection(cx));
-    let chevron = leak(format!("tw-{folder}"));
+    let chevron = selector("tw", &folder);
 
     tree.update(cx, |t, cx| t.select_items(&[f.b.clone(), f.a.clone()], cx));
     win.settle(cx);
@@ -544,8 +501,7 @@ fn a_document_the_list_does_not_show_is_not_chosen_on_coming_back(cx: &mut TestA
     };
     let trash = |cx: &mut TestAppContext| {
         win.focus_tree(cx);
-        win.with(cx, |w, cx| w.dispatch_action(Box::new(TreeTrash), cx));
-        win.settle(cx);
+        win.dispatch_and_settle(cx, TreeTrash);
         project.read_with(cx, |m, _| m.project().in_trash(&f.b))
     };
     assert_eq!(there_and_back(cx), std::slice::from_ref(&f.b));
@@ -559,7 +515,7 @@ fn a_document_the_list_does_not_show_is_not_chosen_on_coming_back(cx: &mut TestA
     win.with(cx, |w, cx| tree.update(cx, |t, cx| t.set_filter("", w, cx)));
     win.settle(cx);
     if win.shown(cx, row(&f.b)) {
-        win.click_on(cx, leak(format!("tw-{folder}")));
+        win.click_on(cx, selector("tw", &folder));
         win.settle(cx);
     }
     assert!(!win.shown(cx, row(&f.b)));
@@ -579,8 +535,7 @@ fn an_item_that_goes_to_another_folder_is_chosen_no_more(cx: &mut TestAppContext
     win.settle(cx);
     assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [f.a.clone()]);
     win.focus_tree(cx);
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(TreeTrash), cx));
-    win.settle(cx);
+    win.dispatch_and_settle(cx, TreeTrash);
     assert!(project.read_with(cx, |m, _| m.project().in_trash(&f.a)));
     assert_eq!(parent(cx, &win, &f.b), Some(research));
     win.close(cx);
@@ -590,8 +545,7 @@ fn an_item_that_goes_to_another_folder_is_chosen_no_more(cx: &mut TestAppContext
 fn what_a_menu_opens_while_no_panel_is_open_has_the_keys(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleTree), cx));
-    win.settle(cx);
+    win.dispatch_and_settle(cx, ruqoku_ui::actions::ToggleTree);
     assert!(!win.shown(cx, "tree"));
     emit(cx, &win, TreeEvent::OpenIn { items: vec![f.b.clone()], target: PaneTarget::New });
     win.settle(cx);
@@ -735,6 +689,15 @@ fn the_title_opens_the_projects_menu(cx: &mut TestAppContext) {
     assert_eq!(entries(cx), without, "a second click closes it");
     win.click_on(cx, "spine-title");
     win.settle(cx);
+    let title = win.bounds_of(cx, "spine-title").center();
+    let elsewhere = title + point(px(200.0), px(0.0));
+    carry(cx, &win, title, elsewhere);
+    let_go(cx, &win, elsewhere);
+    assert_eq!(entries(cx), without);
+    super::details::focus_on(cx, win.window, "t");
+    win.press_focused_button(cx);
+    win.settle(cx);
+    assert!(entries(cx) > without, "releasing elsewhere does not consume the next Enter");
     win.choose_from_menu(cx, &["Project settings", "Targets", "Statistics"]);
     win.settle(cx);
     assert!(win.ws.read_with(cx, |ws, _| ws.stats_popover().is_some()));
@@ -745,12 +708,11 @@ fn the_title_opens_the_projects_menu(cx: &mut TestAppContext) {
 fn the_spine_shows_icons_when_asked(cx: &mut TestAppContext) {
     setup(cx);
     let config = tempfile::tempdir().unwrap();
-    let (files, _) = AppFiles::load(config.path().join("settings.toml"), config.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
+    keep_settings_in(cx, config.path());
     let n = novel(cx, None, 990.0);
     let height = |cx: &mut TestAppContext| n.win.bounds_of(cx, tab(&n.folders[0])).size.height;
     let named = height(cx);
-    right_click(cx, &n.win, tab(&n.folders[0]));
+    n.win.right_click_on(cx, tab(&n.folders[0]));
     n.win.press(cx, "up enter");
     n.win.settle(cx);
     assert!(cx.update(|cx| cx.global::<EditorConfig>().settings().spine_icons));
@@ -787,6 +749,30 @@ fn an_icon_can_be_a_character(cx: &mut TestAppContext) {
     win.click_on(cx, "icon-default");
     win.settle(cx);
     assert_eq!(icon(cx), None);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn the_first_left_on_a_leaf_selects_its_parent(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let tree = win.tree(cx);
+    tree.update(cx, |t, cx| t.select_only(&f.a, cx));
+    win.focus_tree(cx);
+    win.press(cx, "left");
+    assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [win.manuscript(cx)]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn dropping_below_the_last_row_uses_the_last_insertion_line(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let from = win.bounds_of(cx, row(&f.a)).center();
+    let last = win.bounds_of(cx, row(&f.b));
+    let to = point(last.center().x, last.bottom() + px(60.0));
+    carry(cx, &win, from, to);
+    let_go(cx, &win, to);
+    let root = win.manuscript(cx);
+    assert_eq!(win.project(cx).read_with(cx, |m, _| m.project().children(&root).to_vec()), [f.b, f.a]);
     win.close(cx);
 }
 
@@ -833,7 +819,7 @@ fn a_row_shows_what_its_item_has(cx: &mut TestAppContext) {
     win.settle(cx);
     let marks = |cx: &mut TestAppContext, id: &ItemId| {
         ["tree-open", "tree-status", "tree-left-out", "tree-locked"]
-            .map(|mark| win.shown(cx, leak(format!("{mark}-{id}"))))
+            .map(|mark| win.shown(cx, selector(mark, id)))
     };
     assert_eq!(marks(cx, &f.a), [true, false, false, false]);
     assert_eq!(marks(cx, &f.b), [false, true, true, false]);
@@ -844,15 +830,11 @@ fn a_row_shows_what_its_item_has(cx: &mut TestAppContext) {
 fn a_memo_is_taken_out_from_the_row_of_its_item(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
-    {
-        let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-        p.save_plain(&f.a, TextKind::Notes, &format!("{SEPARATOR}鍵は真鍮"));
-        p.queue().flush(Duration::from_secs(5)).unwrap();
-    }
+    super::panels::write_notes(&f, &f.a, &format!("{SEPARATOR}鍵は真鍮"));
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     win.settle(cx);
-    let mark = |id: &ItemId| leak(format!("tree-memos-{id}"));
+    let mark = |id: &ItemId| selector("tree-memos", id);
     assert!(win.shown(cx, mark(&f.a)) && !win.shown(cx, mark(&f.b)));
     win.click_on(cx, mark(&f.a));
     win.settle(cx);

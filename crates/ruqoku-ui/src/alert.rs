@@ -4,7 +4,6 @@
 //! gets it so it always follows the app's theme rather than the system's.
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::Escape;
 use gpui_kit::{
     App, AppContext, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, PromptButton, PromptHandle, PromptLevel, PromptResponse, Render, RenderablePromptHandle, Role,
@@ -37,20 +36,32 @@ fn build(
         destroys: level == PromptLevel::Critical,
         message: message.into(),
         detail: detail.map(SharedString::from),
-        buttons: answers.iter().map(|_| cx.focus_handle()).collect(),
-        answers: answers.to_vec(),
+        default_answer: answers.iter().position(|a| !a.is_cancel()).unwrap_or(0),
+        cancel_answer: answers.iter().position(PromptButton::is_cancel).unwrap_or(answers.len().saturating_sub(1)),
+        buttons: answers
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(response, answer)| Answer { response, label: answer.label().clone(), focus: cx.focus_handle() })
+            .collect(),
         focus: cx.focus_handle(),
     });
     handle.with_view(view, window, cx)
+}
+
+struct Answer {
+    response: usize,
+    label: SharedString,
+    focus: FocusHandle,
 }
 
 pub struct Alert {
     destroys: bool,
     message: SharedString,
     detail: Option<SharedString>,
-    answers: Vec<PromptButton>,
-    /// One for each answer, so Enter gives the one Tab has reached.
-    buttons: Vec<FocusHandle>,
+    default_answer: usize,
+    cancel_answer: usize,
+    buttons: Vec<Answer>,
     focus: FocusHandle,
 }
 
@@ -63,53 +74,35 @@ impl Focusable for Alert {
 }
 
 impl Alert {
-    /// The answer Enter gives: the first that isn't Cancel, which the
-    /// callers put first.
-    fn default_answer(&self) -> usize {
-        self.answers.iter().position(|a| !a.is_cancel()).unwrap_or(0)
-    }
-
-    /// The answer Escape and a click outside give. Callers put Cancel last,
-    /// and a lone OK answers both.
-    fn cancel_answer(&self) -> usize {
-        self.answers.iter().position(PromptButton::is_cancel).unwrap_or(self.answers.len().saturating_sub(1))
-    }
-
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.buttons.iter().position(|f| f.is_focused(window));
-        cx.emit(PromptResponse(focused.unwrap_or_else(|| self.default_answer())));
+        let focused = self.buttons.iter().find(|b| b.focus.is_focused(window));
+        cx.emit(PromptResponse(focused.map_or(self.default_answer, |b| b.response)));
     }
 
-    /// Tab steps through the buttons in the order they're drawn and stays
-    /// among them: the page behind is out of play while the question is up.
     fn step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let order: Vec<usize> = (0..self.buttons.len()).rev().collect();
-        if order.is_empty() {
-            return;
-        }
-        let at = order.iter().position(|&i| self.buttons[i].is_focused(window));
-        let next = match (at, back) {
-            (Some(at), false) => (at + 1) % order.len(),
-            (Some(at), true) => (at + order.len() - 1) % order.len(),
-            (None, false) => 0,
-            (None, true) => order.len() - 1,
+        let at = self.buttons.iter().position(|b| b.focus.is_focused(window));
+        let next = if back {
+            at.and_then(|i| self.buttons[..i].last()).or_else(|| self.buttons.last())
+        } else {
+            at.and_then(|i| self.buttons.get(i + 1)).or_else(|| self.buttons.first())
         };
-        self.buttons[order[next]].focus(window, cx);
+        if let Some(button) = next {
+            button.focus.focus(window, cx);
+        }
     }
 }
 
 impl Render for Alert {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
-        let default = self.default_answer();
-        // Cancel first and the default last, as the other dialogs set their
-        // footers, so the answer Enter gives sits where the eye ends.
-        let buttons = self.answers.iter().enumerate().rev().map(|(ix, answer)| {
+        let buttons = self.buttons.iter().map(|answer| {
+            let ix = answer.response;
+            let default = ix == self.default_answer && self.buttons.len() > 1;
             widgets::button(SharedString::from(format!("alert-answer-{ix}")))
                 .debug_selector(move || format!("alert-answer-{ix}"))
-                .track_focus(&self.buttons[ix])
-                .named(answer.label().clone())
-                .when(ix == default && self.answers.len() > 1, |b| if self.destroys { b.danger() } else { b.primary() })
+                .track_focus(&answer.focus)
+                .named(answer.label.clone())
+                .when(default, |b| if self.destroys { b.danger() } else { b.primary() })
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(ix))))
         });
         let question = div()
@@ -124,7 +117,7 @@ impl Render for Alert {
             .child(widgets::close_button(
                 "alert-close",
                 cx,
-                cx.listener(|this, _, _, cx| cx.emit(PromptResponse(this.cancel_answer()))),
+                cx.listener(|this, _, _, cx| cx.emit(PromptResponse(this.cancel_answer))),
             ));
         let detail = self.detail.clone().map(|detail| {
             div()
@@ -146,8 +139,7 @@ impl Render for Alert {
             .key_context(CHOOSER)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ChooserConfirm, window, cx| this.confirm(window, cx)))
-            .on_action(cx.listener(|this, _: &ChooserCancel, _, cx| cx.emit(PromptResponse(this.cancel_answer()))))
-            .on_action(cx.listener(|this, _: &Escape, _, cx| cx.emit(PromptResponse(this.cancel_answer()))))
+            .on_action(cx.listener(|this, _: &ChooserCancel, _, cx| cx.emit(PromptResponse(this.cancel_answer))))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
                 if k.key == "tab" && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
@@ -171,7 +163,7 @@ impl Render for Alert {
         // laid over that.
         div().size_full().font(crate::app::interface_font(cx)).child(widgets::centred_modal(
             "alert-backdrop",
-            cx.listener(|this, _, _, cx| cx.emit(PromptResponse(this.cancel_answer()))),
+            cx.listener(|this, _, _, cx| cx.emit(PromptResponse(this.cancel_answer))),
             widgets::lifted(panel, &c),
         ))
     }

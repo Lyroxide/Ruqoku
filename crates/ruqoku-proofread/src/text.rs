@@ -81,12 +81,7 @@ pub(crate) fn kana(c: char) -> bool {
 }
 
 fn reading_key(c: char) -> char {
-    let c = if ('ァ'..='ヶ').contains(&c) {
-        char::from_u32(c as u32 - ('ァ' as u32 - 'ぁ' as u32)).unwrap()
-    } else {
-        c
-    };
-    match c {
+    match ruqoku_core::search::fold_kana(c) {
         'ぁ' => 'あ',
         'ぃ' => 'い',
         'ぅ' => 'う',
@@ -97,7 +92,7 @@ fn reading_key(c: char) -> char {
         'ょ' => 'よ',
         'っ' => 'つ',
         'ゎ' => 'わ',
-        _ => c,
+        c => c,
     }
 }
 
@@ -286,6 +281,10 @@ fn continuations(scene: usize, doc: &Document, quotes: &mut [Quote], marks: &mut
     let mut flow = QuoteFlow::ConsecutiveLines;
     for i in 0..quotes.len() {
         let Quote { open: (p, byte), close } = quotes[i];
+        if !lines[p].text[byte..].starts_with('「') {
+            pending.clear();
+            continue;
+        }
         if !lines[p].text[..byte].trim().is_empty() {
             if close.is_none() {
                 pending.clear();

@@ -4,8 +4,8 @@ use gpui_kit::base::animation::cubic_bezier;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, Div, ElementId, Hsla, IntoElement, ParentElement, Pixels, Role, SharedString,
-    Styled, Window, black, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+    App, BoxShadow, Context, Div, ElementId, Hsla, ParentElement, Pixels, Role, SharedString, Styled, Window, black,
+    div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 
 use ruqoku_core::i18n::Lang;
@@ -146,7 +146,7 @@ fn front(
     pose: &Pose,
     c: &Chrome,
     cx: &mut Context<StartScreen>,
-) -> AnyElement {
+) -> Div {
     let over = if room.low() { 0.0 } else { 14.0 };
     let tall = if room.low() { room.open() - 48.0 } else { (room.open() - over - 76.0).min(500.0) };
     let label = match s.typed(cx) {
@@ -160,7 +160,6 @@ fn front(
         .items_center()
         .justify_center()
         .child(label)
-        .into_any_element()
 }
 
 fn plate(tall: f32, room: &Room, j: &Jacket, c: &Chrome) -> Div {
@@ -310,15 +309,16 @@ fn round_the_foot(
     cx: &mut Context<StartScreen>,
 ) -> Div {
     let (half, spine) = (room.px(room.half()), room.px(SPINE));
+    let front = div().size_full();
     let front = match &s.form {
-        Some(form) => new_project::form(form, room, j, cx),
-        None => copy::front(s, room, j, pose.burst, cx).into_any_element(),
+        Some(form) => front.child(new_project::form(form, room, j, cx)),
+        None => front.child(copy::front(s, room, j, pose.burst, cx)),
     };
     let copy = div().flex_none().h(room.px(room.obi - STRIP)).flex();
     let copy = if room.front_only() || room.form_across() {
-        copy.child(div().size_full().child(front))
+        copy.child(front)
     } else {
-        copy.child(div().flex_none().w(half).h_full().child(front))
+        copy.child(front.flex_none().w(half))
             .child(share(s, room, c).flex_none().w(spine).h_full())
             .child(div().flex_1().min_w_0().h_full().child(shelf::back(s, room, j, cx)))
     };
@@ -527,7 +527,7 @@ mod tests {
     #[test]
     fn a_count_of_any_length_stays_between_the_creases() {
         for window in [size(px(1520.0), px(990.0)), size(px(2560.0), px(1440.0))] {
-            let room = Room::new(window, false);
+            let room = Room::new(window, None);
             for n in [0, 99, 106, 1_783, 94_429, 104_556, 999_999, 1_234_567, 12_345_678] {
                 let figure = Figure::count(n, Lang::Ja);
                 let width = figure.width(figure_size(&figure, &room), room.type_size(UNIT));

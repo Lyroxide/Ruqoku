@@ -4,7 +4,7 @@ use gpui_kit::{App, AppContext, Context, Entity, Focusable, Window};
 
 use ruqoku_core::collections::CollectionRef;
 use ruqoku_core::i18n;
-use ruqoku_core::project::{ItemId, Replacement, StoreError, Text, TextKind, display_title};
+use ruqoku_core::project::{ItemId, Replacement, StoreError, TextKind, display_title};
 use ruqoku_core::search::{
     self as rsearch, Field, Hit, ItemText, Matcher, Query, QueryOptions, ReplaceLine, TextSource,
 };
@@ -12,32 +12,15 @@ use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::Translate;
 
 use super::{InspectSource, PendingReplace, Workspace};
-use crate::notices::NoticeKind;
 use crate::pane::{Pane, Viewer};
 use crate::replace_preview::{PreviewEvent, PreviewItem, ReplacePreview};
 use crate::search::{SearchEvent, SearchPanel, SidebarTab, text_range, text_source};
 use crate::viewer_find::FindTarget;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SearchScope {
-    Text,
-    Project,
-}
-
 #[derive(Default)]
 struct ReplacementPreview {
     items: Vec<(ItemText, Vec<ReplaceLine>)>,
     failed: usize,
-}
-
-fn bar_query(pane: &Entity<Pane>, cx: &mut App) -> Option<Query> {
-    let viewer = pane.read(cx).viewer().cloned();
-    match viewer {
-        Some(Viewer::Page(v)) => v.update(cx, |v, cx| v.bar_query(cx)),
-        Some(Viewer::Pdf(v)) => v.update(cx, |v, cx| v.bar_query(cx)),
-        Some(Viewer::Image(_)) => None,
-        None => pane.read(cx).bar_query(cx),
-    }
 }
 
 fn close_bar(pane: &Entity<Pane>, window: &mut Window, cx: &mut App) {
@@ -57,23 +40,12 @@ impl Workspace {
 
     pub(super) fn search_in(
         &mut self,
-        scope: SearchScope,
         words: Option<String>,
         opts: Option<QueryOptions>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let words = words.filter(|w| !w.is_empty());
-        let pane = self.active_pane().clone();
-        if scope == SearchScope::Text {
-            let board = pane.read(cx).is_cards() || pane.read(cx).is_outline();
-            if !self.find_in_text(false, words, window, cx) && !board {
-                self.notices.update(cx, |n, cx| n.text(cx.t("find.no_text"), cx));
-            }
-            return;
-        }
-        let (own, shown) = Self::leave_bar(&pane, window, cx);
-        let (words, opts) = if words.is_some() { (words, opts) } else { (own, opts.or(shown)) };
         self.show_sidebar(SidebarTab::Search, window, cx);
         self.search.update(cx, |s, cx| {
             if let Some(opts) = opts {
@@ -88,8 +60,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> (Option<String>, Option<QueryOptions>) {
-        let typing = pane.read(cx).find_input().is_some_and(|f| f.read(cx).focus_handle(cx).is_focused(window));
-        let bar = bar_query(pane, cx);
+        let (bar, typing) = match pane.read(cx).viewer().cloned() {
+            Some(Viewer::Page(v)) => v.update(cx, |v, cx| (v.bar_query(cx), v.typing(window, cx))),
+            Some(Viewer::Pdf(v)) => v.update(cx, |v, cx| (v.bar_query(cx), v.typing(window, cx))),
+            Some(Viewer::Image(_)) => (None, false),
+            None => {
+                let p = pane.read(cx);
+                (p.bar_query(cx), p.find_input().is_some_and(|f| f.read(cx).focus_handle(cx).is_focused(window)))
+            }
+        };
         let selected = pane.read(cx).selected_phrase(cx);
         if bar.is_some() {
             close_bar(pane, window, cx);
@@ -99,8 +78,8 @@ impl Workspace {
         (if typing { own.or(selected) } else { selected.or(own) }, opts)
     }
 
-    fn searching_project(&self) -> bool {
-        self.state.tree_visible && self.sidebar == SidebarTab::Search
+    pub(super) fn searching_project(&self) -> bool {
+        self.focus_mode.is_none() && self.state.tree_visible && self.sidebar == SidebarTab::Search
     }
 
     fn find_in_text(
@@ -116,7 +95,8 @@ impl Workspace {
             if !self.searching_project() {
                 return None;
             }
-            let selected = pane.read(cx).selection(cx).is_some_and(|s| !s.is_empty());
+            let selected = pane.read(cx).selection(cx).is_some_and(|s| !s.is_empty())
+                || pane.read(cx).viewer().is_some() && pane.read(cx).selected_phrase(cx).is_some();
             let query = self.search.read(cx).query_input().read(cx);
             let typing = query.focus_handle(cx).is_focused(window);
             let asked = query.value().to_string();
@@ -186,7 +166,8 @@ impl Workspace {
     }
 
     pub(super) fn find_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_in(SearchScope::Project, None, None, window, cx);
+        let (words, opts) = Self::leave_bar(self.active_pane(), window, cx);
+        self.search_in(words, opts, window, cx);
     }
 
     pub fn show_sidebar(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -199,13 +180,12 @@ impl Workspace {
             self.state.tree_visible = true;
             self.save_state(cx);
         }
-        if self.sidebar != tab || tab == SidebarTab::Proofread {
+        if standing != Some(tab) || tab == SidebarTab::Proofread {
             self.sidebar = tab;
-            match tab {
-                SidebarTab::Tree => self.tree.read(cx).focus_handle(cx).focus(window, cx),
-                SidebarTab::Collections => self.collections.read(cx).focus_handle(cx).focus(window, cx),
-                SidebarTab::Search => self.search.update(cx, |s, cx| s.open(None, false, window, cx)),
-                SidebarTab::Proofread => self.proofread.read(cx).focus_handle(cx).focus(window, cx),
+            if tab == SidebarTab::Search {
+                self.search.update(cx, |s, cx| s.open(None, false, window, cx));
+            } else {
+                self.sidebar_focus(cx).focus(window, cx);
             }
         }
         cx.notify();
@@ -226,7 +206,14 @@ impl Workspace {
             SearchEvent::Replace { query, fields, items, with } => {
                 self.preview_replace(query, fields.clone(), items, with.clone(), window, cx)
             }
-            SearchEvent::LookInText(words) => self.search_in(SearchScope::Text, Some(words.clone()), None, window, cx),
+            SearchEvent::LookInText(words) => {
+                let pane = self.active_pane().read(cx);
+                let board = pane.is_cards() || pane.is_outline();
+                let words = (!words.is_empty()).then(|| words.clone());
+                if !self.find_in_text(false, words, window, cx) && !board {
+                    self.notices.update(cx, |n, cx| n.text(cx.t("find.no_text"), cx));
+                }
+            }
             SearchEvent::Searched(query) => {
                 let texts = self.search.read(cx).text_scope();
                 for pane in self.panes() {
@@ -264,11 +251,11 @@ impl Workspace {
         if pane.read(cx).shows(item) {
             if let Some(page) = pane.read(cx).web_view().cloned() {
                 if hit.field == Field::Text {
-                    page.update(cx, |v, cx| v.show_match(query, hit, window, cx));
+                    page.update(cx, |v, cx| v.link(query, Some(hit), window, cx));
                 }
             } else if let Some(pdf) = pane.read(cx).pdf_view().cloned() {
                 if hit.field == Field::Text {
-                    pdf.update(cx, |v, cx| v.show_match(query, hit, window, cx));
+                    pdf.update(cx, |v, cx| v.link(query, Some(hit), window, cx));
                 }
             } else {
                 let texts = self.search.read(cx).text_scope();
@@ -282,6 +269,7 @@ impl Workspace {
         }
         let synopsis = hit.field == Field::Synopsis;
         if synopsis {
+            self.leave_for_chrome(window, cx);
             self.inspect_source = InspectSource::Pane;
             self.inspect_result = Some(item.clone());
             if !self.state.inspector_visible {
@@ -438,10 +426,6 @@ impl Workspace {
         }
     }
 
-    /// Makes the replacements the writer confirmed in a preview, each with its
-    /// number of changes. Gives how many changes were made in how many items,
-    /// and says how many items were left alone because they were no longer as
-    /// the preview showed them.
     pub(super) fn replace_confirmed(
         &mut self,
         items: Vec<(Replacement, usize)>,
@@ -449,23 +433,33 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<(usize, usize)> {
         let (items, counts): (Vec<Replacement>, Vec<usize>) = items.into_iter().unzip();
-        let done = match self.project.update(cx, |m, cx| m.replace(&items, cx)) {
-            Ok(done) => done.items,
+        let outcome = match self.project.update(cx, |m, cx| m.replace(&items, cx)) {
+            Ok(outcome) => outcome,
             Err(e) => {
                 self.refused(e, cx);
                 return None;
             }
         };
-        let made: Vec<usize> =
-            items.iter().zip(counts).filter(|(r, _)| done.contains(&r.id)).map(|(_, n)| n).collect();
-        let left = items.len() - made.len();
-        if left > 0 {
-            let msg = cx.t_args("replace.changed", &[("n", &i18n::format_int(left))]);
-            self.notices.update(cx, |n, cx| n.post_with(msg, Vec::new(), NoticeKind::Information, true, None, cx));
+        let done: HashSet<_> = outcome.items.into_iter().collect();
+        let mut made = 0;
+        let mut replaced = 0;
+        for (r, n) in items.iter().zip(counts) {
+            if done.contains(&r.id) {
+                made += n;
+                replaced += 1;
+            }
         }
+        let damaged = outcome.unreadable_comments;
+        let changed = items.len() - replaced - damaged;
+        let lang = cx.lang();
+        let reasons = [("replace.changed", changed), ("replace.unreadable_comments", damaged)]
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(key, count)| lang.t_args(key, &[("n", &i18n::format_int(count))]));
+        self.notices.update(cx, |n, cx| n.skipped_replacements(reasons, cx));
         self.inspector.update(cx, |i, cx| i.snapshots_changed(window, cx));
         self.search.update(cx, |s, cx| s.refresh(cx));
-        (!made.is_empty()).then(|| (made.iter().sum(), made.len()))
+        (replaced > 0).then_some((made, replaced))
     }
 
     fn close_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -479,24 +473,12 @@ impl Workspace {
         let Some(r) = self.replace.take() else { return };
         self.commit_compositions(window, cx);
         let chosen: HashSet<ItemId> = r.preview.read(cx).chosen().iter().map(|it| it.id.clone()).collect();
-        let mut reps = Vec::new();
-        for t in r.texts.into_iter().filter(|t| chosen.contains(&t.id)) {
-            let plan = rsearch::plan_replace(&r.matcher, &t.texts(), &r.fields, &r.with);
-            let mut texts = Vec::new();
-            if let (Some(before), Some(after)) = (t.body, plan.body) {
-                texts.push((TextKind::Body, Text::Body(before), Text::Body(after)));
-            }
-            if let Some(after) = plan.synopsis {
-                texts.push((TextKind::Synopsis, Text::Plain(t.synopsis), Text::Plain(after)));
-            }
-            if let Some(after) = plan.notes {
-                texts.push((TextKind::Notes, Text::Plain(t.notes), Text::Plain(after)));
-            }
-            if plan.title.is_some() || !texts.is_empty() {
-                let title = plan.title.map(|after| (t.title, after));
-                reps.push((Replacement { id: t.id, title, texts }, plan.lines.len()));
-            }
-        }
+        let reps: Vec<_> = r
+            .texts
+            .into_iter()
+            .filter(|t| chosen.contains(&t.id))
+            .filter_map(|t| t.replacement(&r.matcher, &r.fields, &r.with))
+            .collect();
         if !reps.is_empty()
             && let Some((n, items)) = self.replace_confirmed(reps, window, cx)
         {

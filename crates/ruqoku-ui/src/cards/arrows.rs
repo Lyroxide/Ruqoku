@@ -5,11 +5,11 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, Role,
-    SharedString, WeakEntity, Window, canvas, div, point, prelude::*, px,
+    AnyElement, App, AppContext, Context, Focusable, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point,
+    Role, SharedString, WeakEntity, Window, canvas, div, point, prelude::*, px,
 };
 
-use ruqoku_core::cards::{BoardKey, CardArrangement, CardArrow, Rect, contains_point, freeform_connected_group};
+use ruqoku_core::cards::{CardArrangement, CardArrow, Rect, board_key, contains_point, freeform_connected_group};
 use ruqoku_core::project::{CardLinkChange, ItemId};
 use ruqoku_editor::Translate;
 
@@ -59,7 +59,7 @@ impl CardsView {
         if self.board.arrangement != CardArrangement::Freeform {
             return None;
         }
-        BoardKey::for_subject(&self.subject).storage_key()
+        board_key(&self.subject)
     }
 
     pub(super) fn connected_group(&self, target: &ItemId, cx: &App) -> Option<Vec<ItemId>> {
@@ -153,15 +153,14 @@ impl CardsView {
         let label = link.label.clone();
         let hint = cx.t("cards.arrow_label");
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(label));
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_edit(true, window, cx),
-            InputEvent::Blur => this.commit_edit(false, window, cx),
+            InputEvent::Blur if !input.read(cx).focus_handle(cx).is_focused(window) => {
+                this.commit_edit(false, window, cx);
+            }
             _ => {}
         });
-        input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
+        widgets::focus_all(&input, window, cx);
         self.editing = Some(CardEdit::Arrow { arrow, input, _sub: sub });
         cx.notify();
     }

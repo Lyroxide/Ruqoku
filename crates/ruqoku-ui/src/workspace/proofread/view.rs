@@ -475,43 +475,41 @@ impl Panel {
                 tools = tools.child(div().ui_small().text_color(c.muted).pb_1().child(details.join("  ")));
             }
         }
-        if !group.forms().is_empty() || matches!(group.detail, Detail::Spelling { .. }) {
-            let mut choices = Vec::new();
-            if !group.hits.is_empty() {
-                choices.push((Variant::All, cx.t("proofread.all")));
-            }
-            if let Detail::Spelling { same_context, .. } = &group.detail
-                && !same_context.is_empty()
-            {
-                choices.push((
-                    Variant::SameContext,
-                    format!("{} {}", cx.t("proofread.same_context"), format_int(same_context.len())),
-                ));
-            }
-            for (i, form) in group.forms().iter().enumerate() {
-                let label = match &group.detail {
-                    Detail::Ending { .. } if form.text == "た" => cx.t("proofread.other_endings"),
-                    Detail::Ending { .. } => cx.t_args("proofread.ending", &[("ending", &form.text)]),
-                    _ => form.text.clone(),
-                };
-                choices.push((Variant::Form(i), format!("{label} {}", format_int(form.hits.len()))));
-            }
-            if let Detail::Spelling { uncertain, .. } = &group.detail
-                && !uncertain.is_empty()
-            {
-                choices.push((
-                    Variant::Unassigned,
-                    format!("{} {}", cx.t("proofread.uncertain"), format_int(uncertain.len())),
-                ));
-            }
-            if choices.len() > 1 {
-                tools = if choices.len() <= 3 && choices.iter().all(|(_, s)| s.chars().count() <= 9) {
-                    let choices = choices.into_iter().map(|(v, s)| (v, s, true));
-                    tools.child(widgets::wide_choices("proofread-form", choices, variant, cx, Self::variant))
-                } else {
-                    tools.child(widgets::menu_choice("proofread-form", choices, variant, cx, Self::variant))
-                };
-            }
+        let mut choices = Vec::new();
+        if let Detail::Spelling { same_context, .. } = &group.detail
+            && !same_context.is_empty()
+        {
+            choices.push((
+                Variant::SameContext,
+                format!("{} {}", cx.t("proofread.same_context"), format_int(same_context.len())),
+            ));
+        }
+        for (i, form) in group.forms().iter().enumerate() {
+            let label = match &group.detail {
+                Detail::Ending { .. } if form.text == "た" => cx.t("proofread.other_endings"),
+                Detail::Ending { .. } => cx.t_args("proofread.ending", &[("ending", &form.text)]),
+                _ => form.text.clone(),
+            };
+            choices.push((Variant::Form(i), format!("{label} {}", format_int(form.hits.len()))));
+        }
+        if let Detail::Spelling { uncertain, .. } = &group.detail
+            && !uncertain.is_empty()
+        {
+            choices.push((
+                Variant::Unassigned,
+                format!("{} {}", cx.t("proofread.uncertain"), format_int(uncertain.len())),
+            ));
+        }
+        if !choices.is_empty() && !group.hits.is_empty() {
+            choices.insert(0, (Variant::All, cx.t("proofread.all")));
+        }
+        if choices.len() > 1 {
+            tools = if choices.len() <= 3 && choices.iter().all(|(_, s)| s.chars().count() <= 9) {
+                let choices = choices.into_iter().map(|(v, s)| (v, s, true));
+                tools.child(widgets::wide_choices("proofread-form", choices, variant, cx, Self::variant))
+            } else {
+                tools.child(widgets::menu_choice("proofread-form", choices, variant, cx, Self::variant))
+            };
         }
         let nav = |id, icon, tip, to: Option<usize>| {
             widgets::mini_icon(id)

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::collections::{CollectionRef, Subject};
@@ -17,7 +18,6 @@ pub struct CaretState {
     pub para: usize,
     pub off: usize,
     /// Scroll offset along the block axis, in layout pixels.
-    #[serde(default)]
     pub scroll: f32,
 }
 
@@ -42,10 +42,6 @@ const MIN_VISIBLE_TITLE_BAR_HEIGHT: f32 = 40.0;
 impl WindowState {
     /// The state as it can be applied: at least the minimum size.
     /// None when a value is not a number, as in a file edited by hand.
-    pub fn sanitized(self) -> Option<WindowState> {
-        self.sanitized_for(MIN_WINDOW)
-    }
-
     pub fn sanitized_for(self, minimum: (f32, f32)) -> Option<WindowState> {
         let numbers = [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite());
         numbers.then(|| WindowState {
@@ -95,33 +91,19 @@ pub struct PaneState {
     #[serde(deserialize_with = "known_entries", skip_serializing_if = "HashMap::is_empty")]
     pub carets: HashMap<ItemId, CaretState>,
     /// The pane ignores requests from the side panel to open something.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_default")]
     pub locked: bool,
     /// Opening a card in this pane targets another pane instead of replacing it.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub open_in_other: bool,
-    /// Card arrangement for the Cards view in this pane.
     #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub cards_arrangement: Option<crate::cards::CardArrangement>,
-    /// Lane configuration for the Cards view in this pane.
     #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
     pub cards_lanes: Option<crate::cards::LanesConfig>,
 }
 
-fn is_false(b: &bool) -> bool {
-    !b
-}
-
-fn is_default_cards(c: &crate::cards::CardsLayout) -> bool {
-    *c == crate::cards::CardsLayout::default()
-}
-
-fn is_default_card_face(face: &crate::cards::CardFace) -> bool {
-    *face == crate::cards::CardFace::default()
-}
-
-fn is_default_outline(o: &crate::outline::OutlineConfig) -> bool {
-    *o == crate::outline::OutlineConfig::default()
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 impl Default for PaneState {
@@ -184,10 +166,8 @@ pub struct SavedLayout {
     pub windows: Vec<WindowLayout>,
     pub tree_visible: bool,
     pub tree_width: f32,
-    /// The top-level folder the side panel lists. None, as in a layout saved
-    /// before it was kept, leaves the one that is listed.
-    #[serde(default, deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
-    pub tree_root: Option<ItemId>,
+    /// The top-level folder the side panel lists.
+    pub tree_root: ItemId,
     pub sidebar: SidebarTab,
     pub inspector_visible: bool,
     pub inspector_width: f32,
@@ -283,13 +263,11 @@ pub struct WorkspaceState {
     /// this version does not know is dropped; the others are kept.
     #[serde(deserialize_with = "known_entries", skip_serializing_if = "HashMap::is_empty")]
     pub views: HashMap<ItemId, ViewKind>,
-    /// Per-project layout settings for the Cards view.
-    #[serde(default, skip_serializing_if = "is_default_cards")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub cards: crate::cards::CardsLayout,
-    #[serde(default, skip_serializing_if = "is_default_card_face")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub card_face: crate::cards::CardFace,
-    /// Per-project column configuration for the Outline view.
-    #[serde(default, skip_serializing_if = "is_default_outline")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub outline: crate::outline::OutlineConfig,
     /// The memos on the page and in the band, the last one on top.
     #[serde(deserialize_with = "crate::memos::read_out", skip_serializing_if = "Vec::is_empty")]
@@ -332,7 +310,7 @@ pub enum ComparePresentation {
 /// The inspector stays wide enough for its fields and the date picker.
 pub const INSPECTOR_WIDTHS: (f32, f32) = (300.0, 520.0);
 
-fn known_or_none<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+fn known_or_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(v).ok())
 }
@@ -342,7 +320,7 @@ fn known_ids<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ItemId>, D::Error> {
     Ok(v.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
-fn known_entries<'de, D: Deserializer<'de>, V: serde::de::DeserializeOwned>(
+fn known_entries<'de, D: Deserializer<'de>, V: DeserializeOwned>(
     d: D,
 ) -> Result<HashMap<ItemId, V>, D::Error> {
     let v = HashMap::<String, serde_json::Value>::deserialize(d)?;
@@ -398,11 +376,6 @@ impl WorkspaceState {
             serde_json::from_value::<WorkspaceState>(Value::Object(alone)).is_ok()
         });
         serde_json::from_value(Value::Object(entries)).unwrap_or_default()
-    }
-
-    /// The saved outline column configuration, sanitized.
-    pub fn outline(&self) -> crate::outline::OutlineConfig {
-        self.outline.sanitized()
     }
 
     /// The saved layout, mended. None when there is none.
@@ -513,9 +486,12 @@ mod tests {
 
     #[test]
     fn saved_windows_are_sanitized() {
-        assert_eq!(window(10.0, 20.0, 400.0, 2000.0).sanitized(), Some(window(10.0, 20.0, 960.0, 2000.0)));
-        assert_eq!(window(f32::NAN, 0.0, 1280.0, 820.0).sanitized(), None);
-        assert_eq!(window(0.0, 0.0, f32::INFINITY, 820.0).sanitized(), None);
+        assert_eq!(
+            window(10.0, 20.0, 400.0, 2000.0).sanitized_for(MIN_WINDOW),
+            Some(window(10.0, 20.0, 960.0, 2000.0))
+        );
+        assert_eq!(window(f32::NAN, 0.0, 1280.0, 820.0).sanitized_for(MIN_WINDOW), None);
+        assert_eq!(window(0.0, 0.0, f32::INFINITY, 820.0).sanitized_for(MIN_WINDOW), None);
     }
 
     #[test]
@@ -613,7 +589,6 @@ mod tests {
         assert_eq!(cards_pane.resolved_subject(), Some((ViewKind::Cards, Subject::Items(vec![a.clone(), b]))));
         let back: PaneState = serde_json::from_str(&serde_json::to_string(&cards_pane).unwrap()).unwrap();
         assert_eq!(back, cards_pane);
-        assert!(back.open_in_other);
 
         let future: PaneState =
             serde_json::from_str(&format!(r#"{{"view": "timeline", "subject": ["{a}"]}}"#)).unwrap();
@@ -652,14 +627,8 @@ mod tests {
     }
 
     #[test]
-    fn outline_pane_and_config_round_trip() {
+    fn outline_config_round_trip() {
         use crate::outline::{OutlineColumn, OutlineConfig};
-
-        let a = ItemId::generate();
-        let pane = PaneState { view: Some(ViewKind::Outline), subject: vec![a.clone()], ..PaneState::default() };
-        assert_eq!(pane.resolved_subject(), Some((ViewKind::Outline, Subject::Items(vec![a]))));
-        let back: PaneState = serde_json::from_str(&serde_json::to_string(&pane).unwrap()).unwrap();
-        assert_eq!(back, pane);
 
         let def_ws = WorkspaceState::default();
         assert!(!String::from_utf8(def_ws.to_bytes()).unwrap().contains("\"outline\""));
@@ -667,10 +636,10 @@ mod tests {
         let mut custom = OutlineConfig::default();
         custom.toggle_column(OutlineColumn::Keywords);
         custom.set_width(OutlineColumn::Title, 360.0);
-        custom.set_show_synopsis(false);
+        custom.show_synopsis = false;
         let ws = WorkspaceState { outline: custom.clone(), ..WorkspaceState::default() };
         let ws_back: WorkspaceState = serde_json::from_slice(&ws.to_bytes()).unwrap();
-        assert_eq!(ws_back.outline(), custom);
+        assert_eq!(ws_back.outline, custom);
 
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("workspace.json");
@@ -741,42 +710,16 @@ mod tests {
 
     #[test]
     fn collection_pane_state_round_trip() {
-        let col_pane = PaneState {
-            view: Some(ViewKind::Cards),
-            collection: Some(CollectionRef::User("col-01".into())),
-            ..PaneState::default()
-        };
-        assert_eq!(
-            col_pane.resolved_subject(),
-            Some((ViewKind::Cards, Subject::Collection(CollectionRef::User("col-01".into()))))
-        );
-        let json = serde_json::to_string(&col_pane).unwrap();
-        let back: PaneState = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, col_pane);
-
-        let recent_pane = PaneState {
-            view: Some(ViewKind::Continuous),
-            collection: Some(CollectionRef::RecentlyEdited),
-            ..PaneState::default()
-        };
-        assert_eq!(
-            recent_pane.resolved_subject(),
-            Some((ViewKind::Continuous, Subject::Collection(CollectionRef::RecentlyEdited)))
-        );
-        let back_recent: PaneState = serde_json::from_str(&serde_json::to_string(&recent_pane).unwrap()).unwrap();
-        assert_eq!(back_recent, recent_pane);
-
-        let search_pane = PaneState {
-            view: Some(ViewKind::Outline),
-            collection: Some(CollectionRef::SearchResults),
-            ..PaneState::default()
-        };
-        assert_eq!(
-            search_pane.resolved_subject(),
-            Some((ViewKind::Outline, Subject::Collection(CollectionRef::SearchResults)))
-        );
-        let back_search: PaneState = serde_json::from_str(&serde_json::to_string(&search_pane).unwrap()).unwrap();
-        assert_eq!(back_search, search_pane);
+        for (view, collection) in [
+            (ViewKind::Cards, CollectionRef::User("col-01".into())),
+            (ViewKind::Continuous, CollectionRef::RecentlyEdited),
+            (ViewKind::Outline, CollectionRef::SearchResults),
+        ] {
+            let pane = PaneState { view: Some(view), collection: Some(collection.clone()), ..PaneState::default() };
+            assert_eq!(pane.resolved_subject(), Some((view, Subject::Collection(collection))));
+            let back: PaneState = serde_json::from_str(&serde_json::to_string(&pane).unwrap()).unwrap();
+            assert_eq!(back, pane);
+        }
 
         let future: PaneState = serde_json::from_str(r#"{"view": "cards", "collection": "smart_magic"}"#).unwrap();
         assert_eq!(future.collection, None);

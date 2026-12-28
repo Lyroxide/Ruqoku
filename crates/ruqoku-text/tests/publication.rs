@@ -11,7 +11,7 @@ use ruqoku_text::{Engine, FontRegistry};
 
 fn setter() -> Typesetter {
     let fonts = Arc::new(FontRegistry::bundled().unwrap());
-    let chain = fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), None, 400);
+    let chain = fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), 400);
     Typesetter { engine: Arc::new(Engine::new(fonts)), chain, strictness: Strictness::Strict, hanging: true }
 }
 

@@ -31,7 +31,9 @@ cargo test --workspace               # everything, and links target/debug/ruqoku
 cargo build --release --locked       # the app, optimised
 ```
 
-`cargo bench -p ruqoku-core` times search and compare, `cargo bench -p ruqoku-text` times layout, typing and making a book, and `cargo bench --workspace --bench continuous` times scrolling the Continuous view.
+Run `cargo bench -p ruqoku-core --bench search --bench compare` for search and comparison, `cargo bench -p ruqoku-text --bench budgets` for layout and typing, and `cargo bench --workspace --bench continuous` for scrolling the Continuous view.
+
+The `stress` benches in core and text and the `publish` bench in text need the sample project made by `scripts/stress-project.py --corpus /path/to/aozora-epubs`. The default output is `/tmp/ruqoku-stress/project`. To use another directory, pass a new or empty folder with `--out` and set `RUQOKU_STRESS_PROJECT` to that folder when running the benches.
 
 [AGENTS.md](AGENTS.md) has more on builds and on trying the app with `scripts/app`.
 

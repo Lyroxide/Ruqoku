@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_kit::{App, Context, Pixels, Point, Window, point, px};
+use gpui_kit::{Action, App, Context, Div, Pixels, Point, Stateful, Window, point, prelude::*, px};
 
 use ruqoku_core::doc::Pos;
 use ruqoku_core::project::WritingMode;
@@ -185,6 +185,15 @@ impl EditorView {
     }
 
     pub(super) fn hit(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<(DocPos, Affinity)> {
+        self.hit_text(pos, false, cx)
+    }
+
+    pub(super) fn hit_text(
+        &mut self,
+        pos: Point<Pixels>,
+        word: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<(DocPos, Affinity)> {
         let g = self.geom.clone()?;
         self.sync(cx);
         let (inline, block) = self.text_under(pos, &g);
@@ -195,7 +204,11 @@ impl EditorView {
                 let l = self.layout_of(src, i, cx)?;
                 let block = block - self.rows.start(row);
                 let line = ((block / g.style.pitch).max(0.0) as usize).min(l.line_count() - 1);
-                let (off, aff) = l.hit_line(line, inline, Some(block + g.half_gap()));
+                let (off, aff) = if word {
+                    (l.cluster_at(line, inline, block + g.half_gap()), Affinity::Downstream)
+                } else {
+                    l.hit_line(line, inline, Some(block + g.half_gap()))
+                };
                 Some((DocPos::new(src, Pos::new(i, off.min(self.para_len(src, i, cx)))), aff))
             }
         }
@@ -220,14 +233,14 @@ impl EditorView {
         l.ruby_at(inline, block - self.rows.start(row) + g.lift).map(|span| RubyHit { src, para: i, span })
     }
 
-    pub(super) fn anchor_for(&mut self, p: DocPos, cx: &mut Context<Self>) -> Point<Pixels> {
+    pub(super) fn anchor_for(&mut self, p: DocPos, width: f32, cx: &mut Context<Self>) -> Point<Pixels> {
         let Some(g) = self.geom.clone() else { return point(px(0.0), px(0.0)) };
         let Some(l) = self.layout_of(p.src, p.pos.para, cx) else { return point(px(0.0), px(0.0)) };
         let c = l.caret(p.pos.off, Affinity::Upstream);
         let pb = self.rows.start(self.rows.para_row(p.src, p.pos.para));
         match self.mode {
             WritingMode::Horizontal => g.point(c.inline, pb + c.block1 + 6.0, self.scroll),
-            WritingMode::Vertical => g.point(c.inline, pb + c.block1 + 6.0, self.scroll) - point(px(260.0), px(0.0)),
+            WritingMode::Vertical => g.point(c.inline, pb + c.block1 + 6.0, self.scroll) - point(px(width), px(0.0)),
         }
     }
 
@@ -242,19 +255,19 @@ impl EditorView {
             return;
         }
         self.sync(cx);
-        if !keep_goal {
-            self.goal = None;
-        }
         let head = self.sel.head;
         let (p, aff) = f(self, head, cx);
         let sel = if extend { ViewSelection::new(self.sel.anchor, p) } else { ViewSelection::caret(p) };
+        let goal = self.goal;
         self.change_selection(sel, aff, cx);
+        if keep_goal {
+            self.goal = goal;
+        }
     }
 
     fn mv_char(&mut self, extend: bool, forward: bool, cx: &mut Context<Self>) {
         if !extend && !self.sel.is_empty() {
             let p = if forward { self.sel.end() } else { self.sel.start() };
-            self.goal = None;
             self.change_selection(ViewSelection::caret(p), Affinity::Downstream, cx);
             return;
         }
@@ -281,90 +294,56 @@ impl EditorView {
         }
     }
 
-    pub(super) fn prev_char_a(&mut self, _: &PrevChar, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv_char(false, false, cx);
+    pub(super) fn on_moves(root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        fn pair<A: Action, B: Action>(
+            root: Stateful<Div>,
+            cx: &mut Context<EditorView>,
+            go: fn(&mut EditorView, bool, &mut Context<EditorView>),
+        ) -> Stateful<Div> {
+            root.on_action(cx.listener(move |v, _: &A, _, cx| go(v, false, cx)))
+                .on_action(cx.listener(move |v, _: &B, _, cx| go(v, true, cx)))
+        }
+        let root = pair::<PrevChar, SelectPrevChar>(root, cx, |v, extend, cx| v.mv_char(extend, false, cx));
+        let root = pair::<NextChar, SelectNextChar>(root, cx, |v, extend, cx| v.mv_char(extend, true, cx));
+        let root = pair::<PrevLine, SelectPrevLine>(root, cx, |v, extend, cx| {
+            v.mv(extend, |v, p, cx| v.line_move(p, -1, cx), true, cx)
+        });
+        let root = pair::<NextLine, SelectNextLine>(root, cx, |v, extend, cx| {
+            v.mv(extend, |v, p, cx| v.line_move(p, 1, cx), true, cx)
+        });
+        let root = pair::<PrevWord, SelectPrevWord>(root, cx, |v, extend, cx| {
+            v.mv(extend, |v, p, cx| (v.prev_word(p, cx), Affinity::Downstream), false, cx)
+        });
+        let root = pair::<NextWord, SelectNextWord>(root, cx, |v, extend, cx| {
+            v.mv(extend, |v, p, cx| (v.next_word(p, cx), Affinity::Downstream), false, cx)
+        });
+        let root = pair::<PrevPara, SelectPrevPara>(root, cx, |v, extend, cx| {
+            v.mv(extend, |v, p, cx| (v.para_step(p, false, cx), Affinity::Downstream), false, cx)
+        });
+        let root = pair::<NextPara, SelectNextPara>(root, cx, |v, extend, cx| {
+            v.mv(extend, |v, p, cx| (v.para_step(p, true, cx), Affinity::Downstream), false, cx)
+        });
+        let root = pair::<LineStart, SelectLineStart>(root, cx, |v, extend, cx| {
+            v.mv(extend, |v, p, cx| v.line_edge(p, false, cx), false, cx)
+        });
+        let root = pair::<LineEnd, SelectLineEnd>(root, cx, |v, extend, cx| {
+            v.mv(extend, |v, p, cx| v.line_edge(p, true, cx), false, cx)
+        });
+        let root = pair::<DocStart, SelectDocStart>(root, cx, |v, extend, cx| {
+            v.mv(extend, |_, _, _| (DocPos::default(), Affinity::Downstream), false, cx)
+        });
+        let root = pair::<DocEnd, SelectDocEnd>(root, cx, |v, extend, cx| {
+            v.mv(extend, |v, _, cx| (v.view_end(cx), Affinity::Downstream), false, cx)
+        });
+        let root = pair::<PageBack, SelectPageBack>(root, cx, |v, extend, cx| {
+            v.mv(extend, |v, p, cx| v.page_move(p, -1.0, cx), true, cx)
+        });
+        let root = pair::<PageForward, SelectPageForward>(root, cx, |v, extend, cx| {
+            v.mv(extend, |v, p, cx| v.page_move(p, 1.0, cx), true, cx)
+        });
+        root
     }
-    pub(super) fn next_char_a(&mut self, _: &NextChar, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv_char(false, true, cx);
-    }
-    pub(super) fn sel_prev_char(&mut self, _: &SelectPrevChar, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv_char(true, false, cx);
-    }
-    pub(super) fn sel_next_char(&mut self, _: &SelectNextChar, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv_char(true, true, cx);
-    }
-    pub(super) fn prev_line(&mut self, _: &PrevLine, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |v, p, cx| v.line_move(p, -1, cx), true, cx);
-    }
-    pub(super) fn next_line(&mut self, _: &NextLine, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |v, p, cx| v.line_move(p, 1, cx), true, cx);
-    }
-    pub(super) fn sel_prev_line(&mut self, _: &SelectPrevLine, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |v, p, cx| v.line_move(p, -1, cx), true, cx);
-    }
-    pub(super) fn sel_next_line(&mut self, _: &SelectNextLine, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |v, p, cx| v.line_move(p, 1, cx), true, cx);
-    }
-    pub(super) fn prev_word_a(&mut self, _: &PrevWord, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |v, p, cx| (v.prev_word(p, cx), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn next_word_a(&mut self, _: &NextWord, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |v, p, cx| (v.next_word(p, cx), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn sel_prev_word(&mut self, _: &SelectPrevWord, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |v, p, cx| (v.prev_word(p, cx), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn sel_next_word(&mut self, _: &SelectNextWord, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |v, p, cx| (v.next_word(p, cx), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn prev_para(&mut self, _: &PrevPara, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |v, p, cx| (v.para_step(p, false, cx), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn next_para(&mut self, _: &NextPara, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |v, p, cx| (v.para_step(p, true, cx), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn sel_prev_para(&mut self, _: &SelectPrevPara, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |v, p, cx| (v.para_step(p, false, cx), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn sel_next_para(&mut self, _: &SelectNextPara, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |v, p, cx| (v.para_step(p, true, cx), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn line_start(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |v, p, cx| v.line_edge(p, false, cx), false, cx);
-    }
-    pub(super) fn line_end(&mut self, _: &LineEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |v, p, cx| v.line_edge(p, true, cx), false, cx);
-    }
-    pub(super) fn sel_line_start(&mut self, _: &SelectLineStart, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |v, p, cx| v.line_edge(p, false, cx), false, cx);
-    }
-    pub(super) fn sel_line_end(&mut self, _: &SelectLineEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |v, p, cx| v.line_edge(p, true, cx), false, cx);
-    }
-    pub(super) fn doc_start(&mut self, _: &DocStart, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |_, _, _| (DocPos::default(), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn doc_end(&mut self, _: &DocEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |v, _, cx| (v.view_end(cx), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn sel_doc_start(&mut self, _: &SelectDocStart, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |_, _, _| (DocPos::default(), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn sel_doc_end(&mut self, _: &SelectDocEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |v, _, cx| (v.view_end(cx), Affinity::Downstream), false, cx);
-    }
-    pub(super) fn page_back(&mut self, _: &PageBack, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |v, p, cx| v.page_move(p, -1.0, cx), true, cx);
-    }
-    pub(super) fn page_forward(&mut self, _: &PageForward, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(false, |v, p, cx| v.page_move(p, 1.0, cx), true, cx);
-    }
-    pub(super) fn sel_page_back(&mut self, _: &SelectPageBack, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |v, p, cx| v.page_move(p, -1.0, cx), true, cx);
-    }
-    pub(super) fn sel_page_forward(&mut self, _: &SelectPageForward, _: &mut Window, cx: &mut Context<Self>) {
-        self.mv(true, |v, p, cx| v.page_move(p, 1.0, cx), true, cx);
-    }
+
     pub(super) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         let end = self.view_end(cx);
         self.change_selection(ViewSelection::new(DocPos::default(), end), Affinity::Downstream, cx);

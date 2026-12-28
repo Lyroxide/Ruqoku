@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::base::POPUP_PRIORITY;
-use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     Action, Anchor, AnyElement, App, AppContext, Bounds, Context, DismissEvent, Div, DragMoveEvent, Entity,
@@ -52,10 +52,16 @@ pub(super) struct Spine {
     tabs: HashMap<ItemId, FocusHandle>,
     lifted: Option<ItemId>,
     gap: Option<(usize, f32)>,
-    renaming: Option<Renaming>,
+    renaming: Option<widgets::TitleEdit>,
     menu: Option<OpenMenu>,
     menu_closed_by_press: Option<Opener>,
     icons: Option<(Entity<IconPicker>, Subscription)>,
+}
+
+impl Spine {
+    fn should_open(&mut self, opener: Opener, event: &gpui_kit::ClickEvent) -> bool {
+        self.menu_closed_by_press.take() != Some(opener) || matches!(event, gpui_kit::ClickEvent::Keyboard(_))
+    }
 }
 
 impl Default for Spine {
@@ -73,12 +79,6 @@ impl Default for Spine {
             icons: None,
         }
     }
-}
-
-struct Renaming {
-    id: ItemId,
-    input: Entity<InputState>,
-    _subs: Vec<Subscription>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,15 +106,11 @@ struct Folder {
 }
 
 fn folders(p: &Project, lang: Lang) -> Vec<Folder> {
-    let m = p.manifest();
-    let roots: Vec<ItemId> = p.roots().into_iter().filter(|r| *r != m.trash).collect();
+    let roots = p.roots_without_trash();
     let items: Vec<&Item> = roots.iter().filter_map(|r| p.item(r)).collect();
     let names: Vec<String> = items.iter().map(|it| display_title(it, lang)).collect();
     let chosen: Vec<Option<ItemIcon>> = items.iter().map(|it| widgets::chosen_icon(it)).collect();
-    let taken = chosen.iter().filter_map(|icon| match icon {
-        Some(ItemIcon::Stamp(c)) => Some(*c),
-        _ => None,
-    });
+    let taken = items.iter().filter_map(|it| it.stamp());
     let bare = names.iter().zip(&chosen).filter(|(_, icon)| icon.is_none()).map(|(name, _)| name.as_str());
     let mut stamps = stamps(bare, taken).into_iter();
     let icons: Vec<ItemIcon> =
@@ -184,7 +180,6 @@ impl Workspace {
 
     fn nudge_folder(&mut self, id: &ItemId, nudge: Nudge, cx: &mut Context<Self>) {
         self.tree.update(cx, |t, cx| t.nudge_item(id, nudge, cx));
-        cx.notify();
     }
 
     pub(super) fn focused_folder_tab(&self, window: &Window) -> Option<ItemId> {
@@ -199,7 +194,6 @@ impl Workspace {
         let to = if down { shown.get(at + 1) } else { at.checked_sub(1).and_then(|i| shown.get(i)) };
         if let Some(tab) = to.and_then(|id| self.spine.tabs.get(id)) {
             tab.focus(window, cx);
-            cx.notify();
         }
     }
 
@@ -243,29 +237,25 @@ impl Workspace {
             return;
         }
         let Some(title) = p.item(id).map(|it| it.title.clone()) else { return };
-        let placeholder = cx.t("item.untitled");
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(title));
-        let subs = vec![cx.subscribe_in(&input, window, |ws: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+        let edit = widgets::TitleEdit::new(id.clone(), title, window, cx, |ws, _, ev, window, cx| match ev {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { .. } => ws.end_rename(true, true, window, cx),
             InputEvent::Blur => ws.finish_folder_rename(window, cx),
             _ => {}
-        })];
-        input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
         });
-        self.spine.renaming = Some(Renaming { id: id.clone(), input, _subs: subs });
+        self.spine.renaming = Some(edit);
         cx.notify();
     }
 
     fn end_rename(&mut self, keep: bool, by_key: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = self.spine.renaming.take() else { return };
-        let name = r.input.read(cx).value().trim().to_string();
-        if keep && !name.is_empty() {
-            self.tree.update(cx, |t, cx| t.rename(&r.id, &name, cx));
+        if keep
+            && !r.input.read(cx).value().trim().is_empty()
+            && let Err(e) = r.commit(&self.project, cx)
+        {
+            self.refused(e, cx);
         }
-        if by_key && let Some(tab) = self.spine.tabs.get(&r.id) {
+        if by_key && let Some(tab) = self.spine.tabs.get(&r.item) {
             tab.focus(window, cx);
         }
         cx.notify();
@@ -390,7 +380,7 @@ impl Workspace {
         let writing = self.active_pane().read(cx).item().and_then(|id| p.root_of(id));
         let mut folders = folders(p, lang);
         if let Some(r) = &self.spine.renaming
-            && let Some(f) = folders.iter_mut().find(|f| f.id == r.id)
+            && let Some(f) = folders.iter_mut().find(|f| f.id == r.item)
         {
             let typed = r.input.read(cx).value();
             if !typed.trim().is_empty() {
@@ -414,7 +404,7 @@ impl Workspace {
                 || listed.as_ref() == id
                 || writing.as_ref() == id
                 || self.spine.lifted.as_ref() == id
-                || self.spine.renaming.as_ref().is_some_and(|r| r.id == f.id)
+                || self.spine.renaming.as_ref().is_some_and(|r| r.item == f.id)
                 || self.spine.tabs.get(&f.id).is_some_and(|tab| tab.is_focused(window))
         };
         let wanted = fit::Wanted {
@@ -469,8 +459,8 @@ impl Workspace {
                     window.prevent_default();
                     ws.spine.menu_closed_by_press = ws.spine.menu.as_ref().map(|m| m.from);
                 }))
-                .on_click(cx.listener(move |ws, _, window, cx| {
-                    if ws.spine.menu_closed_by_press.take() != Some(Opener::Rest) {
+                .on_click(cx.listener(move |ws, event, window, cx| {
+                    if ws.spine.should_open(Opener::Rest, event) {
                         ws.open_rest(hidden.clone(), y, right, window, cx);
                     }
                 }))
@@ -590,19 +580,12 @@ impl Workspace {
     }
 
     fn probe(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (at, rest, view) = (self.spine.at.clone(), self.spine.rest.clone(), cx.entity_id());
-        canvas(
-            move |bounds, window, _| {
-                at.set(bounds);
-                let now = (window.viewport_size().height - bounds.size.height).as_f32();
-                if (now - rest.replace(now)).abs() > 0.5 {
-                    window.on_next_frame(move |_, cx| cx.notify(view));
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0()
+        let (at, rest) = (self.spine.at.clone(), self.spine.rest.clone());
+        widgets::measure(cx.entity_id(), move |bounds, window| {
+            at.set(bounds);
+            let now = (window.viewport_size().height - bounds.size.height).as_f32();
+            (now - rest.replace(now)).abs() > 0.5
+        })
     }
 
     pub(super) fn carries_folder(&self) -> bool {
@@ -684,8 +667,8 @@ impl Workspace {
                 window.prevent_default();
                 ws.spine.menu_closed_by_press = ws.spine.menu.as_ref().map(|m| m.from);
             }))
-            .on_click(cx.listener(move |ws, _, window, cx| {
-                if ws.spine.menu_closed_by_press.take() != Some(Opener::Title) {
+            .on_click(cx.listener(move |ws, event, window, cx| {
+                if ws.spine.should_open(Opener::Title, event) {
                     ws.open_project_menu(right, window, cx);
                 }
             }))
@@ -704,9 +687,9 @@ impl Workspace {
         let c = &chrome(cx);
         let Folder { id, name, icon, .. } = folder;
         let lifted = self.spine.lifted.as_ref();
-        let renaming = self.spine.renaming.as_ref().filter(|r| r.id == id);
+        let renaming = self.spine.renaming.as_ref().filter(|r| r.item == id);
         let selector = SharedString::from(format!("spine-{id}"));
-        let dragged = DraggedItems::new(vec![id.clone()], name.clone());
+        let dragged = DraggedItems::new(vec![id.clone()], self.project.read(cx).project(), cx.lang());
         let weak = cx.weak_entity();
         let held = c.landing();
         let act = |f: fn(&mut Workspace, &ItemId, &mut Window, &mut Context<Workspace>)| {
@@ -761,14 +744,8 @@ impl Workspace {
             .on_action(cx.listener(move |ws, _: &TreeDown, window, cx| next(ws, window, cx)))
             .on_action(cx.listener(move |ws, _: &TreeRename, window, cx| rename(ws, window, cx)))
             .on_action(cx.listener(move |ws, _: &TreeOpen, window, cx| by_key(ws, window, cx)))
-            .on_action(cx.listener(|ws, _: &TreeUndo, _, cx| {
-                ws.tree.update(cx, |t, cx| t.step_back(false, cx));
-                cx.notify();
-            }))
-            .on_action(cx.listener(|ws, _: &TreeRedo, _, cx| {
-                ws.tree.update(cx, |t, cx| t.step_back(true, cx));
-                cx.notify();
-            }))
+            .on_action(cx.listener(|ws, _: &TreeUndo, _, cx| ws.tree.update(cx, |t, cx| t.step_back(false, cx))))
+            .on_action(cx.listener(|ws, _: &TreeRedo, _, cx| ws.tree.update(cx, |t, cx| t.step_back(true, cx))))
             .on_any_mouse_down(widgets::keep_focus_on_press)
             .on_click(cx.listener(move |ws, _, window, cx| turn(ws, window, cx)))
             .on_drag(dragged, move |d: &DraggedItems, _, _, cx| {
@@ -833,11 +810,9 @@ fn open_menu(
         });
         menu.focus_handle(cx).focus(window, cx);
         ws.update(cx, |ws, cx| {
-            let _sub = cx.subscribe(&menu, |ws: &mut Workspace, menu, _: &DismissEvent, cx| {
-                if ws.spine.menu.as_ref().is_some_and(|m| m.menu == menu) {
-                    ws.spine.menu = None;
-                    cx.notify();
-                }
+            let _sub = cx.subscribe(&menu, |ws: &mut Workspace, _, _: &DismissEvent, cx| {
+                ws.spine.menu = None;
+                cx.notify();
             });
             ws.spine.menu = Some(OpenMenu { from, menu, at, anchor, back, _sub });
             cx.notify();
@@ -857,15 +832,9 @@ fn folder_menu(
         let ws = this.read(cx);
         (ws.tree.downgrade(), ws.focus.clone())
     };
-    let on_workspace = |f: fn(&mut Workspace, &ItemId, &mut Window, &mut Context<Workspace>)| {
-        let (ws, id) = (ws.clone(), id.clone());
-        Rc::new(move |window: &mut Window, cx: &mut App| {
-            let _ = ws.update(cx, |ws, cx| f(ws, &id, window, cx));
-        })
-    };
     let on_spine = OnSpine {
-        open: on_workspace(|ws, id, window, cx| ws.show_folder(id, window, cx)),
-        rename: on_workspace(|ws, id, window, cx| ws.rename_folder(id, window, cx)),
+        open: crate::workspace::on_item(ws, id, Workspace::show_folder),
+        rename: crate::workspace::on_item(ws, id, Workspace::rename_folder),
         focus,
     };
     as_icons(context_menu(&tree, id, Some(&on_spine), menu, window, cx).separator(), cx)

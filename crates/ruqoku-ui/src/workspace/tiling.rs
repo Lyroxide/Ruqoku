@@ -121,7 +121,6 @@ impl Workspace {
                 }
             }))
             .on_drop(cx.listener(|ws, drag: &DraggedPane, window, cx| {
-                ws.tile_preview = None;
                 match ws.tile_at(Some(drag.0), window.mouse_position(), cx) {
                     Some(Tile::Duplicate(i, edge)) => ws.split(i, edge, window, cx),
                     Some(Tile::Move(from, to, edge)) => ws.move_tile(from, to, edge, window, cx),
@@ -129,14 +128,13 @@ impl Workspace {
                 }
             }))
             .on_drop(cx.listener(|ws, drag: &DraggedItems, window, cx| {
-                ws.tile_preview = None;
                 let Some(Tile::Open(i, edge)) = ws.tile_at(None, window.mouse_position(), cx) else { return };
                 let project = ws.project.read(cx).project();
                 if !drag.items.iter().any(|id| project.opens_in_pane(id)) {
                     return;
                 }
                 let j = match edge {
-                    Some(dir) => ws.insert_pane(i, dir, &PaneState::default(), false, window, cx),
+                    Some(dir) => ws.insert_pane(i, dir, &PaneState::default(), window, cx),
                     None => Some(i),
                 };
                 if let Some(pane) = j.and_then(|j| ws.pane_at(j)) {

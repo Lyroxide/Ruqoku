@@ -10,9 +10,6 @@ const HIRAGANA_END: u32 = 0x3093;
 const KATAKANA_START: u32 = 0x30A1;
 const KATAKANA_END: u32 = 0x30F6;
 
-/// Quick probes checked first so non-Japanese fonts reject in nanoseconds.
-const FAST_PROBES: [u32; 6] = [0x3042, 0x30A2, 0x4E9C, 0x6F22, 0x8155, 0x3093];
-
 /// All 2,965 JIS X 0208 level-1 kanji code points, sorted ascending.
 pub(crate) const JIS_LEVEL_1: [u16; 2965] = [
     0x4E00, 0x4E01, 0x4E03, 0x4E07, 0x4E08, 0x4E09, 0x4E0A, 0x4E0B, 0x4E0D, 0x4E0E, 0x4E11, 0x4E14,
@@ -269,12 +266,8 @@ fn has_glyph(cmap: &read_fonts::tables::cmap::Cmap<'_>, cp: u32) -> bool {
     cmap.map_codepoint(cp).is_some_and(|g| g.to_u32() != 0)
 }
 
-/// Fast check for whether `font` covers hiragana, katakana, and all 2,965 JIS level-1 kanji.
 pub(crate) fn has_japanese_coverage(font: &FontRef<'_>) -> bool {
     let Ok(cmap) = font.cmap() else { return false };
-    if !FAST_PROBES.iter().all(|&cp| has_glyph(&cmap, cp)) {
-        return false;
-    }
     (HIRAGANA_START..=HIRAGANA_END).all(|cp| has_glyph(&cmap, cp))
         && (KATAKANA_START..=KATAKANA_END).all(|cp| has_glyph(&cmap, cp))
         && JIS_LEVEL_1.iter().all(|&cp| has_glyph(&cmap, u32::from(cp)))

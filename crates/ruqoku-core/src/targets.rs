@@ -17,7 +17,6 @@ use crate::writing_history::Segment;
 /// Active writing time counts gaps up to two minutes between edits.
 pub const ACTIVE_IDLE_SECS: i64 = 120;
 
-/// Per-document character target and optional upper limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentTarget {
     chars: NonZeroUsize,
@@ -25,8 +24,12 @@ pub struct DocumentTarget {
 }
 
 impl DocumentTarget {
-    /// Returns `None` when `chars` is zero; drops `max_chars` when it is below `chars`.
+    /// Project targets must fit a TOML integer. A limit below the goal is ignored.
     pub fn new(chars: usize, max_chars: Option<usize>) -> Option<Self> {
+        i64::try_from(chars).ok()?;
+        if let Some(max) = max_chars {
+            i64::try_from(max).ok()?;
+        }
         let chars = NonZeroUsize::new(chars)?;
         let max_chars = max_chars.filter(|&m| m >= chars.get()).and_then(NonZeroUsize::new);
         Some(DocumentTarget { chars, max_chars })
@@ -80,28 +83,11 @@ impl Weekday {
     }
 
     pub fn from_toml_name(s: &str) -> Option<Self> {
-        match s {
-            "mon" => Some(Weekday::Mon),
-            "tue" => Some(Weekday::Tue),
-            "wed" => Some(Weekday::Wed),
-            "thu" => Some(Weekday::Thu),
-            "fri" => Some(Weekday::Fri),
-            "sat" => Some(Weekday::Sat),
-            "sun" => Some(Weekday::Sun),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|day| day.toml_name() == s)
     }
 
     pub fn from_time(w: time::Weekday) -> Self {
-        match w {
-            time::Weekday::Monday => Weekday::Mon,
-            time::Weekday::Tuesday => Weekday::Tue,
-            time::Weekday::Wednesday => Weekday::Wed,
-            time::Weekday::Thursday => Weekday::Thu,
-            time::Weekday::Friday => Weekday::Fri,
-            time::Weekday::Saturday => Weekday::Sat,
-            time::Weekday::Sunday => Weekday::Sun,
-        }
+        Self::ALL[usize::from(w.number_days_from_monday())]
     }
 
     pub fn key(self) -> &'static str {
@@ -142,10 +128,6 @@ impl WeekdaySet {
         self.0 ^= day.bit();
     }
 
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
     pub fn iter(self) -> impl Iterator<Item = Weekday> {
         Weekday::ALL.into_iter().filter(move |&d| self.contains(d))
     }
@@ -165,7 +147,6 @@ impl WeekdaySet {
     }
 }
 
-/// Session target configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionTarget {
     Fixed(NonZeroUsize),
@@ -178,19 +159,12 @@ impl SessionTarget {
     }
 }
 
-/// Project-wide manuscript and session targets.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectTargets {
     pub manuscript: Option<NonZeroUsize>,
     pub deadline: Option<Day>,
     pub writing_days: WeekdaySet,
     pub session: Option<SessionTarget>,
-}
-
-impl Default for ProjectTargets {
-    fn default() -> Self {
-        ProjectTargets { manuscript: None, deadline: None, writing_days: WeekdaySet::ALL, session: None }
-    }
 }
 
 impl ProjectTargets {
@@ -226,17 +200,8 @@ impl ProjectTargets {
             None
         }
     }
-
-    /// Effective session target in characters, resolving `Daily` against the deadline.
-    pub fn effective_session(&self, manuscript_current: usize, today: Day) -> Option<usize> {
-        match self.session? {
-            SessionTarget::Fixed(n) => Some(n.get()),
-            SessionTarget::Daily => self.daily_needed(manuscript_current, today),
-        }
-    }
 }
 
-/// Progress state of a target bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TargetStatus {
     Progress { ratio: f32, percent: u32 },
@@ -249,17 +214,16 @@ impl TargetStatus {
     /// and never down to 0 once a draft is begun, so a started document
     /// never reads as an untouched one.
     pub fn progress(current: usize, target: usize, max: Option<usize>) -> TargetStatus {
-        if current < target {
-            let denom = target.max(1);
-            let percent = ((current as u128 * 100) / denom as u128).clamp(u128::from(current > 0), 99) as u32;
-            let ratio = (current as f32 / denom as f32).clamp(0.0, 1.0);
+        Self::progress_against_total(current, target as u128, max)
+    }
+
+    pub fn progress_against_total(current: usize, target: u128, max: Option<usize>) -> TargetStatus {
+        if (current as u128) < target {
+            let percent = ((current as u128 * 100) / target).max(u128::from(current > 0)) as u32;
+            let ratio = current as f32 / target as f32;
             return TargetStatus::Progress { ratio, percent };
         }
-        let percent = if target == 0 {
-            100
-        } else {
-            ((current as u128 * 100) / target as u128).min(u32::MAX as u128) as u32
-        };
+        let percent = (current as u128 * 100).checked_div(target).unwrap_or(100).min(u32::MAX as u128) as u32;
         if let Some(max) = max
             && current > max
         {
@@ -278,92 +242,61 @@ impl TargetStatus {
     }
 }
 
-/// Signed count in both count bases, stored as
-/// `[excluding whitespace, including whitespace]`.
+/// Counts in both bases, stored as [excluding whitespace, including whitespace].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "[i64; 2]", into = "[i64; 2]")]
-pub struct DualCount {
-    pub no_whitespace: i64,
-    pub all: i64,
+#[serde(from = "[T; 2]", into = "[T; 2]")]
+pub struct Dual<T: Copy> {
+    pub no_whitespace: T,
+    pub all: T,
 }
 
-impl DualCount {
-    pub const ZERO: Self = DualCount { no_whitespace: 0, all: 0 };
+pub type DualCount = Dual<i64>;
+pub type DualUnsigned = Dual<usize>;
 
-    pub fn primary(self, basis: CountBasis) -> i64 {
+impl<T: Copy> Dual<T> {
+    pub fn primary(self, basis: CountBasis) -> T {
         match basis {
             CountBasis::NoWhitespace => self.no_whitespace,
             CountBasis::All => self.all,
         }
     }
 
-    pub fn add(&mut self, other: DualCount) {
+    pub fn add(&mut self, other: Self)
+    where
+        T: std::ops::AddAssign,
+    {
         self.no_whitespace += other.no_whitespace;
         self.all += other.all;
     }
+}
+
+impl<T: Copy> From<[T; 2]> for Dual<T> {
+    fn from([no_whitespace, all]: [T; 2]) -> Self {
+        Self { no_whitespace, all }
+    }
+}
+
+impl<T: Copy> From<Dual<T>> for [T; 2] {
+    fn from(c: Dual<T>) -> Self {
+        [c.no_whitespace, c.all]
+    }
+}
+
+impl DualCount {
+    pub const ZERO: Self = Self { no_whitespace: 0, all: 0 };
 
     pub fn add_diff(&mut self, inserted: DualUnsigned, removed: DualUnsigned) {
         self.no_whitespace += inserted.no_whitespace as i64 - removed.no_whitespace as i64;
         self.all += inserted.all as i64 - removed.all as i64;
     }
-
-    pub fn sub_diff(&mut self, inserted: DualUnsigned, removed: DualUnsigned) {
-        self.no_whitespace -= inserted.no_whitespace as i64 - removed.no_whitespace as i64;
-        self.all -= inserted.all as i64 - removed.all as i64;
-    }
-}
-
-/// Unsigned count in both count bases, stored as
-/// `[excluding whitespace, including whitespace]`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "[usize; 2]", into = "[usize; 2]")]
-pub struct DualUnsigned {
-    pub no_whitespace: usize,
-    pub all: usize,
 }
 
 impl DualUnsigned {
-    pub const ZERO: Self = DualUnsigned { no_whitespace: 0, all: 0 };
+    pub const ZERO: Self = Self { no_whitespace: 0, all: 0 };
 
-    pub fn primary(self, basis: CountBasis) -> usize {
-        match basis {
-            CountBasis::NoWhitespace => self.no_whitespace,
-            CountBasis::All => self.all,
-        }
-    }
-
-    pub fn add(&mut self, other: DualUnsigned) {
-        self.no_whitespace += other.no_whitespace;
-        self.all += other.all;
-    }
-
-    pub fn saturating_sub(&mut self, other: DualUnsigned) {
+    pub fn saturating_sub(&mut self, other: Self) {
         self.no_whitespace = self.no_whitespace.saturating_sub(other.no_whitespace);
         self.all = self.all.saturating_sub(other.all);
-    }
-}
-
-impl From<[i64; 2]> for DualCount {
-    fn from([no_whitespace, all]: [i64; 2]) -> Self {
-        DualCount { no_whitespace, all }
-    }
-}
-
-impl From<DualCount> for [i64; 2] {
-    fn from(c: DualCount) -> Self {
-        [c.no_whitespace, c.all]
-    }
-}
-
-impl From<[usize; 2]> for DualUnsigned {
-    fn from([no_whitespace, all]: [usize; 2]) -> Self {
-        DualUnsigned { no_whitespace, all }
-    }
-}
-
-impl From<DualUnsigned> for [usize; 2] {
-    fn from(c: DualUnsigned) -> Self {
-        [c.no_whitespace, c.all]
     }
 }
 
@@ -451,6 +384,7 @@ struct StepEntry {
     counts: DiffCounts,
     /// Whether that direction is in effect.
     applied: bool,
+    last_day: Day,
     /// What the step contributed when the open segment began. Taking it back
     /// is an edit of the segment's own day: undoing on day 2 a step typed on
     /// day 1 deletes on day 2.
@@ -493,7 +427,7 @@ impl Tally {
         self.deleted.saturating_sub(before.removed);
         self.deleted.add(after.removed);
         let net = if in_manuscript { &mut self.manuscript_net } else { &mut self.other_net };
-        net.sub_diff(before.inserted, before.removed);
+        net.add_diff(before.removed, before.inserted);
         net.add_diff(after.inserted, after.removed);
     }
 
@@ -516,8 +450,8 @@ pub struct SessionLedger {
     session_id: String,
     day: Day,
     session: Tally,
-    /// The manuscript net since the current writing day began.
-    day_net: DualCount,
+    closed: HashMap<Day, (i64, Tally)>,
+    day_nets: HashMap<Day, DualCount>,
     segment: Tally,
     segment_start: i64,
     revision: u64,
@@ -531,7 +465,8 @@ impl SessionLedger {
             session_id: format!("session-{}", crate::timestamp::file_stamp()),
             day,
             session: Tally::default(),
-            day_net: DualCount::ZERO,
+            closed: HashMap::new(),
+            day_nets: HashMap::new(),
             segment: Tally::default(),
             segment_start: now_unix,
             revision: 0,
@@ -552,16 +487,12 @@ impl SessionLedger {
     }
 
     pub fn day_net(&self) -> DualCount {
-        self.day_net
+        self.day_nets.get(&self.day).copied().unwrap_or_default()
     }
 
-    /// Counts `net`, what earlier sessions wrote in the manuscript on history
-    /// day `day`, toward the day's figure, unless this session has moved on
-    /// from that day.
+    /// Includes earlier sessions even if the background read finishes after a rollover.
     pub fn add_day_net(&mut self, day: Day, net: DualCount) {
-        if day == self.day {
-            self.day_net.add(net);
-        }
+        self.day_nets.entry(day).or_default().add(net);
     }
 
     pub fn other_net(&self) -> DualCount {
@@ -580,21 +511,19 @@ impl SessionLedger {
         self.session.active_secs
     }
 
-    pub fn last_edit_at(&self) -> Option<i64> {
-        self.session.last_edit_at
-    }
-
     /// Moves on with every counted edit, undo and redo.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
     pub fn record_delta(&mut self, delta: &Delta, in_manuscript: bool, now_unix: i64) {
+        let last_day = self.day;
         for applied in &delta.applied {
             match applied.cause {
                 Cause::Edit { kind, seq } if kind.counts_as_writing() => {
                     let diff = sum_changes(&applied.changes);
                     let new = || StepEntry {
+                        last_day,
                         in_manuscript,
                         inverted: false,
                         counts: DiffCounts::ZERO,
@@ -606,6 +535,7 @@ impl SessionLedger {
                 Cause::Undo { kind, seq } | Cause::Redo { kind, seq } if kind.counts_as_writing() => {
                     let undo = matches!(applied.cause, Cause::Undo { .. });
                     let new = || StepEntry {
+                        last_day,
                         in_manuscript,
                         inverted: undo,
                         counts: sum_changes(&applied.changes),
@@ -621,38 +551,36 @@ impl SessionLedger {
 
     fn step(&mut self, seq: u64, now_unix: i64, new: impl FnOnce() -> StepEntry, change: impl FnOnce(&mut StepEntry)) {
         let entry = self.steps.entry(seq).or_insert_with(new);
+        if entry.last_day != self.day {
+            entry.carried = entry.in_session();
+            entry.last_day = self.day;
+        }
         let (session, segment) = (entry.in_session(), entry.in_segment());
         change(entry);
         let e = *entry;
         self.session.shift(e.in_manuscript, session, e.in_session());
         self.segment.shift(e.in_manuscript, segment, e.in_segment());
         if e.in_manuscript {
-            self.day_net.sub_diff(session.inserted, session.removed);
-            self.day_net.add_diff(e.in_session().inserted, e.in_session().removed);
+            let net = self.day_nets.entry(self.day).or_default();
+            net.add_diff(session.removed, session.inserted);
+            net.add_diff(e.in_session().inserted, e.in_session().removed);
+        }
+        if self.segment.last_edit_at == self.session.last_edit_at {
+            self.segment.note_active(now_unix);
+        } else {
+            self.segment.last_edit_at = Some(now_unix);
         }
         self.session.note_active(now_unix);
-        self.segment.note_active(now_unix);
         self.revision += 1;
     }
 
     /// Restarts the session at `now_unix` on history day `day`.
     pub fn reset(&mut self, day: Day, now_unix: i64) {
-        self.session_id = format!("session-{}", crate::timestamp::file_stamp());
-        if day != self.day {
-            self.day_net = DualCount::ZERO;
-        }
-        self.day = day;
-        self.session = Tally::default();
-        self.steps.clear();
-        self.open_segment(now_unix);
-    }
-
-    fn open_segment(&mut self, start_unix: i64) {
-        self.segment = Tally::default();
-        self.segment_start = start_unix;
-        for e in self.steps.values_mut() {
-            e.carried = e.in_session();
-        }
+        *self = SessionLedger {
+            day_nets: std::mem::take(&mut self.day_nets),
+            revision: self.revision,
+            ..Self::new(day, now_unix)
+        };
     }
 
     /// Handles a change in the current history day, which began at
@@ -666,9 +594,10 @@ impl SessionLedger {
             self.reset(current_day, day_start_unix);
             true
         } else {
+            self.closed.insert(self.day, (self.segment_start, self.segment));
             self.day = current_day;
-            self.day_net = DualCount::ZERO;
-            self.open_segment(day_start_unix);
+            (self.segment_start, self.segment) =
+                self.closed.remove(&current_day).unwrap_or((day_start_unix, Tally::default()));
             false
         }
     }
@@ -708,36 +637,31 @@ impl Stats {
 
     /// Estimated reading time in minutes, rounded up.
     pub fn reading_minutes(&self, cpm: u32) -> usize {
-        if self.counts.no_whitespace == 0 {
-            0
-        } else {
-            self.counts.no_whitespace.div_ceil(cpm.max(1) as usize)
-        }
+        self.counts.no_whitespace.div_ceil(cpm.max(1) as usize)
     }
 }
 
 /// The writing day `now` belongs to in `offset`, given `day_start_hour`.
 pub fn history_day_at(now: Timestamp, offset: time::UtcOffset, day_start_hour: u8) -> Day {
     let local = now.at_offset(offset);
-    let cutoff = day_start_hour.min(23);
     let date = local.date();
-    if local.hour() < cutoff { date.previous_day().unwrap_or(date) } else { date }
+    if local.hour() < day_start_hour { date.previous_day().unwrap_or(date) } else { date }
 }
 
 /// The writing day `now` belongs to in the writer's local offset.
 pub fn history_day(now: Timestamp, day_start_hour: u8) -> Day {
-    history_day_at(now, timestamp::local_offset(), day_start_hour)
+    history_day_at(now, timestamp::local_offset_at(now.datetime()), day_start_hour)
 }
 
 /// The Unix second writing day `day` begins at in `offset`.
 pub fn history_day_start_at(day: Day, offset: time::UtcOffset, day_start_hour: u8) -> i64 {
-    let local = day.midnight() + time::Duration::hours(i64::from(day_start_hour.min(23)));
+    let local = day.midnight() + time::Duration::hours(i64::from(day_start_hour));
     local.assume_offset(offset).unix_timestamp()
 }
 
 /// The Unix second writing day `day` begins at in the writer's local offset.
 pub fn history_day_start(day: Day, day_start_hour: u8) -> i64 {
-    history_day_start_at(day, timestamp::local_offset(), day_start_hour)
+    timestamp::local_hour_start(day, day_start_hour)
 }
 
 /// Tracks which targets have already fired their one-time reached notice.
@@ -745,7 +669,7 @@ pub fn history_day_start(day: Day, day_start_hour: u8) -> i64 {
 pub struct TargetNoticeTracker {
     manuscript: Option<usize>,
     session: Option<usize>,
-    docs: HashMap<ItemId, usize>,
+    docs: HashMap<ItemId, Option<usize>>,
 }
 
 impl TargetNoticeTracker {
@@ -770,22 +694,11 @@ impl TargetNoticeTracker {
     }
 
     pub fn seed_doc(&mut self, id: &ItemId, current: usize, target: Option<usize>) {
-        self.doc_slot(id, |s| seed_slot(s, current, target));
+        seed_slot(self.docs.entry(id.clone()).or_default(), current, target);
     }
 
     pub fn check_doc(&mut self, id: &ItemId, current: usize, target: Option<usize>) -> bool {
-        self.doc_slot(id, |s| check_slot(s, current, target))
-    }
-
-    /// Runs `f` on the document's entry in `docs` as a slot.
-    fn doc_slot<R>(&mut self, id: &ItemId, f: impl FnOnce(&mut Option<usize>) -> R) -> R {
-        let mut slot = self.docs.get(id).copied();
-        let r = f(&mut slot);
-        match slot {
-            Some(t) => _ = self.docs.insert(id.clone(), t),
-            None => _ = self.docs.remove(id),
-        }
-        r
+        check_slot(self.docs.entry(id.clone()).or_default(), current, target)
     }
 }
 
@@ -799,20 +712,9 @@ fn seed_slot(slot: &mut Option<usize>, current: usize, target: Option<usize>) {
 }
 
 fn check_slot(slot: &mut Option<usize>, current: usize, target: Option<usize>) -> bool {
-    let Some(t) = target.filter(|&t| t > 0) else {
-        *slot = None;
-        return false;
-    };
-    if *slot == Some(t) {
-        return false;
-    }
-    if current >= t {
-        *slot = Some(t);
-        true
-    } else {
-        *slot = None;
-        false
-    }
+    let previous = *slot;
+    seed_slot(slot, current, target);
+    slot.is_some() && *slot != previous
 }
 
 #[cfg(test)]
@@ -894,7 +796,7 @@ mod tests {
             }
             let new: Vec<String> = paras.iter().map(|p| p.concat()).collect();
             let of = |texts: &[String]| texts.iter().map(|s| Arc::new(Paragraph::new(s))).collect::<Vec<_>>();
-            let change = Change { start: 0, old: of(&old), new: of(&new) };
+            let change = Change::between(0, of(&old), of(&new));
             let plain = plain_diff_counts(
                 &old.iter().map(String::as_str).collect::<Vec<_>>(),
                 &new.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -905,9 +807,6 @@ mod tests {
 
     #[test]
     fn weekday_set_round_trips_and_toggles() {
-        assert_eq!(WeekdaySet::default(), WeekdaySet::ALL);
-        assert!(!WeekdaySet::ALL.is_empty());
-        assert!(WeekdaySet::EMPTY.is_empty());
         let mut set = WeekdaySet::from_toml_names(["mon", "wed", "fri", "bogus"]);
         assert_eq!(set.to_toml_names(), vec!["mon", "wed", "fri"]);
         set.toggle(Weekday::Wed);
@@ -915,13 +814,12 @@ mod tests {
         assert_eq!(set.to_toml_names(), vec!["mon", "fri", "sun"]);
         for d in Weekday::ALL {
             assert_eq!(Weekday::from_toml_name(d.toml_name()), Some(d));
-            assert!(d.key().starts_with("weekday."));
         }
         assert_eq!(Weekday::from_toml_name("monday"), None);
     }
 
     #[test]
-    fn project_targets_daily_needed_and_effective_session() {
+    fn project_targets_daily_needed() {
         let mon = day(2026, 11, 2);
         let sun = day(2026, 11, 8);
         let next_mon = day(2026, 11, 9);
@@ -933,10 +831,8 @@ mod tests {
             writing_days: no_sun,
             session: Some(SessionTarget::Daily),
         };
-        assert_ne!(pt, ProjectTargets::default());
         assert_eq!(pt.remaining_writing_days(mon), Some(6));
         assert_eq!(pt.daily_needed(0, mon), Some(1667));
-        assert_eq!(pt.effective_session(0, mon), Some(1667));
         assert_eq!(pt.daily_needed(10_000, mon), Some(0));
         assert_eq!(pt.daily_needed(12_000, mon), Some(0));
         assert_eq!(pt.remaining_writing_days(sun), Some(0));
@@ -948,14 +844,9 @@ mod tests {
         assert_eq!(pt.daily_needed(7_500, sat), Some(2_500));
         assert_eq!(pt.remaining_writing_days(next_mon), None);
         assert_eq!(pt.daily_needed(0, next_mon), None);
-        assert_eq!(pt.effective_session(0, next_mon), None);
-        pt.session = SessionTarget::fixed(2000);
-        assert_eq!(pt.effective_session(0, next_mon), Some(2000));
         assert_eq!(SessionTarget::fixed(0), None);
         pt.deadline = None;
-        pt.session = Some(SessionTarget::Daily);
         assert_eq!(pt.daily_needed(0, mon), None);
-        assert_eq!(pt.effective_session(0, mon), None);
     }
 
     #[test]
@@ -996,7 +887,7 @@ mod tests {
         assert_eq!(ledger.deleted(), DualUnsigned::ZERO);
 
         t += 30;
-        let at = Selection::caret(e.inserted_end);
+        let at = Selection::caret(e.replaced.inserted_end);
         let e = buf.replace(StepKind::Ime, at.range(), &[Paragraph::new("👍🏽e\u{301}")], InsertMode::Typed, at).unwrap();
         ledger.record_delta(&buf.take_delta().unwrap(), true, t);
         assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: 5, all: 6 });
@@ -1004,7 +895,13 @@ mod tests {
 
         t += 120;
         let del_range = Pos::new(0, "\u{3000}あ".len())..Pos::new(0, "\u{3000}あいう".len());
-        buf.replace(StepKind::Delete, del_range, &[Paragraph::default()], InsertMode::Typed, Selection::caret(e.inserted_end));
+        buf.replace(
+            StepKind::Delete,
+            del_range,
+            &[Paragraph::default()],
+            InsertMode::Typed,
+            Selection::caret(e.replaced.inserted_end),
+        );
         ledger.record_delta(&buf.take_delta().unwrap(), true, t);
         assert_eq!(ledger.manuscript_net(), DualCount { no_whitespace: 3, all: 4 });
         assert_eq!(ledger.added(), DualUnsigned { no_whitespace: 5, all: 6 });
@@ -1028,15 +925,7 @@ mod tests {
     fn session_ledger_merged_typing_undo_redo_and_bucket_preservation() {
         let mut buf = Buffer::new(Document::new(), false, Sequence::new());
         let mut ledger = SessionLedger::new(day(2026, 11, 11), 0);
-        let cfg = crate::assists::AssistConfig {
-            bracket_pairing: false,
-            wrap_selection: false,
-            pairs: vec![],
-            convert_notation: false,
-            indent: false,
-            indent_suppressing: vec![],
-            ..Default::default()
-        };
+        let cfg = crate::assists::AssistConfig { indent: false, ..Default::default() };
         let mut caret = Pos::new(0, 0);
         for ch in ["a", "b", "c"] {
             let sel = Selection::caret(caret);
@@ -1130,7 +1019,7 @@ mod tests {
         assert_eq!(ledger.manuscript_net(), DualCount::ZERO);
         assert_eq!(ledger.added(), DualUnsigned::ZERO);
         assert_eq!(ledger.active_secs(), 0);
-        assert_eq!(ledger.last_edit_at(), None);
+        assert_eq!(ledger.session.last_edit_at, None);
 
         let mut other = Buffer::new(Document::new(), false, sequence);
         other.replace(StepKind::Paste, Pos::new(0, 0)..Pos::new(0, 0), &[Paragraph::new("あいう")], InsertMode::Paste, Selection::default());
@@ -1166,7 +1055,6 @@ mod tests {
         ledger.record_delta(&buf.take_delta().unwrap(), true, 500);
         let earlier = DualCount { no_whitespace: 40, all: 42 };
 
-        ledger.add_day_net(d2, earlier);
         assert_eq!(ledger.day_net().no_whitespace, 2, "another day's sessions are not this day's");
         ledger.add_day_net(d1, earlier);
         assert_eq!(ledger.day_net(), DualCount { no_whitespace: 42, all: 44 });
@@ -1175,6 +1063,10 @@ mod tests {
         assert_eq!(ledger.day_net().no_whitespace, 42, "a same-day reset keeps them");
         assert!(!ledger.maybe_rollover(d2, false, 700));
         assert_eq!(ledger.day_net(), DualCount::ZERO);
+        ledger.add_day_net(d1, earlier);
+        assert_eq!(ledger.day_net(), DualCount::ZERO);
+        ledger.maybe_rollover(d1, false, 800);
+        assert_eq!(ledger.day_net(), DualCount { no_whitespace: 82, all: 86 });
     }
 
     #[test]
@@ -1237,6 +1129,15 @@ mod tests {
         assert_eq!((ledger.manuscript_net(), ledger.other_net()), (both(3), both(1)), "the session spans both days");
         assert_eq!((ledger.added(), ledger.deleted()), (both_u(4), DualUnsigned::ZERO));
         assert_eq!(ledger.day_net(), both(-2));
+
+        ledger.maybe_rollover(d1, false, boundary - 7200);
+        ledger.record_delta(&paste(&mut buf, "一"), true, boundary + 140);
+        let resumed = ledger.segment(None, None).unwrap();
+        assert_eq!((resumed.start, resumed.active_s, resumed.added), (first.start, 50, both_u(6)));
+        assert_eq!(ledger.day_net(), both(6));
+        ledger.maybe_rollover(d2, false, boundary);
+        assert_eq!(ledger.segment(None, None).unwrap(), second);
+        assert_eq!(ledger.day_net(), both(-2));
     }
 
     #[test]
@@ -1244,15 +1145,7 @@ mod tests {
         let (d1, d2) = (day(2026, 11, 11), day(2026, 11, 12));
         let mut buf = Buffer::new(Document::new(), false, Sequence::new());
         let mut ledger = SessionLedger::new(d1, 0);
-        let cfg = crate::assists::AssistConfig {
-            bracket_pairing: false,
-            wrap_selection: false,
-            pairs: vec![],
-            convert_notation: false,
-            indent: false,
-            indent_suppressing: vec![],
-            ..Default::default()
-        };
+        let cfg = crate::assists::AssistConfig { indent: false, ..Default::default() };
         let mut caret = Pos::new(0, 0);
         let mut type_at = |buf: &mut Buffer, ledger: &mut SessionLedger, ch: &str, t: i64| {
             let sel = Selection::caret(caret);

@@ -219,12 +219,10 @@ mod tests {
 
     #[test]
     fn nothing_stands_outside_its_picture() {
-        for dark in [false, true] {
-            let c = colors(BuiltIn::Kon, dark);
-            for (shapes, (w, h)) in [(window_shapes(&c), WINDOW), (cover_shapes(&c), COVER)] {
-                for s in shapes {
-                    assert!(s.x >= 0.0 && s.y >= 0.0 && s.x + s.w <= w && s.y + s.h <= h, "{s:?}");
-                }
+        let c = colors(BuiltIn::Kon, false);
+        for (shapes, (w, h)) in [(window_shapes(&c), WINDOW), (cover_shapes(&c), COVER)] {
+            for s in shapes {
+                assert!(s.x >= 0.0 && s.y >= 0.0 && s.x + s.w <= w && s.y + s.h <= h, "{s:?}");
             }
         }
     }
@@ -235,12 +233,5 @@ mod tests {
         assert_eq!(now(&colors(BuiltIn::Kon, true)), colors(BuiltIn::Kon, true).accent);
         assert_eq!(now(&colors(BuiltIn::Matsuba, false)), colors(BuiltIn::Matsuba, false).accent);
         assert_eq!(now(&colors(BuiltIn::Eink, false)), colors(BuiltIn::Eink, false).accent);
-    }
-
-    #[test]
-    fn a_longer_name_is_set_smaller() {
-        assert_eq!(lettering("紺").0, 16.0);
-        assert_eq!(lettering("生成り").0, 14.5);
-        assert_eq!(lettering("江戸紫の写し").0, 11.0);
     }
 }

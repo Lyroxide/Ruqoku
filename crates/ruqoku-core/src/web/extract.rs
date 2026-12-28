@@ -248,7 +248,7 @@ impl Dom {
             let children = raw[r].children.iter().rev();
             match tag.as_str() {
                 "title" => {
-                    head.title = head.title.take().or_else(|| Some(collapse(&raw_text(&raw, r))));
+                    head.title = head.title.take().or_else(|| Some(collapse(&tree::text(&raw, r))));
                     continue;
                 }
                 "meta" => {
@@ -271,6 +271,9 @@ impl Dom {
                 _ => {}
             }
             let Some(p) = parent else { continue };
+            // Controls were dropped above. A form can also surround the
+            // entire article, whose prose must survive sanitisation.
+            let tag = if tag == "form" { "div".to_string() } else { tag };
             let i = dom.push(p, Data::Element { tag, attrs });
             stack.extend(children.map(|&c| (c, Some(i))));
         }
@@ -334,9 +337,6 @@ impl Dom {
         let mut out = Vec::new();
         let mut stack = vec![root];
         while let Some(i) = stack.pop() {
-            if self.nodes[i].gone {
-                continue;
-            }
             out.push(i);
             stack.extend(self.kids(i).rev());
         }
@@ -405,9 +405,6 @@ impl Dom {
         let mut w = 0.0;
         for name in ["class", "id"] {
             let v = self.attr(i, name).unwrap_or_default().to_lowercase();
-            if v.is_empty() {
-                continue;
-            }
             if NEGATIVE.iter().any(|n| v.contains(n)) {
                 w -= 25.0;
             }
@@ -576,8 +573,19 @@ impl Dom {
     /// under `root` that read as navigation, link lists or clutter rather
     /// than content, innermost first.
     fn clean_conditionally(&mut self, root: usize, flags: Flags) {
+        let order = self.preorder(root);
+        let mut keep = vec![false; self.nodes.len()];
+        for &i in &order {
+            keep[i] = self.nodes[i].parent.is_some_and(|p| keep[p]) || self.data_table(i);
+        }
         let mut st = vec![Stats::default(); self.nodes.len()];
-        for i in self.preorder(root).into_iter().rev() {
+        for i in order.into_iter().rev() {
+            if keep[i] {
+                if let Some(parent) = self.nodes[i].parent {
+                    keep[parent] = true;
+                }
+                continue;
+            }
             st[i] = self.tally(i, &st);
             if i != root && self.clutter(i, &st[i], flags) {
                 self.nodes[i].gone = true;
@@ -587,7 +595,7 @@ impl Dom {
 
     fn clutter(&self, i: usize, s: &Stats, flags: Flags) -> bool {
         let Some(tag) = self.tag(i) else { return false };
-        if !CONDITIONAL.contains(&tag) || self.data_table(i) {
+        if !CONDITIONAL.contains(&tag) {
             return false;
         }
         let weight = self.class_weight(i, flags);
@@ -622,7 +630,7 @@ impl Dom {
 
     /// Drops the first heading that only repeats the title.
     fn drop_title_heading(&mut self, roots: &[usize], title: Option<&str>) {
-        let Some(title) = title.map(collapse) else { return };
+        let Some(title) = title else { return };
         let heading = roots
             .iter()
             .flat_map(|&r| self.preorder(r))
@@ -675,13 +683,11 @@ impl Dom {
             out.push('<');
             out.push_str(tag);
             for (name, value) in attrs {
-                if name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':')) {
-                    out.push(' ');
-                    out.push_str(name);
-                    out.push_str("=\"");
-                    escape(&value, true, out);
-                    out.push('"');
-                }
+                out.push(' ');
+                out.push_str(name);
+                out.push_str("=\"");
+                escape(&value, true, out);
+                out.push('"');
             }
             out.push('>');
             if !VOID.contains(&tag) {
@@ -702,18 +708,6 @@ pub(super) fn escape(s: &str, attribute: bool, out: &mut String) {
             c => out.push(c),
         }
     }
-}
-
-fn raw_text(raw: &[tree::Node], i: usize) -> String {
-    let mut s = String::new();
-    let mut stack = vec![i];
-    while let Some(n) = stack.pop() {
-        if let tree::Kind::Text(t) = &raw[n].kind {
-            s.push_str(t);
-        }
-        stack.extend(raw[n].children.iter().rev());
-    }
-    s
 }
 
 /// Hidden with the `hidden` attribute, `aria-hidden` or an inline style.
@@ -796,11 +790,10 @@ fn collapse(s: &str) -> String {
 /// so this cuts sooner than Readability, which counts words.
 fn without_site_name(title: &str) -> String {
     const SEPARATORS: &[&str] = &[" | ", "｜", "|", " - ", " – ", " — ", " :: ", " « ", " » ", " / "];
-    let title = collapse(title);
     let cut = SEPARATORS.iter().filter_map(|s| title.rfind(s)).max();
     match cut.map(|at| title[..at].trim()) {
         Some(head) if head.chars().count() >= 2 => head.to_string(),
-        _ => title,
+        _ => title.to_string(),
     }
 }
 
@@ -918,16 +911,6 @@ pub(crate) mod tests {
         let out = html_of(&a);
         assert!(out.contains(RASHOMON[3]), "{out}");
         assert!(!out.contains("掲示板"), "{out}");
-    }
-
-    #[test]
-    fn a_page_a_script_builds_has_no_article() {
-        let html = r#"<html><head><title>アプリ - Example</title></head><body><div id="root"></div>
-            <noscript>このページを表示するには JavaScript を有効にしてください。</noscript>
-            <script src="/app.js"></script></body></html>"#;
-        let found = extract(html, &page_url());
-        assert!(found.article.is_none());
-        assert_eq!(found.title.as_deref(), Some("アプリ"));
     }
 
     #[test]

@@ -47,7 +47,8 @@ html.plate, .plate body {
 "#;
 
 pub fn encode(book: &Book) -> io::Result<Vec<u8>> {
-    if book.chapters.iter().all(|chapter| chapter.blocks.is_empty()) {
+    let mut chapters = book.chapters.iter().filter(|chapter| !chapter.blocks.is_empty()).peekable();
+    if chapters.peek().is_none() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty EPUB spine"));
     }
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -78,11 +79,8 @@ pub fn encode(book: &Book) -> io::Result<Vec<u8>> {
         title: "表紙".into(),
         blocks: vec![Block::Illustration { alt: "表紙".into(), png: png.clone() }],
     });
-    let chapters = book.chapters.iter().enumerate().map(|(i, chapter)| (i + 1, chapter));
+    let chapters = chapters.enumerate().map(|(i, chapter)| (i + 1, chapter));
     for (number, chapter) in cover.iter().map(|c| (0, c)).chain(chapters) {
-        if chapter.blocks.is_empty() {
-            continue;
-        }
         let title = if chapter.title.trim().is_empty() { format!("第{number}章") } else { xml(&chapter.title) };
         if number != 0 {
             toc.push_str(&format!(r#"<li><a href="s{part}.xhtml">{title}</a></li>"#));

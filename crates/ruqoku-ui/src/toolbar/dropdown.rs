@@ -46,12 +46,7 @@ pub(crate) fn panel(
             if !open.borrow().as_ref().is_some_and(|f| f.contains_focused(window, cx)) {
                 return;
             }
-            match e.keystroke.key.as_str() {
-                "down" => window.focus_next(cx),
-                "up" => window.focus_prev(cx),
-                _ => return,
-            }
-            cx.stop_propagation();
+            widgets::arrows_move_focus(e, window, cx);
         })
         .child(popover)
 }
@@ -92,14 +87,7 @@ pub(crate) fn choices(name: impl Into<SharedString>, choices: Option<impl IntoEl
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .capture_key_down(|e: &KeyDownEvent, window, cx| {
-            match e.keystroke.key.as_str() {
-                "down" => window.focus_next(cx),
-                "up" => window.focus_prev(cx),
-                _ => return,
-            }
-            cx.stop_propagation();
-        })
+        .capture_key_down(widgets::arrows_move_focus)
         .child(div().ui_small().text_color(chrome(cx).muted).child(name.into()))
         .children(choices)
 }

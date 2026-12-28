@@ -34,7 +34,7 @@ impl SettingsPage {
                 |s, on| s.discord_project_title = on,
             ),
         ];
-        if let Some(project) = self.project.as_ref().and_then(WeakEntity::upgrade) {
+        if let Some((_, project)) = self.active_project() {
             if let Some(preview) = project.update(cx, |p, cx| activity(p, cx)) {
                 let (status, tone) = match (share, cx.try_global::<Status>()) {
                     (false, _) => ("settings.preview", c.muted),

@@ -35,7 +35,6 @@ enum Pick {
     System(SystemFontEntry),
 }
 
-#[derive(Clone)]
 enum Item {
     /// The catalogue key of a section's name.
     Section(&'static str),
@@ -78,14 +77,13 @@ pub(super) fn sample_frame(c: &Chrome, id: &'static str, view: &Entity<EditorVie
         .flex_none()
         .rounded(px(widgets::CONTROL_RADIUS))
         .border_1()
-        .border_color(c.card_edge)
+        .border_color(c.border)
         .overflow_hidden()
         .child(view.clone())
         .child(div().id(SharedString::from(format!("{id}-cover"))).absolute().inset_0().block_mouse_except_scroll())
 }
 
 impl SettingsPage {
-    /// The sample on the Editor tab, in the mode chosen there.
     pub(super) fn preview_entry(&self, c: &Chrome) -> Entry {
         let height = if self.mode == WritingMode::Vertical { PREVIEW_VERTICAL } else { PREVIEW_HORIZONTAL };
         Entry {
@@ -99,7 +97,6 @@ impl SettingsPage {
         }
     }
 
-    /// The writing mode the Editor tab shows and sets.
     pub(super) fn set_mode(&mut self, mode: WritingMode, cx: &mut Context<Self>) {
         self.mode = mode;
         self.preview.update(cx, |v, cx| v.set_mode(mode, cx));
@@ -122,7 +119,7 @@ impl SettingsPage {
     /// in sections, each with its name in its own face.
     fn font_items(&self, target: &FontTarget, current: &Option<FamilyId>, query: &str, cx: &mut App) -> Vec<Item> {
         let lang = cx.lang();
-        let matches = |name: &str| query.is_empty() || fuzzy::contains(query, name);
+        let matches = |name: &str| fuzzy::contains(query, name);
         let mut items = Vec::new();
         if let FontTarget::Preset(_) = target {
             let name = lang.t("focus.same_as_editor");
@@ -161,7 +158,7 @@ impl SettingsPage {
             }
         }
         let (loading, system) = match cx.try_global::<SystemCatalogue>() {
-            Some(state) => (state.loading && !state.loaded, state.catalogue.families(self.show_all_system_fonts)),
+            Some(state) => (!state.loaded, state.catalogue.families(self.show_all_system_fonts)),
             None => (false, Vec::new()),
         };
         let system: Vec<_> = system.into_iter().filter(|f| matches(&f.family)).collect();
@@ -171,7 +168,7 @@ impl SettingsPage {
         } else if !system.is_empty() {
             items.push(Item::Section("fonts.section.system"));
             for f in system {
-                let unusable = f.unusable().map(|e| lang.t(e.key()));
+                let unusable = f.unusable().map(|e| fonts_ui::font_error_reason(&e, lang));
                 let selected = matches!(current, Some(FamilyId::System { family, .. })
                     if family.eq_ignore_ascii_case(&f.family));
                 items.push(Item::Font {
@@ -214,10 +211,7 @@ impl SettingsPage {
                 .into_any_element(),
             Item::Font { name, face, pick, selected, imported, unusable } => {
                 let selector = format!("{pre}-family-{name}");
-                let check = div()
-                    .size(px(16.0))
-                    .flex_none()
-                    .when(*selected, |d| d.child(Icon::new(IconName::Check)));
+                let check = div().size(px(16.0)).flex_none().when(*selected, |d| d.child(Icon::new(IconName::Check)));
                 let label = div()
                     .flex_1()
                     .min_w_0()
@@ -232,7 +226,7 @@ impl SettingsPage {
                         .px_1()
                         .rounded(px(3.0))
                         .border_1()
-                        .border_color(c.card_edge)
+                        .border_color(c.border)
                         .ui_small()
                         .text_color(c.muted)
                         .child(cx.t("fonts.badge.imported"))
@@ -293,7 +287,8 @@ impl SettingsPage {
             Some(id) => fonts_ui::display_family_id(id, &registry),
             None => lang.t("focus.same_as_editor"),
         };
-        let reset = (current != default).then(|| {
+        let changed = current != default;
+        let reset = changed.then(|| {
             let target = target.clone();
             Self::reset_button(pre, cx, move |this, _, cx| this.set_font(&target, default.clone(), cx))
         });
@@ -303,21 +298,21 @@ impl SettingsPage {
                 pre,
                 lang.t("fonts.current"),
                 None,
-                div().ui_body().text_color(c.muted).child(current_label),
+                div().ui_body().text_color(c.muted).child(current_label.clone()),
                 reset,
-            ),
+            )
+            .changed(changed),
         }];
 
         let items = if self.draws_rows() { self.font_items(&target, &current, &query, cx) } else { Vec::new() };
-        let items = std::rc::Rc::new(items);
         // The chosen font comes into sight when it is first shown, and
         // whenever it changes.
         if self.draws_rows() && self.fonts_revealed.get(pre) != Some(&current) {
             let at = items.iter().position(|i| matches!(i, Item::Font { selected: true, .. }));
             if let Some(at) = at {
                 scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+                self.fonts_revealed.insert(pre, current.clone());
             }
-            self.fonts_revealed.insert(pre, current.clone());
         }
         let mut list_terms = terms_of(&["settings.font", "fonts.section.bundled", "fonts.section.imported"]);
         list_terms.extend(terms_of(&["fonts.section.system", "fonts.search_placeholder"]));
@@ -327,12 +322,11 @@ impl SettingsPage {
         }));
         let count = items.len();
         let list_target = target.clone();
-        let rows = items.clone();
         let list = uniform_list(
             SharedString::from(format!("{pre}-list")),
             count,
             cx.processor(move |_, range: Range<usize>, _, cx| {
-                range.map(|i| Self::font_row(&rows[i], i, pre, &list_target, cx)).collect::<Vec<_>>()
+                range.map(|i| Self::font_row(&items[i], i, pre, &list_target, cx)).collect::<Vec<_>>()
             }),
         )
         .track_scroll(&scroll)
@@ -345,7 +339,7 @@ impl SettingsPage {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(Self::field(&search).cleanable(true).prefix(Icon::new(IconName::Search).text_color(c.muted)))
+                .child(widgets::input(&search).cleanable(true).prefix(Icon::new(IconName::Search).text_color(c.muted)))
                 .child(
                     widgets::inner_scroll(list, &scroll)
                         .id(SharedString::from(format!("{pre}-picker-list")))
@@ -361,23 +355,16 @@ impl SettingsPage {
         let show_all = lang.t("fonts.show_all_system");
         let show_all_id = format!("{pre}-show-all");
         let switch = Self::toggle(&show_all_id, &show_all, self.show_all_system_fonts, cx, |this, v, cx| {
-            this.set_show_all_system_fonts(v, cx);
+            this.show_all_system_fonts = v;
+            cx.notify();
         });
         out.push(Entry {
             terms: terms_of(&["fonts.show_all_system", "fonts.section.system"]),
             element: Self::named_row(&show_all_id, show_all, switch),
         });
         out.extend(self.weight_entry(pre, &target, &current, cx));
-        if let Some((name, issues)) = &self.font_validation {
-            out.push(Entry {
-                terms: terms_of(&["settings.font"]),
-                element: div()
-                    .px(px(GUTTER))
-                    .py_3()
-                    .child(Self::render_validation_banner(c, name, issues))
-                    .into_any_element()
-                    .into(),
-            });
+        if let Some(id @ FamilyId::System { .. }) = &current {
+            out.extend(self.font_warning(c, id, &current_label, lang));
         }
         out
     }

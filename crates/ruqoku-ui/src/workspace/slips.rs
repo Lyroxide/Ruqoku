@@ -60,9 +60,9 @@ struct Hands {
     whole: FocusHandle,
     strip: FocusHandle,
     scrolled: f32,
-    caret: Option<usize>,
+    caret: Option<columns::Hit>,
     scroll: ScrollHandle,
-    drag_anchor: Rc<Cell<Option<usize>>>,
+    pen: Rc<columns::Pen>,
 }
 
 pub(super) struct Ground {
@@ -160,7 +160,7 @@ impl Workspace {
         let inside = self.slips_focused(window, cx);
         let leaves = !matches!(act, MemoAct::Out);
         match act {
-            MemoAct::AddImage => return self.inspector.update(cx, |i, cx| i.choose_images(at, cx)),
+            MemoAct::AddImage => return self.inspector.update(cx, |i, cx| i.choose_images(at, window, cx)),
             MemoAct::Detach(n) => return self.inspector.update(cx, |i, cx| i.detach_image(at, n, cx)),
             MemoAct::Enlarge(n) => return self.enlarge(at, n, window, cx),
             MemoAct::Out => {
@@ -211,7 +211,6 @@ impl Workspace {
     fn delete_memo(&mut self, at: &MemoRef, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = self.inspector.update(cx, |i, cx| i.remove_memo(at, window, cx)) else { return };
         let entry = memos::forget(&mut self.state.memos, at);
-        self.slips.room = None;
         let key = self.slips.deleted.add(at.clone(), text, entry);
         let action = Some(NoticeAction::UndoMemo(key));
         self.notices.update(cx, |n, cx| {
@@ -241,7 +240,6 @@ impl Workspace {
         let Some(index) = self.inspector.update(cx, |i, cx| i.insert_memo(&at, &text, window, cx)) else { return };
         let Some(back) = self.slips.deleted.restored(key, index) else { return };
         memos::remember(&mut self.state.memos, &back.memo, back.entry);
-        self.slips.room = None;
         self.memos_moved(window, cx);
     }
 
@@ -338,7 +336,7 @@ impl Workspace {
             scrolled: 0.0,
             caret: None,
             scroll: ScrollHandle::new(),
-            drag_anchor: Rc::default(),
+            pen: Rc::default(),
         })
     }
 

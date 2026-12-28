@@ -87,19 +87,18 @@ pub fn shortened(line: &str, keep: usize) -> String {
     }
 }
 
-/// A title in its two columns: one that ends in a subtitle, as 本題　〜副題〜,
+/// A title in its two columns: one that ends in a subtitle, as 海辺の町で　〜副題〜,
 /// has that in a smaller column of its own.
 pub fn title_parts(title: &str) -> (&str, Option<&str>) {
-    let mark = |c: char| matches!(c, '〜' | '～' | '~' | '―' | '—' | '–');
-    let start = title
-        .char_indices()
-        .enumerate()
-        .find(|&(n, (at, c))| n >= 4 && mark(c) && at + c.len_utf8() < title.len())
-        .map(|(_, (at, _))| at);
-    match start {
-        Some(at) => (title[..at].trim_end(), Some(&title[at..])),
-        None => (title, None),
+    for (at, c) in title.char_indices() {
+        if matches!(c, '〜' | '～' | '~' | '―' | '—' | '–') && at + c.len_utf8() < title.len() {
+            let main = title[..at].trim_end();
+            if main.chars().count() >= 4 {
+                return (main, Some(&title[at..]));
+            }
+        }
     }
+    (title, None)
 }
 
 #[cfg(test)]
@@ -176,8 +175,13 @@ mod tests {
     fn a_subtitle_stands_in_a_column_of_its_own() {
         assert_eq!(title_parts("鷺坂の白地図"), ("鷺坂の白地図", None));
         assert_eq!(title_parts("鷺坂の白地図　〜ある測量士の手記〜"), ("鷺坂の白地図", Some("〜ある測量士の手記〜")));
-        assert_eq!(title_parts("雨宿り―図書室―"), ("雨宿り―図書室―", None), "too short a title to leave alone");
-        assert_eq!(title_parts("灯台守の手紙〜"), ("灯台守の手紙〜", None), "a mark at the end begins nothing");
-        assert_eq!(title_parts(""), ("", None));
+        assert_eq!(
+            title_parts("海辺の町で暮らす人々 〜夏のはじめから冬の終わりまで〜"),
+            ("海辺の町で暮らす人々", Some("〜夏のはじめから冬の終わりまで〜"))
+        );
+        for whole in ["雨宿り―図書室―", "雨宿り　〜図書室〜", "夏――君と", "海辺の町へ〜", "〜海辺の町〜", ""]
+        {
+            assert_eq!(title_parts(whole), (whole, None));
+        }
     }
 }

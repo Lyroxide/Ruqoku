@@ -6,19 +6,22 @@ use crate::widgets::Named;
 
 impl SettingsPage {
     fn choose_backup_folder(&mut self, schedule: Schedule, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        let Some((_, project)) = self.active_project() else { return };
         let source = project.read(cx).backups.clone();
         let prompt = Some(cx.t("backup.choose").into());
         let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = rx.await else { return };
+            let Some(mut paths) = crate::widgets::file_choice(rx.await, cx) else { return };
             let Some(path) = paths.pop() else { return };
             let key = source.key().to_owned();
             let checked = cx.background_spawn(async move { source.check_folder(&path) }).await;
             let _ = this.update_in(cx, |page, window, cx| match checked {
                 Ok(folder) => page.set(cx, |s| {
-                    let keep = s.backups.get(&key).map_or(BackupSettings::DEFAULT_KEEP, |b| b.keep);
-                    s.backups.insert(key, BackupSettings { folder, schedule, keep });
+                    if let Some(current) = s.backups.get_mut(&key) {
+                        current.folder = folder;
+                    } else {
+                        s.backups.insert(key, BackupSettings { folder, schedule, keep: BackupSettings::DEFAULT_KEEP });
+                    }
                 }),
                 Err(error) => {
                     let ok = PromptButton::ok(cx.t("common.ok"));
@@ -30,7 +33,7 @@ impl SettingsPage {
     }
 
     pub(super) fn backup_group(&self, c: &Chrome, settings: &AppSettings, cx: &mut Context<Self>) -> Option<Group> {
-        let project = self.project.as_ref()?.upgrade()?;
+        let (_, project) = self.active_project()?;
         let source = &project.read(cx).backups;
         let key = source.key().to_owned();
         let config = settings.backups.get(&key);
@@ -55,7 +58,7 @@ impl SettingsPage {
                 page.choose_backup_folder(next, window, cx);
             }
         };
-        let choices = widgets::page_choices("backup-schedule", options, schedule, cx, choose);
+        let choices = widgets::choices("backup-schedule", options, schedule, cx, choose);
         let button = widgets::button("backup-folder")
             .debug_selector(|| "backup-folder".into())
             .named(lang.t("backup.choose"))

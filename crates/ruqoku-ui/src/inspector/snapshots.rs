@@ -22,6 +22,7 @@ impl Inspector {
             return;
         };
         let (queue, snaps) = (p.queue().clone(), p.snapshots(&id));
+        self.project.update(cx, |m, cx| m.ensure_counted(std::slice::from_ref(&id), cx));
         let read = cx.background_spawn(async move {
             let _ = queue.flush(Duration::from_secs(3));
             snaps.list()
@@ -63,50 +64,14 @@ impl Inspector {
         }
         let title = self.snapshot_title.read(cx).value().trim().to_string();
         self.snapshot_title.update(cx, |s, cx| s.set_value("", window, cx));
-        let m = self.project.read(cx);
-        m.queue().flush_soon();
-        let open = m.open_doc(&id).map(|d| d.read(cx).doc().clone());
-        let file = m.project().body_file(&id);
-        let read = cx.background_spawn(async move {
-            match open {
-                Some(d) => Ok(d),
-                None => file.read().map(|b| b.doc),
-            }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let doc = read.await;
-            let _ = this.update_in(cx, |this: &mut Inspector, window, cx| match doc {
-                Ok(doc) => {
-                    let info =
-                        this.project.read(cx).project().take_snapshot(&id, &doc, SnapshotKind::Manual, &title, None);
-                    if this.snapshots_of.as_ref() == Some(&id) {
-                        this.snapshots.insert(0, info);
-                    } else {
-                        this.list_snapshots(window, cx);
-                    }
-                    this.notices.update(cx, |n, cx| n.done(cx.t("snapshot.taken"), cx));
-                    cx.notify();
-                }
-                Err(e) => this.read_failed(&e, cx),
-            });
-        })
-        .detach();
+        cx.emit(InspectorEvent::TakeSnapshot { item: id, title });
     }
 
-    /// Lists the snapshots again after a command that took some without
-    /// changing any item, such as a replace in project.
     pub fn snapshots_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab == InspectorTab::Snapshots && self.listed_at.is_some() {
+        if self.visible_tab(cx) == InspectorTab::Snapshots {
             self.list_snapshots(window, cx);
-        }
-    }
-
-    /// A snapshot taken elsewhere (the tree, a key): listed if it is of the
-    /// document shown.
-    pub fn snapshot_taken(&mut self, id: &ItemId, info: SnapshotInfo, cx: &mut Context<Self>) {
-        if self.snapshots_of.as_ref() == Some(id) {
-            self.snapshots.insert(0, info);
-            cx.notify();
+        } else {
+            self.listed_at = None;
         }
     }
 
@@ -146,7 +111,7 @@ impl Inspector {
     pub fn restore_snapshot(&mut self, id: ItemId, snap: SnapshotId, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.project.read(cx).project();
         let snaps = p.snapshots(&id);
-        let open = self.project.read(cx).open_doc(&id).map(|d| d.read(cx).doc().clone());
+        let open = self.project.read(cx).open_body(&id, cx);
         let file = p.body_file(&id);
         let read = cx.background_spawn(async move {
             let current = match open {
@@ -162,7 +127,7 @@ impl Inspector {
                     Ok(t) => t,
                     Err(e) => return this.read_failed(&e, cx),
                 };
-                let open = this.project.read(cx).open_doc(&id).map(|d| d.read(cx).doc().clone());
+                let open = this.project.read(cx).open_body(&id, cx);
                 let still_current = |v| this.project.update(cx, |m, cx| m.accept_body_if_current(&id, &v, cx));
                 let changed_while_read = open.is_none() && !version.is_some_and(still_current);
                 if changed_while_read {
@@ -214,17 +179,12 @@ impl Inspector {
         let lang = cx.lang();
         let question = lang.t("inspector.delete_snapshot");
         let confirmed = widgets::confirm(Confirm::Destroy, &question, None, "inspector.delete", window, cx);
-        cx.spawn(async move |this, cx| {
-            if confirmed.await {
-                let _ = this.update(cx, |this: &mut Inspector, cx| {
-                    this.project.read(cx).project().delete_snapshot(&id, &snap);
-                    this.snapshots.retain(|s| s.id != snap);
-                    this.selected.retain(|s| *s != snap);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        widgets::once_confirmed(confirmed, cx, move |this, cx| {
+            this.project.read(cx).project().delete_snapshot(&id, &snap);
+            this.snapshots.retain(|s| s.id != snap);
+            this.selected.retain(|s| *s != snap);
+            cx.notify();
+        });
     }
 
     fn title_field(&self, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
@@ -247,7 +207,7 @@ impl Inspector {
 
     fn snapshot_tools(&self, i: usize, s: &SnapshotInfo, open: bool, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
-        let id = |what: &str| SharedString::from(format!("snap-{what}-{}", s.id.as_str()));
+        let id = |what: &str| SharedString::from(format!("snap-{what}-{}", s.id));
         let (compared, restored, deleted) = (s.clone(), s.id.clone(), s.id.clone());
         let compare = cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx| {
             this.compare(Versions::against_current(compared.clone()), cx)
@@ -325,7 +285,7 @@ impl Inspector {
         let open = selected && self.selected.len() == 1;
         let on = if selected { ink_when_picked(c) } else { c.clone() };
         let title = snapshot_title(s, lang);
-        let when = s.taken.map(|t| lang.format_timestamp_short(t));
+        let when = lang.format_timestamp_short(s.taken);
         let kind = lang.t(match s.kind {
             SnapshotKind::Manual => "inspector.snapshot_manual",
             SnapshotKind::Auto => "inspector.snapshot_auto",
@@ -337,8 +297,8 @@ impl Inspector {
             }
             None => lang.t_args("inspector.snapshot_detail", &[("chars", &chars), ("kind", &kind)]),
         };
-        let detail = when.iter().chain([&size]).cloned().collect::<Vec<_>>().join("　");
-        let group = SharedString::from(format!("snap-{}", s.id.as_str()));
+        let detail = format!("{when}　{size}");
+        let group = SharedString::from(format!("snap-{}", s.id));
         let (pressed, asked) = (s.id.clone(), s.id.clone());
         let inspector = cx.weak_entity();
         let tools = self.snapshot_tools(i, s, open, cx);
@@ -362,7 +322,7 @@ impl Inspector {
             .line_height(px(20.0))
             .whitespace_nowrap()
             .text_color(on.muted)
-            .children(when.map(|when| div().child(when)))
+            .child(div().child(when))
             .child(div().child(size));
         let words = div().debug_selector(move || format!("snap-row-{i}")).child(heading).child(facts);
         div()
@@ -445,11 +405,7 @@ impl Inspector {
     pub(super) fn render_snapshots(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let Some(id) = self.one().filter(|id| self.project.read(cx).project().is_document(id)).cloned() else {
-            let msg =
-                if self.items.len() > 1 { lang.t("inspector.several") } else { lang.t("inspector.no_snapshots_here") };
-            return note(msg, &c);
-        };
+        let Some(id) = self.one().cloned() else { return div().into_any_element() };
         let basis = self.project.read(cx).project().manifest().primary_count;
         let now = self.project.update(cx, |m, cx| m.counts(&id, cx)).map(|c| c.primary(basis));
         let none = self.snapshots_of.as_ref() == Some(&id) && self.snapshots.is_empty();

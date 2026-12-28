@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as AssetIcon;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
     Disableable, Icon, IconName, Selectable, Sizable, VirtualListScrollHandle, v_virtual_list,
@@ -210,7 +210,7 @@ pub use ruqoku_core::workspace::SidebarTab;
 /// What of an item the fields look in ([`TextSource::new`]), with an open
 /// document as it is now.
 pub fn text_source(m: &ProjectModel, id: &ItemId, fields: &[Field], cx: &App) -> Option<TextSource> {
-    TextSource::new(m.project(), id, fields, || m.open_doc(id).map(|d| d.read(cx).doc().clone()))
+    TextSource::new(m.project(), id, fields, || m.open_body(id, cx))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -263,7 +263,6 @@ enum Row {
 #[derive(Default)]
 struct Rows {
     headers: Vec<usize>,
-    len: usize,
     heights: Rc<Vec<Size<Pixels>>>,
 }
 
@@ -274,12 +273,10 @@ impl Rows {
         hits.truncate(remaining);
         if !hits.is_empty() {
             let tall = |height: f32| size(px(0.0), px(height));
-            let item = tall(ROW + Self::gap_over(self.len));
             let heights = Rc::make_mut(&mut self.heights);
-            heights.push(item);
+            self.headers.push(heights.len());
+            heights.push(tall(ROW + Self::gap_over(heights.len())));
             heights.extend(std::iter::repeat_n(tall(HIT), hits.len()));
-            self.headers.push(self.len);
-            self.len += 1 + hits.len();
         }
         overflow
     }
@@ -289,15 +286,15 @@ impl Rows {
     }
 
     fn hits(&self) -> usize {
-        self.len - self.headers.len()
+        self.heights.len() - self.headers.len()
     }
 
     fn hits_before(&self, item: usize) -> usize {
-        self.headers.get(item).copied().unwrap_or(self.len) - item
+        self.headers.get(item).copied().unwrap_or(self.heights.len()) - item
     }
 
     fn at(&self, row: usize) -> Option<Row> {
-        if row >= self.len {
+        if row >= self.heights.len() {
             return None;
         }
         let i = self.headers.partition_point(|&start| start <= row) - 1;
@@ -319,7 +316,7 @@ struct Request {
 }
 
 impl Request {
-    fn run(&self, batch: Vec<TextSource>, limit: usize) -> (Vec<ItemResult>, usize) {
+    fn run(&self, batch: Vec<TextSource>, limit: usize) -> (Vec<ItemResult>, Vec<ItemId>) {
         search_batch_limited(batch, &self.matcher, &self.fields, &self.pages, limit)
     }
 }
@@ -339,15 +336,14 @@ pub struct SearchPanel {
     pending: Option<Arc<Request>>,
     current: Option<(usize, usize)>,
     doc_under_memo: Option<ItemId>,
-    keep: Option<(ItemId, usize)>,
+    hit_to_restore: Option<(ItemId, usize)>,
     revision: u64,
     items: Vec<ItemId>,
     order: HashMap<ItemId, usize>,
     pages: Arc<PageTextCache>,
     dirty: HashSet<ItemId>,
     updating: Option<Task<()>>,
-    searching: bool,
-    unreadable: usize,
+    unreadable: HashSet<ItemId>,
     truncated: bool,
     error: Option<&'static str>,
     task: Option<Task<()>>,
@@ -417,15 +413,14 @@ impl SearchPanel {
             pending: None,
             current: None,
             doc_under_memo: None,
-            keep: None,
+            hit_to_restore: None,
             revision: 0,
             items: Vec::new(),
             order: HashMap::new(),
             pages: Arc::new(PageTextCache::new(rendered_page_text)),
             dirty: HashSet::new(),
             updating: None,
-            searching: false,
-            unreadable: 0,
+            unreadable: HashSet::new(),
             truncated: false,
             error: None,
             task: None,
@@ -476,10 +471,7 @@ impl SearchPanel {
         if let Some(t) = text {
             self.query.update(cx, |q, cx| q.set_value(t, window, cx));
         }
-        self.query.update(cx, |q, cx| {
-            q.focus(window, cx);
-            q.select_all(window, cx);
-        });
+        widgets::focus_all(&self.query, window, cx);
         self.search(cx);
     }
 
@@ -495,13 +487,11 @@ impl SearchPanel {
     /// The result last opened stays the current one.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.requested().is_some() {
-            let keep = if self.pending.is_some() {
-                self.keep.clone()
-            } else {
-                self.current.and_then(|(i, k)| self.results.get(i).map(|r| (r.id.clone(), k)))
-            };
+            let hit_to_restore = self.current_hit().or_else(|| self.hit_to_restore.take());
             self.search(cx);
-            self.keep = keep;
+            if self.task.is_some() {
+                self.hit_to_restore = hit_to_restore;
+            }
         }
     }
 
@@ -509,8 +499,7 @@ impl SearchPanel {
         self.task = None;
         self.updating = None;
         self.dirty.clear();
-        self.keep = None;
-        self.searching = false;
+        self.hit_to_restore = None;
         self.results.clear();
         self.rows = Rows::default();
         self.items.clear();
@@ -518,7 +507,7 @@ impl SearchPanel {
         self.searched = None;
         self.pending = None;
         self.current = None;
-        self.unreadable = 0;
+        self.unreadable.clear();
         self.truncated = false;
         cx.emit(SearchEvent::Searched(query));
         self.emit_results_changed(cx);
@@ -530,7 +519,6 @@ impl SearchPanel {
         cx.emit(SearchEvent::ResultsChanged(items));
     }
 
-    /// Saves the current search results as a manual collection.
     pub fn save_as_manual_collection(&mut self, cx: &mut Context<Self>) -> Option<String> {
         let query = self.searched()?;
         let items: Vec<ItemId> = self.results.iter().map(|r| r.id.clone()).collect();
@@ -543,7 +531,6 @@ impl SearchPanel {
         Some(id)
     }
 
-    /// Saves the current search query and scope as a rule-based collection.
     pub fn save_as_rule_collection(&mut self, cx: &mut Context<Self>) -> Option<String> {
         let Request { query, fields, .. } = self.searched.as_deref()?;
         let result = {
@@ -582,9 +569,9 @@ impl SearchPanel {
         let query = Query { text, opts: self.opts };
         let matcher = match Matcher::new(&query) {
             Ok(m) => m,
-            Err(e) => {
+            Err(_) => {
                 if !query.text.is_empty() {
-                    self.error = Some(e.key());
+                    self.error = Some("find.error.invalid");
                 }
                 return self.clear(query, cx);
             }
@@ -598,7 +585,6 @@ impl SearchPanel {
             self.order = self.items.iter().enumerate().map(|(i, id)| (id.clone(), i)).collect();
             self.revision = p.revision();
         }
-        self.task = None;
         let request = Arc::new(Request {
             query,
             fields: self.fields.clone(),
@@ -609,13 +595,12 @@ impl SearchPanel {
         self.pending = Some(request.clone());
         self.dirty.clear();
         self.updating = None;
-        self.keep = None;
+        self.hit_to_restore = None;
         let count = self.items.len();
         if count == 0 {
-            self.add_results((Vec::new(), 0), true, cx);
+            self.add_results((Vec::new(), Vec::new()), true, cx);
             return;
         }
-        self.searching = true;
         let width = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, PARALLEL);
         self.task = Some(cx.spawn(async move |this, cx| {
             let mut running = VecDeque::new();
@@ -649,19 +634,24 @@ impl SearchPanel {
         cx.notify();
     }
 
-    fn add_results(&mut self, (found, failed): (Vec<ItemResult>, usize), last: bool, cx: &mut Context<Self>) -> bool {
-        let changed = self.pending.is_some() || !found.is_empty() || failed > 0;
+    fn add_results(
+        &mut self,
+        (found, failed): (Vec<ItemResult>, Vec<ItemId>),
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let changed = self.pending.is_some() || !found.is_empty() || !failed.is_empty();
         if let Some(request) = self.pending.take() {
             cx.emit(SearchEvent::Searched(request.query.clone()));
             self.searched = Some(request);
             self.results.clear();
             self.rows = Rows::default();
             self.current = None;
-            self.unreadable = 0;
+            self.unreadable.clear();
             self.truncated = false;
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
-        self.unreadable += failed;
+        self.unreadable.extend(failed);
         let first = self.results.len();
         for mut r in found {
             self.truncated = self.rows.append(&mut r.hits);
@@ -672,17 +662,16 @@ impl SearchPanel {
                 break;
             }
         }
-        if let Some((id, k)) = &self.keep
+        if let Some((id, k)) = &self.hit_to_restore
             && let Some((i, item)) = self.results.iter().enumerate().skip(first).find(|(_, r)| r.id == *id)
         {
             self.current = Some((i, (*k).min(item.hits.len() - 1)));
-            self.keep = None;
+            self.hit_to_restore = None;
         }
         let go_on = !last && !self.truncated;
-        self.searching = go_on;
         if !go_on {
             self.task = None;
-            self.keep = None;
+            self.hit_to_restore = None;
             self.emit_results_changed(cx);
             self.update_dirty(cx);
         }
@@ -701,7 +690,7 @@ impl SearchPanel {
     }
 
     fn update_dirty(&mut self, cx: &mut Context<Self>) {
-        if self.searching || self.updating.is_some() || self.dirty.is_empty() {
+        if self.task.is_some() || self.updating.is_some() || self.dirty.is_empty() {
             return;
         }
         let Some(request) = &self.searched else { return };
@@ -727,9 +716,11 @@ impl SearchPanel {
         let limit = MAX_HITS + 1 - self.rows.hits_before(prefix);
         let jobs = changed.into_iter().filter_map(|id| text_source(model, id, &request.fields, cx)).collect();
         self.updating = Some(cx.spawn(async move |this, cx| {
-            let (found, _) = cx.background_spawn(async move { request.run(jobs, limit) }).await;
+            let (found, failed) = cx.background_spawn(async move { request.run(jobs, limit) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.updating = None;
+                this.unreadable.retain(|id| !dirty.contains(id));
+                this.unreadable.extend(failed);
                 this.replace_results(&dirty, found, cx);
                 this.update_dirty(cx);
             });
@@ -746,7 +737,7 @@ impl SearchPanel {
                 return self.refresh(cx);
             }
         }
-        let keep = self.current.and_then(|(i, k)| self.results.get(i).map(|r| (r.id.clone(), k)));
+        let hit_to_restore = self.current_hit();
         self.results.retain(|r| !dirty.contains(&r.id));
         for item in found {
             let at = self.order[&item.id];
@@ -758,12 +749,22 @@ impl SearchPanel {
             self.truncated |= self.rows.append(&mut r.hits);
             !r.hits.is_empty()
         });
-        self.current = keep.and_then(|(id, k)| {
+        self.current = hit_to_restore.and_then(|(id, k)| {
             let i = self.results.iter().position(|r| r.id == id)?;
             Some((i, k.min(self.results[i].hits.len() - 1)))
         });
         self.emit_results_changed(cx);
         cx.notify();
+    }
+
+    fn current_hit(&self) -> Option<(ItemId, usize)> {
+        self.current.and_then(|(i, k)| self.results.get(i).map(|r| (r.id.clone(), k)))
+    }
+
+    fn choose(&mut self, i: usize, k: usize) {
+        self.current = Some((i, k));
+        self.hit_to_restore = self.pending.as_ref().map(|_| (self.results[i].id.clone(), k));
+        self.doc_under_memo = None;
     }
 
     pub fn current_item(&self) -> Option<ItemId> {
@@ -777,10 +778,10 @@ impl SearchPanel {
     fn open_result(&mut self, i: usize, k: usize, cx: &mut Context<Self>) {
         let (Some(r), Some(request)) = (self.results.get(i), &self.searched) else { return };
         let Some(hit) = r.hits.get(k) else { return };
-        self.current = Some((i, k));
-        self.doc_under_memo = None;
+        let event = SearchEvent::Open { item: r.id.clone(), hit: hit.clone(), query: request.query.clone() };
+        self.choose(i, k);
         remember(&self.project, &self.query, false, cx);
-        cx.emit(SearchEvent::Open { item: r.id.clone(), hit: hit.clone(), query: request.query.clone() });
+        cx.emit(event);
         cx.notify();
     }
 
@@ -820,6 +821,14 @@ impl SearchPanel {
         let under_memo = self.doc_under_memo.take();
         let from = from.filter(|id| current.is_none() || under_memo.as_ref() != Some(*id));
         let at = from.and_then(|id| self.results.iter().position(|r| r.id == *id)).or(current);
+        if let Some((i, k)) = self.current
+            && at == Some(i)
+            && let field @ (Field::Notes | Field::Synopsis) = self.results[i].hits[k].field
+            && let Some(next) = k.checked_add_signed(if forward { 1 } else { -1 })
+            && self.results[i].hits.get(next).is_some_and(|hit| hit.field == field)
+        {
+            return Some(self.go_to(i, next, cx));
+        }
         let in_text = |i: usize| self.results[i].hits.iter().any(|h| h.field == Field::Text);
         let i = match (at, forward) {
             (Some(a), _) if current.is_none() && !in_text(a) => a,
@@ -831,10 +840,14 @@ impl SearchPanel {
         let hits = &self.results[i].hits;
         let mut text = (0..hits.len()).filter(|&k| hits[k].field == Field::Text);
         let k = if forward { text.next().unwrap_or(0) } else { text.next_back().unwrap_or(hits.len() - 1) };
-        self.current = Some((i, k));
+        Some(self.go_to(i, k, cx))
+    }
+
+    fn go_to(&mut self, i: usize, k: usize, cx: &mut Context<Self>) -> (ItemId, Hit) {
+        self.choose(i, k);
         self.scroll.scroll_to_item(self.rows.hit(i, k), ScrollStrategy::Nearest);
         cx.notify();
-        Some((self.results[i].id.clone(), self.results[i].hits[k].clone()))
+        (self.results[i].id.clone(), self.results[i].hits[k].clone())
     }
 
     pub(crate) fn set_doc_under_memo(&mut self, shown: Option<ItemId>) {
@@ -842,7 +855,7 @@ impl SearchPanel {
     }
 
     fn replace(&mut self, cx: &mut Context<Self>) {
-        if self.searching || self.truncated || self.results.is_empty() {
+        if self.task.is_some() || self.truncated || self.results.is_empty() {
             return;
         }
         let Some(request) = &self.searched else { return };
@@ -882,20 +895,24 @@ impl SearchPanel {
         }
         self.requested()?;
         let hits = self.rows.hits();
-        if hits == 0 && !self.searching {
-            return Some((lang.t("find.none"), false));
-        }
-        let n = i18n::format_int(hits);
-        let items = lang.t_args("tree.n_items", &[("n", &i18n::format_int(self.results.len()))]);
-        let mut s = lang.t_args("search.summary", &[("n", &n), ("items", &items)]);
-        if self.searching {
+        let mut s = if hits == 0 && self.task.is_none() {
+            lang.t("find.none")
+        } else {
+            let n = i18n::format_int(hits);
+            let items = lang.t_args("tree.n_items", &[("n", &i18n::format_int(self.results.len()))]);
+            lang.t_args("search.summary", &[("n", &n), ("items", &items)])
+        };
+        if self.task.is_some() {
             s = format!("{s}　{}", lang.t("search.searching"));
         }
         if self.truncated {
             s = format!("{s}　{}", lang.t("search.truncated"));
         }
-        if self.unreadable > 0 {
-            s = format!("{s}　{}", lang.t_args("search.unreadable", &[("n", &i18n::format_int(self.unreadable))]));
+        if !self.unreadable.is_empty() {
+            s = format!(
+                "{s}　{}",
+                lang.t_args("search.unreadable", &[("n", &i18n::format_int(self.unreadable.len()))])
+            );
         }
         Some((s, false))
     }
@@ -994,8 +1011,6 @@ pub(crate) fn excerpt(hit: &Hit) -> (String, Range<usize>) {
     single_row(text, hl.start - indent..hl.end - indent)
 }
 
-/// Results and replace previews have fixed-height rows. Keep the byte
-/// offsets in sync with the visible paragraph marks.
 pub(crate) fn single_row(text: String, mark: Range<usize>) -> (String, Range<usize>) {
     if !text.contains('\n') {
         return (text, mark);
@@ -1030,7 +1045,15 @@ fn trim_lead(excerpt: &str, hl: Range<usize>, keep: usize) -> (String, Range<usi
     (text, at(hl.start)..at(hl.end))
 }
 
-fn option(id: &'static str, label: &'static str, tip: String, on: bool, c: &Chrome) -> Button {
+pub(crate) fn option_button(
+    id: &'static str,
+    label: &'static str,
+    tip: String,
+    on: bool,
+    c: &Chrome,
+    press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> widgets::KeyTip {
+    let tip = SharedString::from(tip);
     widgets::button(id)
         .ghost()
         .h(px(26.0))
@@ -1039,8 +1062,31 @@ fn option(id: &'static str, label: &'static str, tip: String, on: bool, c: &Chro
         .named(label)
         .selected(on)
         .toggled(on)
-        .text_color(if on { widgets::chosen_ink(c) } else { widgets::off_ink(c) })
-        .accessibility_label(tip)
+        .text_color(if on { c.selected_ink } else { c.muted })
+        .accessibility_label(tip.clone())
+        .on_click(press)
+        .tip(tip)
+}
+
+type Flip = fn(&mut QueryOptions);
+
+pub(crate) fn option_buttons<V: 'static>(
+    [case, width, kana, regex, ruby]: [&'static str; 5],
+    o: QueryOptions,
+    toggle: fn(&mut V, Flip, &mut Context<V>),
+    cx: &Context<V>,
+) -> Div {
+    let c = chrome(cx);
+    let all: [(&str, &str, &str, bool, Flip); 5] = [
+        (case, "Aa", "find.match_case", o.match_case, |q| q.match_case = !q.match_case),
+        (width, "Ａa", "find.fold_width", o.fold_width, |q| q.fold_width = !q.fold_width),
+        (kana, "あア", "find.fold_kana", o.fold_kana, |q| q.fold_kana = !q.fold_kana),
+        (regex, ".*", "find.regex", o.regex, |q| q.regex = !q.regex),
+        (ruby, "《》", "find.include_ruby", o.include_ruby, |q| q.include_ruby = !q.include_ruby),
+    ];
+    div().flex().items_center().gap(px(2.0)).children(all.map(|(id, label, tip, on, flip)| {
+        option_button(id, label, cx.t(tip), on, &c, cx.listener(move |this, _, _, cx| toggle(this, flip, cx)))
+    }))
 }
 
 fn chip(
@@ -1050,41 +1096,15 @@ fn chip(
     cx: &App,
     press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let c = chrome(cx);
-    let (fill, hover, ink) = match (on, c.eink) {
-        (true, false) => (c.selected, c.selected_hover, c.selected_ink),
-        (true, true) => (c.hover, c.hover, c.fg),
-        (false, _) => (c.selected.opacity(0.0), c.hover, c.muted),
-    };
-    let edge = match (on, c.eink) {
-        (true, true) => Some(c.fg),
-        (true, false) => None,
-        (false, _) => Some(c.border),
-    };
-    let look = ButtonCustomVariant::new(cx)
-        .color(fill)
-        .foreground(ink)
-        .hover(hover)
-        .hover_foreground(if on { ink } else { c.fg })
-        .active(if on { fill } else { c.hover });
     let selector = id.clone();
     let button = widgets::button(SharedString::from(id))
         .debug_selector(move || selector)
-        .custom(look)
-        .h(px(if edge.is_some() { 23.0 } else { 25.0 }))
         .px_2()
         .max_w_full()
         .accessibility_label(title.clone())
         .child(div().min_w_0().truncate().ui_small().child(title))
-        .selected(on)
-        .toggled(on)
         .on_click(press);
-    // A button takes its edge away under the pointer, so it has none itself.
-    div()
-        .max_w_full()
-        .rounded(px(widgets::CONTROL_RADIUS))
-        .when_some(edge, |d, edge| d.border_1().border_color(edge))
-        .child(button)
+    widgets::chip(button, on, cx).max_w_full()
 }
 
 fn chips() -> Div {
@@ -1092,26 +1112,9 @@ fn chips() -> Div {
 }
 
 impl SearchPanel {
-    fn options(&self, cx: &mut Context<Self>) -> Div {
-        type Flip = fn(&mut QueryOptions);
-        let (lang, c, o) = (cx.lang(), chrome(cx), self.opts);
-        let all: [(&'static str, &'static str, &str, bool, Flip); 5] = [
-            ("search-case", "Aa", "find.match_case", o.match_case, |q| q.match_case = !q.match_case),
-            ("search-width", "Ａa", "find.fold_width", o.fold_width, |q| q.fold_width = !q.fold_width),
-            ("search-kana", "あア", "find.fold_kana", o.fold_kana, |q| q.fold_kana = !q.fold_kana),
-            ("search-regex", ".*", "find.regex", o.regex, |q| q.regex = !q.regex),
-            ("search-ruby", "《》", "find.include_ruby", o.include_ruby, |q| q.include_ruby = !q.include_ruby),
-        ];
-        div().flex().flex_wrap().items_center().gap(px(2.0)).children(all.map(|(id, label, tip, on, flip)| {
-            option(id, label, lang.t(tip), on, &c)
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(flip, cx)))
-                .tip(lang.t(tip))
-        }))
-    }
-
     fn boxes(&self, cx: &mut Context<Self>) -> Div {
         let (lang, c, replacing) = (cx.lang(), chrome(cx), self.replacing);
-        let can_replace = !self.searching && !self.truncated && !self.results.is_empty();
+        let can_replace = self.task.is_none() && !self.truncated && !self.results.is_empty();
         let query = history_input(
             &self.project,
             &self.query,
@@ -1139,8 +1142,8 @@ impl SearchPanel {
                     widgets::mini_icon("search-toggle-replace")
                         .text_color(c.muted)
                         .toggled(replacing)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.replacing = !this.replacing;
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            toggle_replace(&mut this.replacing, &this.query, &this.with, window, cx);
                             cx.notify();
                         }))
                         .icon_tip(twist, lang.t("find.show_replace")),
@@ -1166,7 +1169,7 @@ impl SearchPanel {
     fn summary(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (text, bad) = self.status(cx)?;
         let (lang, c) = (cx.lang(), chrome(cx));
-        let can_save = self.searched.is_some() && self.error.is_none() && !self.searching;
+        let can_save = self.searched.is_some() && self.error.is_none() && self.task.is_none();
         let has_results = !self.results.is_empty();
         let save = can_save.then(|| {
             let weak = cx.entity().downgrade();
@@ -1287,7 +1290,15 @@ impl Render for SearchPanel {
             .pb_2()
             .child(scope)
             .child(self.boxes(cx))
-            .child(self.options(cx))
+            .child(
+                option_buttons(
+                    ["search-case", "search-width", "search-kana", "search-regex", "search-ruby"],
+                    self.opts,
+                    Self::toggle_option,
+                    cx,
+                )
+                .flex_wrap(),
+            )
             .child(chips().children(fields))
             .child(chips().children(roots))
             .children(self.summary(cx));
@@ -1330,6 +1341,19 @@ impl Render for SearchPanel {
     }
 }
 
+pub(crate) fn toggle_replace(
+    replacing: &mut bool,
+    query: &Entity<InputState>,
+    with: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if *replacing && with.read(cx).focus_handle(cx).is_focused(window) {
+        query.update(cx, |q, cx| q.focus(window, cx));
+    }
+    *replacing = !*replacing;
+}
+
 fn collection_name_from_query(query: &str, fallback: String) -> String {
     let trimmed = query.trim();
     if trimmed.is_empty() { fallback } else { trimmed.to_string() }
@@ -1356,7 +1380,6 @@ mod tests {
         }
         let tall: Vec<f32> = rows.heights.iter().map(|size| size.height.as_f32()).collect();
         assert_eq!(tall, [ROW, HIT, HIT, ROW + GAP, HIT]);
-        assert_eq!(rows.len, tall.len());
         assert_eq!((rows.at(3), rows.at(4)), (Some(Row::Item(1)), Some(Row::Hit(1, 0))));
     }
 

@@ -57,13 +57,12 @@ impl Pane {
         let (on_bar, title) = (rows.clone(), cx.t("pane.view"));
         let button = dropdown::word("pane-view", name.clone()).accessibility_label(format!("{title}: {name}"));
         let menu = dropdown::menu(button, move |menu, _, cx| on_bar(menu, cx));
-        Some(Part::new(ruler.drop(&name, false), widgets::tip("pane-view", menu, title.clone())).or_rows(
-            GiveWayOrder::View,
-            move |menu, window, cx| {
-                let rows = rows.clone();
-                menu.submenu(title.clone(), window, cx, move |menu, _, cx| rows(menu, cx))
-            },
-        ))
+        Some(
+            Part::new(ruler.drop(&name, false), widgets::tip("pane-view", menu, title.clone()))
+                .or_rows(GiveWayOrder::View, move |menu, window, cx| {
+                    menu.submenu(title.clone(), window, cx, |menu, _, cx| rows(menu, cx))
+                }),
+        )
     }
 
     fn document_shown(&self, cx: &App) -> Option<ItemId> {
@@ -107,6 +106,13 @@ impl Pane {
                     p.focus(window, cx);
                 }))
             });
+            let lock = menu_item(cx.t("pane.lock"), "ruqoku::ToggleLockPane", cx).checked(locked).on_click(act(
+                &pane,
+                |p, window, cx| {
+                    p.set_locked(!p.locked, cx);
+                    p.focus(window, cx);
+                },
+            ));
             let menu = menu.separator();
             if detached {
                 let menu = match selection {
@@ -114,6 +120,7 @@ impl Pane {
                     None => menu,
                 };
                 return menu
+                    .item(lock)
                     .item(
                         menu_item(cx.t("cmd.return_pane_to_main"), "ruqoku::ReturnPaneToMain", cx)
                             .on_click(emit(PaneEvent::ToggleWindow)),
@@ -133,13 +140,7 @@ impl Pane {
                         .disabled(!can_split)
                         .on_click(emit(PaneEvent::SplitDown)),
                 )
-                .item(menu_item(cx.t("pane.lock"), "ruqoku::ToggleLockPane", cx).checked(locked).on_click(act(
-                    &pane,
-                    |p, window, cx| {
-                        p.set_locked(!p.locked, cx);
-                        p.focus(window, cx);
-                    },
-                )))
+                .item(lock)
                 .item(
                     menu_item(cx.t("cmd.move_pane_to_window"), "ruqoku::MovePaneToWindow", cx)
                         .disabled(!movable)
@@ -150,7 +151,7 @@ impl Pane {
                 None => menu,
             };
             menu.item(
-                menu_item(cx.t("pane.close"), "ruqoku::ClosePane", cx)
+                menu_item(cx.t("cmd.close_pane"), "ruqoku::ClosePane", cx)
                     .disabled(!can_close)
                     .on_click(emit(PaneEvent::Close)),
             )

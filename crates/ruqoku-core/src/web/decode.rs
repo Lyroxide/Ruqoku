@@ -49,7 +49,8 @@ fn charset_param(content_type: &str) -> Option<&str> {
 fn prescan(bytes: &[u8]) -> Option<&'static Encoding> {
     let b = &bytes[..bytes.len().min(PRESCAN)];
     if let Some(e) = xml_declaration(b) {
-        return Some(e);
+        // An ASCII XML declaration cannot itself be UTF-16.
+        return Some(if e == UTF_16LE || e == UTF_16BE { UTF_8 } else { e });
     }
     let mut i = 0;
     while i < b.len() {
@@ -172,7 +173,7 @@ fn attribute(b: &[u8], i: &mut usize) -> Option<(Vec<u8>, Vec<u8>)> {
 fn charset_in_content(s: &[u8]) -> Option<&'static Encoding> {
     let mut i = 0;
     loop {
-        let at = find_ci(s, i, b"charset")?;
+        let at = find(s, i, b"charset")?;
         i = at + 7;
         while s.get(i).is_some_and(|&c| is_space(c)) {
             i += 1;
@@ -220,10 +221,6 @@ fn starts_with_ci(s: &[u8], prefix: &[u8]) -> bool {
 
 fn find(s: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     s.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|p| from + p)
-}
-
-fn find_ci(s: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    s.get(from..)?.windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle)).map(|p| from + p)
 }
 
 #[cfg(test)]
@@ -296,6 +293,8 @@ mod tests {
         let declared_after_body = "<html><body><meta charset=euc-jp>";
         assert_eq!(prescan(declared_after_body.as_bytes()), None);
         assert_eq!(prescan(b"<meta charset=\"utf-16le\">"), Some(UTF_8));
+        let utf8 = format!("<?xml version='1.0' encoding='UTF-16'?>{PROSE}");
+        assert_eq!(decode(utf8.as_bytes(), None, None), utf8);
     }
 
     #[test]

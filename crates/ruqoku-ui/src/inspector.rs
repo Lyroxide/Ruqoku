@@ -6,13 +6,12 @@ pub(crate) mod paper;
 mod related;
 mod snapshots;
 
-pub use comments::quoted;
 pub(crate) use memos::{MemosRead, Written, writing};
 pub use paper::MemoAct;
 pub(crate) use paper::{CarriedMemo, Lift, Picture, gist, memo_menu, picture, pinned, sheet};
 pub(crate) use snapshots::snapshot_title;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -23,7 +22,7 @@ use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Render, Role,
+    InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Render, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div, img,
     prelude::*, px,
 };
@@ -35,7 +34,7 @@ use ruqoku_core::project::{
     SnapshotInfo, SnapshotKind, StoreError, TextKind, display_title,
 };
 use ruqoku_core::targets::{DocumentTarget, TargetStatus};
-use ruqoku_core::timestamp::{self, Day, Month, Timestamp};
+use ruqoku_core::timestamp::{Day, Month, Timestamp};
 use ruqoku_core::workspace::InspectorTab;
 use ruqoku_editor::{EditorConfig, Translate, Typeface, Typeset};
 
@@ -56,6 +55,10 @@ pub enum InspectorEvent {
     Memo(MemoRef, MemoAct),
     /// What is on a memo that is out was read or has changed.
     MemosChanged,
+    TakeSnapshot {
+        item: ItemId,
+        title: String,
+    },
     /// Compare was pressed for two versions of `item`.
     Compare {
         item: ItemId,
@@ -96,6 +99,9 @@ struct PendingReveal {
 
 struct CustomInputRow {
     input: Entity<InputState>,
+    field_type: CustomFieldType,
+    original: Vec<Option<CustomValue>>,
+    initial: String,
     _sub: Subscription,
 }
 
@@ -110,7 +116,6 @@ pub struct Inspector {
     page_right: bool,
     taking: bool,
     synopsis: Entity<TextareaState>,
-    notes: Entity<TextareaState>,
     memos: memos::Memos,
     comments: comments::CommentsState,
     names: names::NamesState,
@@ -125,7 +130,6 @@ pub struct Inspector {
     target_max: Entity<InputState>,
     synced_target: (String, String),
     custom_inputs: HashMap<String, CustomInputRow>,
-    synced_custom: HashMap<String, String>,
     date_picker: Option<(String, (i32, Month))>,
     snapshot_title: Entity<InputState>,
     focused_snapshot: Option<(SnapshotId, FocusHandle)>,
@@ -135,7 +139,6 @@ pub struct Inspector {
     listing: Option<Task<()>>,
     listed_at: Option<u64>,
     restored: Option<(ItemId, u64)>,
-    modified: Option<(ItemId, Option<Timestamp>)>,
     _subs: Vec<Subscription>,
 }
 
@@ -150,7 +153,6 @@ impl Inspector {
         cx: &mut Context<Self>,
     ) -> Self {
         let synopsis = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12));
-        let notes = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12));
         let keyword = cx.new(|cx| InputState::new(window, cx));
         let target_chars = cx.new(|cx| InputState::new(window, cx));
         let target_max = cx.new(|cx| InputState::new(window, cx));
@@ -215,7 +217,6 @@ impl Inspector {
             page_right: false,
             taking: false,
             synopsis,
-            notes,
             memos: memos::Memos::default(),
             comments: comments::CommentsState::default(),
             names,
@@ -231,7 +232,6 @@ impl Inspector {
             synced_target: (String::new(), String::new()),
             defaults: None,
             custom_inputs: HashMap::new(),
-            synced_custom: HashMap::new(),
             date_picker: None,
             snapshot_title,
             focused_snapshot: None,
@@ -241,7 +241,6 @@ impl Inspector {
             listing: None,
             listed_at: None,
             restored: None,
-            modified: None,
             _subs: subs,
         };
         this.sync_custom_inputs(false, window, cx);
@@ -260,8 +259,8 @@ impl Inspector {
         &self.synopsis
     }
 
-    pub fn notes_input(&self) -> &Entity<TextareaState> {
-        &self.notes
+    pub fn notes_input(&self) -> Option<&Entity<TextareaState>> {
+        Some(&self.memos.whole_notes.get(self.texts_of.as_ref()?)?.first()?.input)
     }
 
     pub fn target_chars_input(&self) -> &Entity<InputState> {
@@ -293,18 +292,17 @@ impl Inspector {
 
     fn sync_custom_inputs(&mut self, skip_focused: bool, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
-        let (fields, items): (Vec<CustomField>, Vec<Item>) = {
-            let p = self.project.read(cx).project();
-            (p.manifest().custom_fields.clone(), self.metadata_items(cx).cloned().collect())
-        };
-        let mut live = HashSet::new();
-        for field in &fields {
-            if matches!(field.kind, CustomFieldKind::Text | CustomFieldKind::Number | CustomFieldKind::Date) {
-                live.insert(field.id.clone());
-            }
-        }
-        self.custom_inputs.retain(|id, _| live.contains(id));
-        self.synced_custom.retain(|id, _| live.contains(id));
+        let fields: Vec<_> = self
+            .project
+            .read(cx)
+            .project()
+            .manifest()
+            .custom_fields
+            .iter()
+            .filter(|f| matches!(f.kind, CustomFieldKind::Text | CustomFieldKind::Number | CustomFieldKind::Date))
+            .cloned()
+            .collect();
+        self.custom_inputs.retain(|id, _| fields.iter().any(|f| f.id == *id));
         if self
             .date_picker
             .as_ref()
@@ -313,78 +311,64 @@ impl Inspector {
             self.date_picker = None;
         }
         for field in &fields {
-            if !matches!(field.kind, CustomFieldKind::Text | CustomFieldKind::Number | CustomFieldKind::Date) {
+            if skip_focused
+                && self
+                    .custom_inputs
+                    .get(&field.id)
+                    .is_some_and(|r| r.input.read(cx).focus_handle(cx).is_focused(window))
+            {
                 continue;
             }
-            let input = if let Some(row) = self.custom_inputs.get(&field.id) {
-                row.input.clone()
-            } else {
-                let input = cx.new(|cx| InputState::new(window, cx));
-                let f_id = field.id.clone();
-                let sub = cx.subscribe_in(&input, window, move |this: &mut Self, _, ev: &InputEvent, window, cx| {
-                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        this.commit_custom_input(&f_id, window, cx);
-                    }
-                });
-                self.custom_inputs.insert(field.id.clone(), CustomInputRow { input: input.clone(), _sub: sub });
-                input
-            };
-            let shared = widgets::common_value(&items, |it| it.custom_value(field));
-            let mixed = !items.is_empty() && shared.is_none();
-            let text = match shared.flatten() {
-                Some(CustomValue::Text(s)) => s,
-                Some(CustomValue::Number(n)) => n.format_plain(),
-                Some(CustomValue::Date(d)) => timestamp::format_day(d),
-                _ => String::new(),
-            };
-            let placeholder = if mixed {
+            let field_type = field.kind.field_type();
+            let original: Vec<_> = self.metadata_items(cx).map(|it| it.custom_value(field)).collect();
+            let shared = original.first().filter(|v| original.iter().all(|val| val == *v));
+            let placeholder = if !original.is_empty() && shared.is_none() {
                 lang.t("meta.mixed")
-            } else if matches!(field.kind, CustomFieldKind::Date) {
+            } else if field_type == CustomFieldType::Date {
                 lang.t("date.placeholder")
             } else {
                 String::new()
             };
-            if skip_focused && input.read(cx).focus_handle(cx).is_focused(window) {
-                continue;
-            }
-            self.synced_custom.insert(field.id.clone(), text.clone());
-            input.update(cx, |s, cx| {
+            let text = shared.cloned().flatten().and_then(|v| v.into_text(field)).unwrap_or_default();
+            let row = self.custom_inputs.entry(field.id.clone()).or_insert_with(|| {
+                let input = cx.new(|cx| InputState::new(window, cx));
+                let id = field.id.clone();
+                let sub = cx.subscribe_in(&input, window, move |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.commit_custom_input(&id, window, cx);
+                    }
+                });
+                CustomInputRow { input, field_type, initial: String::new(), original: Vec::new(), _sub: sub }
+            });
+            row.field_type = field_type;
+            row.original = original;
+            row.input.update(cx, |s, cx| {
                 s.set_placeholder(placeholder, window, cx);
-                if s.value().as_ref() != text.as_str() {
-                    s.set_value(text, window, cx);
+                if s.value().as_ref() != text {
+                    s.set_value(text.clone(), window, cx);
                 }
             });
+            row.initial = text;
         }
     }
 
-    fn commit_custom_input(&mut self, field_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.custom_inputs.get(field_id).map(|r| r.input.clone()) else {
-            return;
-        };
-        let raw = input.read(cx).value().to_string();
-        if self.synced_custom.get(field_id).map(String::as_str).unwrap_or("") == raw {
-            return;
-        }
-        let Some(field_type) =
-            self.project.read(cx).project().manifest().custom_field(field_id).map(|f| f.kind.field_type())
-        else {
-            return;
-        };
-        if matches!(field_type, CustomFieldType::Checkbox | CustomFieldType::Choice) {
+    fn commit_custom_input(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.custom_inputs.get(id) else { return };
+        let raw = row.input.read(cx).value();
+        let Some(field) = self.project.read(cx).project().manifest().custom_field(id) else { return };
+        let current = field.kind.field_type() == row.field_type
+            && self.metadata_items(cx).map(|it| it.custom_value(field)).eq(row.original.iter().cloned());
+        if raw.as_ref() == row.initial && current {
             return;
         }
-        let Some(value) = widgets::parse_custom_input(field_type, &raw) else {
-            self.sync_custom_inputs(false, window, cx);
-            return;
-        };
-        let already_same = {
-            let p = self.project.read(cx).project();
-            p.manifest()
-                .custom_field(field_id)
-                .is_some_and(|f| self.metadata_items(cx).all(|it| it.custom_value(f) == value))
-        };
-        if !already_same {
-            self.set_meta(MetaChange::Custom { field: field_id.to_string(), value }, cx);
+        if raw.as_ref() != row.initial
+            && let Some(value) = widgets::parse_custom_input(row.field_type, &raw)
+        {
+            if current {
+                self.set_meta(MetaChange::Custom { field: id.to_owned(), value }, cx);
+            } else {
+                self.refused(StoreError::Changed, cx);
+            }
         }
         self.sync_custom_inputs(false, window, cx);
     }
@@ -430,11 +414,15 @@ impl Inspector {
         it.kind.has_text().then_some(it.target)
     }
 
+    fn target_text(target: Option<DocumentTarget>) -> (String, String) {
+        let chars = target.map(|t| i18n::format_int(t.chars())).unwrap_or_default();
+        let limit = target.and_then(DocumentTarget::max_chars).map(i18n::format_int).unwrap_or_default();
+        (chars, limit)
+    }
+
     fn sync_target_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx.lang();
-        let target = self.edited_target(cx).flatten();
-        let chars_val = target.map(|t| i18n::format_int(t.chars())).unwrap_or_default();
-        let max_val = target.and_then(DocumentTarget::max_chars).map(i18n::format_int).unwrap_or_default();
+        let (chars_val, max_val) = Self::target_text(self.edited_target(cx).flatten());
         self.synced_target = (chars_val.clone(), max_val.clone());
         // An empty target or limit says there is none, in words: a number
         // there, even grey, would read as one set.
@@ -455,36 +443,25 @@ impl Inspector {
     fn commit_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chars_raw = self.target_chars.read(cx).value().to_string();
         let max_raw = self.target_max.read(cx).value().to_string();
+        let Some(old) = self.edited_target(cx) else { return };
+        let current = Self::target_text(old) == self.synced_target;
         if chars_raw == self.synced_target.0 && max_raw == self.synced_target.1 {
+            if !current {
+                self.sync_target_inputs(window, cx);
+            }
             return;
         }
-        let Some(old) = self.edited_target(cx) else { return };
-        let chars_trimmed = chars_raw.trim();
-        let max_trimmed = max_raw.trim();
-        let new_target = if chars_trimmed.is_empty() {
-            None
-        } else {
-            let Some(chars) = widgets::parse_count(chars_trimmed) else {
-                self.sync_target_inputs(window, cx);
-                return;
-            };
-            if chars == 0 {
-                None
-            } else {
-                let max = if max_trimmed.is_empty() {
-                    None
-                } else {
-                    let Some(m) = widgets::parse_count(max_trimmed) else {
-                        self.sync_target_inputs(window, cx);
-                        return;
-                    };
-                    Some(m)
-                };
-                DocumentTarget::new(chars, max)
-            }
+        let (Some(chars), Some(max)) = (widgets::typed_count(&chars_raw), widgets::typed_count(&max_raw)) else {
+            self.sync_target_inputs(window, cx);
+            return;
         };
+        let new_target = DocumentTarget::new(chars, Some(max));
         if new_target != old {
-            self.set_meta(MetaChange::Target(new_target), cx);
+            if current {
+                self.set_meta(MetaChange::Target(new_target), cx);
+            } else {
+                self.refused(StoreError::Changed, cx);
+            }
         }
         self.sync_target_inputs(window, cx);
     }
@@ -531,7 +508,7 @@ impl Inspector {
         self.snapshot_title.update(cx, |s, cx| s.set_value("", window, cx));
         self.texts_of = None;
         self.reading = None;
-        self.modified = None;
+        self.listing = None;
         self.snapshots.clear();
         self.snapshots_of = None;
         self.selected.clear();
@@ -574,7 +551,6 @@ impl Inspector {
                 }
                 let members = self.project.read(cx).project().members(&ids);
                 self.project.update(cx, |m, cx| m.ensure_counted(&members, cx));
-                self.load_modified(cx);
             }
             InspectorTab::Comments => {
                 if self.comments.of.as_ref() != self.one() {
@@ -582,7 +558,7 @@ impl Inspector {
                 }
             }
             InspectorTab::Snapshots => {
-                if self.snapshots_of.as_ref() != self.one() {
+                if self.listed_at != Some(self.project.read(cx).project().revision()) {
                     self.list_snapshots(window, cx);
                 }
             }
@@ -615,19 +591,8 @@ impl Inspector {
                     self.synopsis.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
                 }
             }
-            ProjectEvent::TextChanged(id, _) if self.one() == Some(id) => {
-                self.modified = Some((id.clone(), Some(Timestamp::now())));
-                if self.visible_tab(cx) == InspectorTab::Details {
-                    cx.notify();
-                }
-            }
+            ProjectEvent::TextChanged(id, _) if self.one() == Some(id) => cx.notify(),
             ProjectEvent::Counted => cx.notify(),
-            ProjectEvent::Loaded(id, None) if self.one() == Some(id) => {
-                if self.tab == InspectorTab::Comments {
-                    self.load_comments(window, cx);
-                }
-                cx.notify();
-            }
             ProjectEvent::BatchLoaded(items)
                 if self.tab == InspectorTab::Comments
                     && self.one().is_some_and(|one| items.iter().any(|(id, err)| id == one && err.is_none())) =>
@@ -635,9 +600,9 @@ impl Inspector {
                 self.load_comments(window, cx);
                 cx.notify();
             }
-            ProjectEvent::Loaded(..) | ProjectEvent::BatchLoaded(..) => cx.notify(),
+            ProjectEvent::BatchLoaded(..) => cx.notify(),
             ProjectEvent::CommentsChanged(id) if self.one() == Some(id) => self.load_comments(window, cx),
-            ProjectEvent::SnapshotTaken(id, _) if self.one() == Some(id) => self.list_snapshots(window, cx),
+            ProjectEvent::SnapshotTaken(id) if self.one() == Some(id) => self.snapshots_changed(window, cx),
             ProjectEvent::ThumbnailDone(id) | ProjectEvent::PictureChanged(id)
                 if self.one() == Some(id) || self.comments.shows(id) =>
             {
@@ -648,11 +613,9 @@ impl Inspector {
     }
 
     fn load_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.synopsis.update(cx, |s, cx| s.set_value("", window, cx));
         let p = self.project.read(cx).project();
-        let Some(id) = self.one().filter(|id| p.item(id).is_some()).cloned() else {
-            self.synopsis.update(cx, |s, cx| s.set_value("", window, cx));
-            return;
-        };
+        let Some(id) = self.one().filter(|id| p.item(id).is_some()).cloned() else { return };
         let (syn, notes) = (p.plain_file(&id, TextKind::Synopsis), p.plain_file(&id, TextKind::Notes));
         let read = cx.background_spawn(async move { (syn.read(), notes.read()) });
         self.reading = Some(cx.spawn_in(window, async move |this, cx| {
@@ -661,14 +624,15 @@ impl Inspector {
                 if this.one() != Some(&id) || this.project.read(cx).project().item(&id).is_none() {
                     return;
                 }
+                if let Ok(s) = &syn {
+                    this.synopsis.update(cx, |st, cx| st.set_value(s.clone(), window, cx));
+                }
                 match (syn, notes) {
-                    (Ok(s), Ok(n)) => {
-                        this.synopsis.update(cx, |st, cx| st.set_value(s, window, cx));
+                    (Ok(_), Ok(n)) => {
                         // A floating memo can still be edited while the read is in flight.
                         if !this.memos.whole_notes.contains_key(&id) {
                             this.sync_memos(&id, &n, window, cx);
                         }
-                        this.notes = this.memos.whole_notes[&id][0].input.clone();
                         this.texts_of = Some(id);
                         this.apply_reveal(window, cx);
                     }
@@ -742,7 +706,6 @@ impl Inspector {
         let Some(id) = self.texts_of.clone().filter(|id| p.item(id).is_some()) else { return };
         let text = self.synopsis.read(cx).value().to_string();
         self.project.update(cx, |m, cx| m.save_plain(&id, TextKind::Synopsis, &text, cx));
-        self.modified = Some((id, Some(Timestamp::now())));
     }
 
     fn set_meta(&mut self, change: MetaChange, cx: &mut Context<Self>) {
@@ -750,13 +713,8 @@ impl Inspector {
         if ids.is_empty() {
             return;
         }
-        match self.project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(&ids, change))) {
-            Ok(()) => {
-                if let Some(id) = self.one().cloned() {
-                    self.modified = Some((id, Some(Timestamp::now())));
-                }
-            }
-            Err(e) => self.refused(e, cx),
+        if let Err(e) = self.project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(&ids, change))) {
+            self.refused(e, cx);
         }
         cx.notify();
     }
@@ -771,25 +729,6 @@ impl Inspector {
         self.notices.update(cx, |n, cx| n.error(msg, cx));
     }
 
-    fn load_modified(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.one().cloned() else { return };
-        if self.modified.as_ref().is_some_and(|(m, _)| *m == id) {
-            return;
-        }
-        let dir = self.project.read(cx).project().change_files(&id);
-        let read = cx.background_spawn(async move { dir.latest_change() });
-        cx.spawn(async move |this, cx| {
-            let t = read.await;
-            let _ = this.update(cx, |this: &mut Inspector, cx| {
-                if this.one() == Some(&id) && this.modified.is_none() {
-                    this.modified = Some((id, t));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     fn render_tabs(&self, tab: InspectorTab, c: &Chrome, cx: &mut Context<Self>) -> Div {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
@@ -800,7 +739,7 @@ impl Inspector {
             InspectorTab::Related => document || planted,
             InspectorTab::Comments | InspectorTab::Snapshots => document,
         };
-        let mut tabs = widgets::panel_tabs().id("insp-tabs").role(Role::RadioGroup).flex_1();
+        let mut tabs = div().flex().h_full().min_w_0().id("insp-tabs").role(Role::RadioGroup).flex_1();
         for t in InspectorTab::ALL.into_iter().filter(offered) {
             let button = widgets::button(SharedString::from(format!("insp-tab-{}", t.key())))
                 .debug_selector(move || format!("insp-tab-{}", t.key()))
@@ -881,12 +820,8 @@ fn section_head(text: impl Into<SharedString>, c: &Chrome) -> Stateful<Div> {
     section_name(text, c).mt(px(12.0)).border_t_1().border_color(c.border)
 }
 
-fn picked_ground(c: &Chrome) -> Hsla {
-    c.landing()
-}
-
 fn picked<E: Styled>(e: E, c: &Chrome) -> E {
-    let e = e.bg(picked_ground(c));
+    let e = e.bg(c.landing());
     if c.eink { e.border_color(c.fg) } else { e }
 }
 
@@ -917,7 +852,7 @@ impl Render for Inspector {
             InspectorTab::Related => self.render_related(cx),
         };
         let remaining = crate::motion::change("inspector-tab", Some(tab), crate::motion::PANEL, window, cx);
-        let ground = if self.taking { crate::theme::over(picked_ground(&c), c.sidebar) } else { c.sidebar };
+        let ground = if self.taking { crate::theme::over(c.landing(), c.sidebar) } else { c.sidebar };
         let page_right = self.page_right;
         div()
             .track_focus(&self.focus)

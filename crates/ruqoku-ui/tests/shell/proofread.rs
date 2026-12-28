@@ -1,14 +1,5 @@
 use super::*;
 
-fn story(cx: &mut TestAppContext, a: &str, b: &str) -> (Fixture, Win) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, a, b);
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
-    (f, win)
-}
-
 #[gpui::test]
 fn proofread_sees_the_draft_and_selects_visible_text_without_the_notation(cx: &mut TestAppContext) {
     let (f, win) = story(cx, "｜春《はる》の朝。\n\n｜《鈴》を見た。なぜか寒い。", "雨。");
@@ -160,7 +151,7 @@ fn finishing_a_jump_cannot_take_focus_from_newer_input(cx: &mut TestAppContext) 
     win.press(cx, "secondary-shift-p");
     win.settle(cx);
     win.type_text(cx, "proof");
-    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.finder().unwrap().read(cx).query(cx)), "proof");
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.finder().unwrap().read(cx).input().read(cx).value()), "proof");
     win.press(cx, "escape");
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "月夜のことだ。何故か静かだった。");
@@ -276,9 +267,7 @@ fn ignoring_a_group_applies_across_voices_and_can_be_revealed_after_rescanning(c
 #[gpui::test]
 fn the_project_name_index_protects_aliases_and_refreshes_only_when_applicable(cx: &mut TestAppContext) {
     use ruqoku_core::project::{Alias, PageNames};
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "ルネフィア。ルネフィア。", "雪。");
+    let f = fixture_with(cx, "ルネフィア。ルネフィア。", "雪。");
     let (_, cast) = name_pages(&f, &["アーシャ"]);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);

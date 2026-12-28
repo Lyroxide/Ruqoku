@@ -64,10 +64,9 @@ fn one_kind<K: Copy + PartialEq>(kinds: impl IntoIterator<Item = K>) -> Option<K
     kinds.all(|k| k == first).then_some(first)
 }
 
-pub fn way<K: Copy>(lead: &Lead<K>, turn: f32, end: f32, kind: K) -> Vec<Piece<K>> {
+pub fn way<K>(lead: &Lead<K>, turn: f32, end: f32) -> Vec<Piece<K>> {
     let points = [(lead.over, lead.from), (lead.over, turn), (lead.stem, turn), (lead.stem, end)];
-    let kind = Some(kind);
-    points.windows(2).filter(|p| p[0] != p[1]).map(|p| Piece { a: p[0], b: p[1], kind }).collect()
+    points.windows(2).filter(|p| p[0] != p[1]).map(|p| Piece { a: p[0], b: p[1], kind: None }).collect()
 }
 
 pub fn pieces<K: Copy + PartialEq>(leads: &[Lead<K>], turns: &[f32], zone: &Zone) -> Vec<Piece<K>> {
@@ -271,7 +270,7 @@ mod tests {
             let ways: Vec<Vec<Piece<usize>>> = leads
                 .iter()
                 .zip(&turns)
-                .map(|(l, &turn)| l.ends.iter().flat_map(|&(end, kind)| way(l, turn, end, kind)).collect())
+                .map(|(l, &turn)| l.ends.iter().flat_map(|&(end, _)| way(l, turn, end)).collect())
                 .collect();
             for (i, a) in leads.iter().enumerate() {
                 for (j, b) in leads.iter().enumerate().skip(i + 1) {

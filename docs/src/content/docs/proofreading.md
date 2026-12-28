@@ -37,7 +37,7 @@ The summary counts letters and digits, without spaces or punctuation. The kanji 
 
 Ruqoku treats paired 「」 as dialogue. Check **Quotation marks** for unmatched brackets and places where Ruqoku inferred continued speech. This list covers both narration and dialogue.
 
-If you use 『』 or 《》 for speech, turn on **Include dialogue in 『』 and 《》** before scanning. The brackets must enclose a whole paragraph with sentence punctuation, as in `『待って！』`. A book title in the middle of a sentence stays in the narration.
+If you use 『』 or 《》 for speech, turn on **Include dialogue in 『』 and 《》** before scanning. The brackets must enclose a whole paragraph with sentence punctuation, as in `『待って！』`. Neither kind closes an earlier 「. A book title in the middle of a sentence stays in the narration.
 
 ## Find repetitions
 
@@ -45,15 +45,15 @@ Before scanning, you can change the distance between repeats, the minimum number
 
 - **Nearby repeats** checks narration and dialogue separately in each document. By default, each use must start within 600 characters of the previous one. The result shows the whole stretch from the first use to the end of the last. A single kanji needs at least three uses.
 - **Sentence endings** finds runs of three matching endings by default. Every sentence in `起きた。窓を開けました。外を見ました。` ends in た. Open the run and select **〜ました** to see just the last two.
-- **Crutch words** counts expressions such as ふと and なんとなく. To check an expression of your own, add it to **Tracked phrases** before scanning.
+- **Crutch words** counts expressions such as ふと and なんとなく. To check an expression of your own, add it to **Tracked phrases** before scanning. You can track a common word such as こと without losing the spelling comparison with 事.
 - **Word frequency** groups forms of the same word. By default, it hides single occurrences, common words such as particles, and recognized names.
-- **Recurring terms** helps find compounds such as place names that Ruqoku may have split into several words.
+- **Recurring terms** helps find compounds such as place names that Ruqoku may have split into several words. When you mark a term such as 【暁の鐘】 more than once, Ruqoku also looks for uses without brackets.
 
 In **Nearby repeats**, choose **Phrases** for longer expressions, or **Crutch words** for clusters of the same habit. In the frequency and crutch word lists, **per 10k** is the number of uses per 10,000 characters in the selected text.
 
 ## Use your own lists
 
-Before scanning, choose a list and enter one item per line. Add words to **Ignored words** to hide them from frequency and repetition lists without removing them from spelling comparisons. Add names under **Protected names** to keep them together. Ruqoku already uses the project's [names and aliases](../names/).
+Before scanning, choose a list and enter one item per line. Add words to **Ignored words** to hide them from frequency and repetition lists without removing them from spelling comparisons. Add names under **Protected names** to keep them together. Ruqoku already uses the project's [names and aliases](../names/). A protected name matches both full-width and half-width forms, including ガ, ｶﾞ and ガ. Uppercase and lowercase letters still differ.
 
 In **Spelling groups**, separate the spellings on each line with `/`, for example `時計 / とけい`. Use each spelling in only one group. Your group replaces any built-in group that shares a spelling with it. Ruqoku looks for whole words, so `物 / もの` doesn't count the 物 in 動物.
 

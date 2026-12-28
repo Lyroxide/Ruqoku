@@ -31,7 +31,7 @@
 |---|---|
 | Windows 10・11（x64） | `ruqoku-<バージョン>-windows-x86_64-setup.exe` は、ログイン中のユーザーだけにインストールするもので、管理者権限は要りません。`.zip` は展開した場所でそのまま使えます。 |
 | macOS 11以降（Appleシリコン・Intel） | `ruqoku-<バージョン>-macos-universal.dmg`。鏤刻を「アプリケーション」にドラッグします。 |
-| Linux（x86-64） | `ruqoku-<バージョン>-linux-x86_64.AppImage` に実行権限を付けて起動します。`.tar.gz` の中の `install.sh` は `~/.local` にインストールします。Arch Linux では AUR の [`ruqoku`](https://aur.archlinux.org/packages/ruqoku) か [`ruqoku-bin`](https://aur.archlinux.org/packages/ruqoku-bin) を使えます。 |
+| Linux（x86-64） | `ruqoku-<バージョン>-linux-x86_64.AppImage` に実行権限を付けて起動します。`.tar.gz` の中の `install.sh` は `~/.local` にインストールします。 |
 
 **署名のないビルドを初めて開くとき**　リリースには、まだ有償のコード署名が付いていないことがあります。
 - Windows で「WindowsによってPCが保護されました」と表示されたら、「詳細情報」を選び、「実行」を押します。

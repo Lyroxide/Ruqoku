@@ -100,14 +100,9 @@ fn pop_other(mut pop: impl FnMut() -> Option<NavEntry>, here: Option<&NavEntry>)
 }
 
 fn dedup_keep_last(v: &mut Vec<NavEntry>) {
-    let mut i = 0;
-    while i + 1 < v.len() {
-        if v[i].same_subject(&v[i + 1]) {
-            v.remove(i);
-        } else {
-            i += 1;
-        }
-    }
+    v.reverse();
+    v.dedup_by(|a, b| a.same_subject(b));
+    v.reverse();
 }
 
 #[cfg(test)]

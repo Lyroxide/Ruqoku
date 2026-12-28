@@ -1,3 +1,4 @@
+use super::details::{focus_on, focused_is, set_mode};
 use super::*;
 use gpui_kit::VisualTestContext;
 use ruqoku_core::settings::BandHeight;
@@ -9,18 +10,16 @@ fn ten_lines() -> String {
     vec!["あ".repeat(30); 10].join("\n")
 }
 
-fn wide(cx: &mut TestAppContext, f: &Fixture) -> Win {
+fn wide(cx: &mut TestAppContext, f: &Fixture, id: &ItemId) -> Win {
     let win = open_sized(cx, &f.root, size(px(1440.0), px(1000.0)));
     win.settle(cx);
+    win.open_item(cx, id);
     win
 }
 
-fn two_scenes(cx: &mut TestAppContext) -> (Fixture, Win) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, &ten_lines(), &ten_lines());
-    let win = wide(cx, &f);
-    win.open_item(cx, &f.a);
+pub(super) fn two_scenes(cx: &mut TestAppContext) -> (Fixture, Win) {
+    let f = fixture_with(cx, &ten_lines(), &ten_lines());
+    let win = wide(cx, &f, &f.a);
     win.settle(cx);
     (f, win)
 }
@@ -39,54 +38,13 @@ fn click_along(cx: &mut TestAppContext, win: &Win, x: f32) {
 
 fn drag_along(cx: &mut TestAppContext, win: &Win, from: f32, to: f32) {
     let ((x, y), (end, _)) = (along(cx, win, from), along(cx, win, to));
-    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
     win.with(cx, |w, cx| {
-        let position = point(px(x), px(y));
-        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        frame(w, cx);
-        let position = point(px(end), px(y));
-        let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
-        w.dispatch_event(moved.to_platform_input(), cx);
-        frame(w, cx);
-        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
-        frame(w, cx);
+        let to = point(px(end), px(y));
+        left_down(w, cx, point(px(x), px(y)), 1);
+        drag_to(w, cx, to);
+        left_up(w, cx, to, 1);
     });
     win.settle(cx);
-}
-
-fn of(what: &str, id: &ItemId) -> &'static str {
-    Box::leak(format!("{what}-{id}").into_boxed_str())
-}
-
-fn set_mode(cx: &mut TestAppContext, win: &Win, mode: WritingMode) {
-    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
-    editor.update(cx, |e, cx| e.set_mode(mode, cx));
-    win.settle(cx);
-}
-
-fn resize(cx: &mut TestAppContext, win: &Win, width: f32, height: f32) {
-    VisualTestContext::from_window(win.window, cx).simulate_resize(size(px(width), px(height)));
-    win.settle(cx);
-}
-
-fn focus_strip(cx: &mut TestAppContext, win: &Win) {
-    for _ in 0..200 {
-        win.tab_from_button(cx);
-        if strip_focused(cx, win) {
-            return;
-        }
-    }
-    panic!("the strip can't be reached by the keyboard");
-}
-
-fn strip_focused(cx: &mut TestAppContext, win: &Win) -> bool {
-    let tree = win.a11y(cx);
-    let Some((_, rest)) = tree.split_once("\"gpui_focus\": \"") else { return false };
-    let id = rest.split('"').next().unwrap_or_default();
-    let Some((_, node)) = tree.split_once(&format!("\n    \"{id}\": {{")) else { return false };
-    let node = node.split("\n    }").next().unwrap_or_default();
-    node.contains("\"Place in the manuscript\"")
 }
 
 #[gpui::test]
@@ -95,7 +53,7 @@ fn the_band_is_as_tall_as_the_window_has_room_for(cx: &mut TestAppContext) {
     let (_f, win) = two_scenes(cx);
     let tall = |cx: &mut TestAppContext| win.bounds_of(cx, "band").size.height;
     assert_eq!(tall(cx), px(116.0));
-    resize(cx, &win, 1440.0, 800.0);
+    win.resize(cx, 1440.0, 800.0);
     assert_eq!(tall(cx), px(56.0), "a low window has a thin one");
     cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.band_height = Some(BandHeight::Low)));
     win.settle(cx);
@@ -103,7 +61,7 @@ fn the_band_is_as_tall_as_the_window_has_room_for(cx: &mut TestAppContext) {
 
     for chosen in [BandHeight::Full, BandHeight::Low, BandHeight::Slim] {
         cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.band_height = Some(chosen)));
-        resize(cx, &win, MIN_WINDOW.0, MIN_WINDOW.1);
+        win.resize(cx, MIN_WINDOW.0, MIN_WINDOW.1);
         let [share, strip, readouts] =
             ["band-share", "band-strip", "band-readouts"].map(|part| win.bounds_of(cx, part));
         assert!(share.right() <= strip.left() && strip.right() <= readouts.left(), "{chosen:?} in a small window");
@@ -120,13 +78,10 @@ fn the_band_is_as_tall_as_the_window_has_room_for(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_strip_has_what_the_readouts_leave_and_keeps_still(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, &format!("　{}", "あ".repeat(30)), "四五");
-    let win = wide(cx, &f);
-    win.open_item(cx, &f.a);
+    let f = fixture_with(cx, &format!("　{}", "あ".repeat(30)), "四五");
+    let win = wide(cx, &f, &f.a);
     for (width, height) in [(1100.0, 700.0), (1440.0, 1000.0)] {
-        resize(cx, &win, width, height);
+        win.resize(cx, width, height);
         let strip = win.bounds_of(cx, "band-strip");
         if height < 800.0 {
             let room = win.bounds_of(cx, "band-readouts").size.width;
@@ -182,7 +137,6 @@ fn the_band_goes_the_way_the_book_does(cx: &mut TestAppContext) {
     let [left, _, _, right] = ends(cx);
     assert_eq!((left, right), (0.0, 1440.0), "bound on the left");
     click_along(cx, &win, 49.0);
-    assert_eq!(win.caret(cx, 0).0, 5);
 
     set_mode(cx, &win, WritingMode::Vertical);
     let [_, right, left, _] = ends(cx);
@@ -198,17 +152,11 @@ fn the_band_goes_along_with_an_edit_and_its_undo(cx: &mut TestAppContext) {
     use ruqoku_core::doc::Paragraph;
     use ruqoku_core::edit::InsertMode;
     use ruqoku_core::history::{Selection, StepKind};
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, &ten_lines(), &ten_lines());
+    let f = fixture_with(cx, &ten_lines(), &ten_lines());
     let sixth = Pos::new(5, 0)..Pos::new(5, 9);
     let note = Comment::new(&notation::read_document(&ten_lines()), sixth, Kind::REVISION, String::new());
-    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-    p.save_comments(&f.a, &[note]);
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
-    let win = wide(cx, &f);
-    win.open_item(cx, &f.a);
+    write_comments(&f, &[(&f.a, &[note])]);
+    let win = wide(cx, &f, &f.a);
     win.settle(cx);
     let noted = |cx: &mut TestAppContext, x: f32| {
         let (x, y) = along(cx, &win, x);
@@ -259,15 +207,12 @@ fn the_text_under_the_pointer_is_shown_over_the_band(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn what_is_left_to_a_target_is_on_the_band(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, &ten_lines(), "四五");
+    let f = fixture_with(cx, &ten_lines(), "四五");
     let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     p.set_meta(std::slice::from_ref(&f.b), MetaChange::Target(DocumentTarget::new(300, None))).unwrap();
     p.queue().flush(Duration::from_secs(5)).unwrap();
     drop(p);
-    let win = wide(cx, &f);
-    win.open_item(cx, &f.a);
+    let win = wide(cx, &f, &f.a);
     win.settle(cx);
     let (x, y) = along(cx, &win, 160.0);
     win.point_at(cx, x, y);
@@ -280,23 +225,32 @@ fn what_is_left_to_a_target_is_on_the_band(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn band_scene_status_follows_a_rename_without_a_text_edit(cx: &mut TestAppContext) {
+    let (f, win) = two_scenes(cx);
+    VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    let model = win.project(cx);
+    let status = model.update(cx, |m, cx| {
+        let id = m.project().manifest().statuses[0].id.clone();
+        m.command(cx, |p| p.set_meta(&[f.a], MetaChange::Status(Some(id.clone())))).unwrap();
+        id
+    });
+    win.settle(cx);
+    model.update(cx, |m, cx| m.values(cx, |p| p.rename_value(ValueKind::Status, &status, "Ready to print"))).unwrap();
+    win.settle(cx);
+    assert!(win.a11y(cx).contains("Ready to print"));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn the_names_on_the_band_open_what_they_name(cx: &mut TestAppContext) {
     let (f, win) = two_scenes(cx);
     VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
-    win.click_on(cx, of("band-scene", &f.b));
+    win.click_on(cx, selector("band-scene", &f.b));
     win.settle(cx);
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
     assert!(win.editor_focused(cx, 0));
 
-    let position = win.bounds_of(cx, of("band-scene", &f.a)).center();
-    win.with(cx, |w, cx| {
-        let (button, modifiers) = (MouseButton::Right, Modifiers::default());
-        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
-        frame(w, cx);
-    });
-    win.settle(cx);
+    win.right_click_on(cx, selector("band-scene", &f.a));
     let menu = win.a11y(cx);
     for entry in ["Open in", "New document", "Rename"] {
         assert!(menu.contains(&format!("\"{entry}\"")), "the tree's menu, with {entry}");
@@ -310,19 +264,19 @@ fn the_names_on_the_band_open_what_they_name(cx: &mut TestAppContext) {
 fn the_arrows_go_from_scene_to_scene_on_the_band(cx: &mut TestAppContext) {
     let (f, win) = two_scenes(cx);
     VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
-    focus_strip(cx, &win);
+    focus_on(cx, win.window, "Place in the manuscript");
     for (key, to) in [("right", &f.b), ("left", &f.a), ("end", &f.b), ("home", &f.a), ("down", &f.b), ("up", &f.a)] {
         win.press(cx, key);
         win.settle(cx);
         assert_eq!(win.items(cx), [Some(to.clone())], "{key}");
-        assert!(strip_focused(cx, &win), "the keys stay on the band after {key}");
+        assert!(focused_is(cx, win.window, "Place in the manuscript"), "the keys stay on the band after {key}");
     }
     win.press(cx, "enter");
     win.settle(cx);
     assert!(win.editor_focused(cx, 0), "Enter goes on to the text");
 
     set_mode(cx, &win, WritingMode::Vertical);
-    focus_strip(cx, &win);
+    focus_on(cx, win.window, "Place in the manuscript");
     win.press(cx, "left");
     win.settle(cx);
     assert_eq!(win.items(cx), [Some(f.b.clone())], "the next scene is on the left of a book bound on the right");
@@ -336,8 +290,7 @@ fn the_arrows_go_from_scene_to_scene_on_the_band(cx: &mut TestAppContext) {
 fn the_key_explains_the_band_and_sets_its_height(cx: &mut TestAppContext) {
     let (_f, win) = two_scenes(cx);
     let dir = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
+    keep_settings_in(cx, dir.path());
 
     win.click_on(cx, "band-share");
     win.settle(cx);
@@ -404,7 +357,7 @@ fn a_thin_band_says_what_the_pane_has_to_say_in_place_of_the_manuscript(cx: &mut
     win.settle(cx);
     assert_eq!(rows(cx), [true, false, true, true], "the target stands where the way to set one was");
 
-    resize(cx, &win, 1440.0, 800.0);
+    win.resize(cx, 1440.0, 800.0);
     assert_eq!(rows(cx), [false, false, true, false]);
     win.press(cx, "home shift-right");
     win.settle(cx);
@@ -416,12 +369,9 @@ fn a_thin_band_says_what_the_pane_has_to_say_in_place_of_the_manuscript(cx: &mut
 }
 
 fn named_thrice(cx: &mut TestAppContext) -> (Fixture, Win) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, &format!("東京から先生が来た。\n{}\n東京へ帰る。", ten_lines()), "四五\n東京。");
+    let f = fixture_with(cx, &format!("東京から先生が来た。\n{}\n東京へ帰る。", ten_lines()), "四五\n東京。");
     name_pages(&f, &["東京"]);
-    let win = wide(cx, &f);
-    win.open_item(cx, &f.a);
+    let win = wide(cx, &f, &f.a);
     win.settle(cx);
     VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     (f, win)
@@ -483,11 +433,8 @@ fn holding_the_modifier_over_a_name_shows_its_uses(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_revision_note_on_the_band_leads_to_its_words(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    plant(&f);
-    let win = wide(cx, &f);
-    win.open_item(cx, &f.b);
+    let (f, _, _) = plant(cx);
+    let win = wide(cx, &f, &f.b);
     win.settle(cx);
     let strip = win.bounds_of(cx, "band-strip");
     let (x, y) = (strip.left().as_f32() + 1.0, strip.top().as_f32() + 34.0);

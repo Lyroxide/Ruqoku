@@ -21,7 +21,7 @@ pub(super) struct FilterBar {
 
 impl Pane {
     pub(crate) fn open_board_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.board_filter.is_none() {
+        let bar = self.board_filter.get_or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(window, cx));
             let subs = vec![
                 widgets::placeholder(&input, "board.filter_hint", window, cx),
@@ -31,15 +31,18 @@ impl Pane {
                     _ => {}
                 }),
             ];
-            self.board_filter = Some(FilterBar { input, _subs: subs });
-        }
-        if let Some(bar) = &self.board_filter {
-            bar.input.update(cx, |input, cx| {
-                input.focus(window, cx);
-                input.select_all(window, cx);
-            });
-        }
+            FilterBar { input, _subs: subs }
+        });
+        widgets::focus_all(&bar.input, window, cx);
         cx.notify();
+    }
+
+    pub(super) fn toggle_board_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board_filter.is_some() {
+            self.close_board_filter(window, cx);
+        } else {
+            self.open_board_filter(window, cx);
+        }
     }
 
     fn close_board_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -62,13 +65,7 @@ impl Pane {
         let open = self.board_filter.is_some();
         widgets::pressed(widgets::bar_icon("board-filter-toggle"), open, cx)
             .debug_selector(|| "board-filter-toggle".into())
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.board_filter.is_some() {
-                    this.close_board_filter(window, cx);
-                } else {
-                    this.open_board_filter(window, cx);
-                }
-            }))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_board_filter(window, cx)))
             .icon_key_tip(AssetIcon::ListFilter, cx.t("board.filter"), "ruqoku::Find", cx)
     }
 
@@ -87,17 +84,9 @@ impl Pane {
             div().flex_none().ui_small().text_color(c.muted).child(widgets::readout("board-filter-count", text, false))
         });
         Some(
-            div()
+            widgets::strip(&c, 10.0, 7.0)
                 .debug_selector(|| "board-filter".into())
-                .flex_none()
-                .flex()
-                .items_center()
                 .gap(px(10.0))
-                .px(px(10.0))
-                .py(px(7.0))
-                .border_b_1()
-                .border_color(c.border)
-                .bg(c.bg)
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_board_filter(window, cx)))
                 .child(
                     div().w(px(FIELD)).min_w_0().child(

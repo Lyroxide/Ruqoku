@@ -14,15 +14,14 @@ use ruqoku_core::doc::{Mark, Paragraph, Span, SpanKind};
 use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::Tcy;
 use ruqoku_core::text::prev_boundary;
-use ruqoku_text::{Engine, FaceId, Layer, ParagraphLayout, Style};
+use ruqoku_text::{Engine, Layer, ParagraphLayout, Style};
 
 use crate::config::{self, EditorConfig};
 use crate::glyphs::{self, GlyphCtx, Place};
 use crate::typeface::Typeface;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
-    #[default]
     Top,
     Centre,
     Bottom,
@@ -180,11 +179,8 @@ pub(crate) fn set(
 
 fn lay(engine: &Engine, text: &str, style: &Style) -> ParagraphLayout {
     let spans = emphasis_that_stops_digit_pairing(text);
-    let has_marks_to_drop = !spans.is_empty();
     let mut layout = engine.layout(&Paragraph { text: text.to_owned(), spans }, style);
-    if has_marks_to_drop {
-        layout.glyphs.retain(|g| g.layer == Layer::Base);
-    }
+    layout.glyphs.retain(|g| g.layer == Layer::Base);
     layout
 }
 
@@ -298,10 +294,6 @@ impl Element for Tategaki {
         let color = self.color.unwrap_or_else(|| window.text_style().color);
         let scale = window.scale_factor();
         let snap = |v: Pixels| px((v.as_f32() * scale).round() / scale);
-        let mut faces: Vec<FaceId> = l.glyphs.iter().map(|g| g.face).collect();
-        faces.sort_unstable();
-        faces.dedup();
-        let fonts = faces.into_iter().filter_map(|f| Some((f, config::font_id(cx, f)?))).collect();
         let room = bounds.size.height.as_f32() - extent(l);
         let down = match self.align {
             Align::Top => 0.0,
@@ -314,7 +306,7 @@ impl Element for Tategaki {
         };
         let mut draws = Vec::with_capacity(l.glyphs.len());
         let cull = window.content_mask().bounds.dilate(self.size * 2.0);
-        glyphs::emit_glyphs(&mut draws, l, 0.0, |_| color, &GlyphCtx { place, cull, fonts: &fonts }, cx);
+        glyphs::emit_glyphs(&mut draws, l, 0.0, |_| color, &GlyphCtx { place, cull }, cx);
         glyphs::paint(&draws, window, cx);
     }
 }
@@ -364,7 +356,7 @@ mod tests {
         let engine = Engine::new(Arc::new(FontRegistry::bundled().unwrap()));
         let style = Style {
             mode: WritingMode::Vertical,
-            chain: engine.fonts.chain(&FamilyId::Bundled("noto-sans-jp".into()), None, 400),
+            chain: engine.fonts.chain(&FamilyId::Bundled("noto-sans-jp".into()), 400),
             size: 14.0,
             pitch: 20.0,
             letter_spacing: 0.0,

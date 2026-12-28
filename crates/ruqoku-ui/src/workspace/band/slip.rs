@@ -50,7 +50,7 @@ impl Texts {
             cx.spawn(async move |band, cx| {
                 let doc = read.await.unwrap_or_default();
                 let _ = band.update(cx, |b, cx| {
-                    b.texts().keep(id, lines, doc);
+                    b.texts.keep(id, lines, doc);
                     cx.notify();
                 });
             })

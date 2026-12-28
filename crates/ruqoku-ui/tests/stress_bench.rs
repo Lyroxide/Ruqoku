@@ -24,39 +24,9 @@ use ruqoku_ui::project::ProjectModel;
 use ruqoku_ui::search::{MAX_HITS, SearchPanel};
 use ruqoku_ui::workspace::Workspace;
 
-fn rss_mb() -> (f64, f64) {
-    let Ok(s) = std::fs::read_to_string("/proc/self/status") else { return (0.0, 0.0) };
-    let mut rss = 0u64;
-    let mut hwm = 0u64;
-    for line in s.lines() {
-        if let Some(rest) = line.strip_prefix("VmRSS:") {
-            rss = rest.split_whitespace().next().and_then(|v| v.parse().ok()).unwrap_or(0);
-        } else if let Some(rest) = line.strip_prefix("VmHWM:") {
-            hwm = rest.split_whitespace().next().and_then(|v| v.parse().ok()).unwrap_or(0);
-        }
-    }
-    (rss as f64 / 1024.0, hwm as f64 / 1024.0)
-}
-
-fn quantile(samples: &[Duration], q: f64) -> Duration {
-    let mut s = samples.to_vec();
-    s.sort();
-    s[((s.len() - 1) as f64 * q).round() as usize]
-}
-
-fn report(name: &str, samples: &[Duration]) {
-    let ms = |d: Duration| format!("{:>8.2} ms", d.as_secs_f64() * 1000.0);
-    let (rss, hwm) = rss_mb();
-    println!(
-        "  {:<54} p50={}  p95={}  max={}  RSS={:>6.1}MB  HWM={:>6.1}MB",
-        name,
-        ms(quantile(samples, 0.5)),
-        ms(quantile(samples, 0.95)),
-        ms(quantile(samples, 1.0)),
-        rss,
-        hwm,
-    );
-}
+#[path = "../../ruqoku-core/benches/common/stress.rs"]
+mod stress;
+use stress::{report, rss_mb, stress_project_path};
 
 fn report_one(name: &str, d: Duration) {
     let (rss, hwm) = rss_mb();
@@ -137,12 +107,6 @@ fn install(cx: &mut App) {
     keymap::install_defaults(cx);
 }
 
-fn stress_project_path() -> PathBuf {
-    std::env::var_os("RUQOKU_STRESS_PROJECT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp/ruqoku-stress/project"))
-}
-
 #[gpui_kit::test]
 #[ignore = "Aozora project search; run with cargo test --workspace -- stress_bench_search --ignored --nocapture"]
 fn stress_bench_search(cx: &mut TestAppContext) {
@@ -220,22 +184,15 @@ fn stress_bench_find(cx: &mut TestAppContext) {
 }
 
 fn wait_all_panes_loaded(cx: &mut TestAppContext, ws: &Entity<Workspace>, window: gpui_kit::AnyWindowHandle) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        cx.run_until_parked();
-        let ready = ws.read_with(cx, |w, cx| {
-            w.panes().iter().all(|p| {
-                let pr = p.read(cx);
-                !pr.is_loading() && pr.editor().is_some()
-            })
-        });
-        if ready {
-            let _ = cx.update_window(window, |_, w, cx| frame(w, cx));
-            break;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for panes to load");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    cx.run_until_parked();
+    let ready = ws.read_with(cx, |w, cx| {
+        w.panes().iter().all(|p| {
+            let pane = p.read(cx);
+            !pane.is_loading() && pane.editor().is_some()
+        })
+    });
+    assert!(ready, "panes still loading");
+    cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
 }
 
 /// Restore files potentially mutated by typing/state-save during the benchmark.
@@ -272,7 +229,6 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
     let (rss0, hwm0) = rss_mb();
     println!("  baseline before Project::open: RSS={rss0:.1}MB  HWM={hwm0:.1}MB");
 
-    // 1. Auto-launch: Project::open + Workspace::new (4 heavy tiled panes) + all panes ready
     let t_open = Instant::now();
     let project = Project::open_unlocked(&root, Lang::Ja).expect("open stress project");
     let open_dt = t_open.elapsed();
@@ -304,7 +260,6 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
     let all_ready_dt = t_ws.elapsed();
     report_one("1c. All 4 heavy tiled panes loaded & drawn", all_ready_dt);
 
-    // 2. Idle frames (simulating idle layout & memory retention across 4 tiled panes)
     let mut idle_samples = Vec::new();
     for _ in 0..40 {
         let dt = cx
@@ -379,7 +334,6 @@ fn stress_bench_workspace_tiled_continuous_and_switch(cx: &mut TestAppContext) {
     let name = format!("4c. Continuous ({cont}) IME typing (25x)");
     type_and_report(cx, window, &ed_cont, ["か", "き", "く", "け", "こ"], &name);
 
-    // 5. Switching Pane 0 between heavy multi-million-char documents (warm & cold)
     let mut switch_warm_samples = Vec::new();
     for target in [&id_c, &id_b, &id_a, &id_c, &id_b, &id_a] {
         let dt = cx

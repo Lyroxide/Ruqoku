@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Disableable, IconName};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -29,7 +29,7 @@ use crate::actions::*;
 use crate::notices::Jump;
 use crate::popup::{DropdownMenu, PopupMenuItem};
 use crate::posting::{problem_line, problem_text, read_notes};
-use crate::project::{ExportComments, ExportText};
+use crate::project::{BodySource, ExportComments};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, IconButton, Named};
@@ -128,14 +128,6 @@ enum Row {
     Problem(usize, usize),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ScopeTab {
-    Manuscript,
-    Selection,
-    Document,
-    Collection,
-}
-
 pub struct ExportDialog {
     focus: FocusHandle,
     scopes: Vec<(Scope, Arc<Vec<ScopeMember>>)>,
@@ -169,7 +161,7 @@ impl ExportDialog {
     pub fn new(
         scopes: Vec<(Scope, Vec<ScopeMember>)>,
         collections: Vec<(String, String)>,
-        texts: Vec<(ItemId, ExportText, ExportComments)>,
+        texts: HashMap<ItemId, (BodySource, ExportComments)>,
         choice: Choice,
         publication: Publication,
         window: &mut Window,
@@ -208,7 +200,7 @@ impl ExportDialog {
         let read = cx.background_spawn(async move {
             texts
                 .into_iter()
-                .map(|(id, t, c)| {
+                .map(|(id, (t, c))| {
                     let doc = t.read().map_err(|e| e.message(lang));
                     let comments = doc.as_ref().map_or(Ok(Vec::new()), |doc| read_notes(c, doc, lang));
                     (id, (doc, comments))
@@ -252,16 +244,6 @@ impl ExportDialog {
         &self.choice
     }
 
-    /// The names of the files the current choice writes, once made.
-    pub fn names(&self) -> Option<Vec<String>> {
-        if self.publication.format != Format::Text {
-            return Some(self.publication.ready()?.names());
-        }
-        let files = self.current()?.files.as_ref().ok()?;
-        Some(files.iter().map(|f| f.name.clone()).collect())
-    }
-
-    /// Shows the opening of file `i` in the preview.
     pub fn peek(&mut self, i: usize, cx: &mut Context<Self>) {
         if self.peek != i {
             self.peek = i;
@@ -282,13 +264,13 @@ impl ExportDialog {
     /// The first lines of the file the preview shows, as they will be
     /// written, once the files are made.
     pub fn opening(&self) -> Option<Vec<String>> {
-        Some(opening_lines(&self.peeked()?.text))
+        Some(self.peeked()?.text.lines().take(OPENING_LINES).map(str::to_owned).collect())
     }
 
     /// The file the preview shows the opening of, once the files are made.
     fn peeked(&self) -> Option<&OutFile> {
         let files = self.preview.as_ref()?.files.as_ref().ok()?;
-        files.get(self.peek).or_else(|| files.first())
+        files.get(self.peek.min(files.len().saturating_sub(1)))
     }
 
     pub fn choose(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Choice)) {
@@ -447,28 +429,25 @@ impl Preview {
     }
 }
 
-/// The first lines of `text`, blank ones kept, as the preview shows them.
-fn opening_lines(text: &str) -> Vec<String> {
-    text.lines().take(OPENING_LINES).map(|l| l.trim_end_matches('\r').to_string()).collect()
-}
-
 fn make_files(members: &[ScopeMember], texts: &Texts, choice: &Choice, lang: Lang) -> Result<Vec<OutFile>, String> {
-    let mut docs = Vec::with_capacity(members.len());
+    let mut included = Vec::with_capacity(members.len());
     for m in members {
-        docs.push(match texts.get(&m.id).filter(|_| m.exportable_text) {
-            Some((Ok(d), comments)) => (Some(d), comments.as_deref().unwrap_or_default()),
-            Some((Err(e), _)) => {
-                return Err(lang.t_args("export.read_failed", &[("title", &m.title), ("error", e)]));
+        let failed = |e: &String| lang.t_args("export.read_failed", &[("title", &m.title), ("error", e)]);
+        let (doc, comments) = match texts.get(&m.id).filter(|_| m.exportable_text) {
+            Some((doc, notes)) => {
+                let doc = doc.as_ref().map_err(failed)?;
+                let comments = match notes {
+                    Ok(notes) => notes.as_slice(),
+                    Err(e) if choice.opts.comments.includes_any() => return Err(failed(e)),
+                    Err(_) => &[],
+                };
+                (Some(doc), comments)
             }
             None => (None, &[][..]),
-        });
+        };
+        included.push(Member { title: &m.title, parent: &m.parent, depth: m.depth, doc, comments });
     }
-    let members: Vec<Member> = members
-        .iter()
-        .zip(docs)
-        .map(|(m, (doc, comments))| Member { title: &m.title, parent: &m.parent, depth: m.depth, doc, comments })
-        .collect();
-    Ok(export::export_files_in(&members, choice.profile, &choice.opts, &choice.files, lang))
+    Ok(export::export_files(&included, choice.profile, &choice.opts, &choice.files, lang))
 }
 
 impl ExportDialog {
@@ -484,73 +463,26 @@ impl ExportDialog {
 
     fn scope_picker(&self, cx: &Context<Self>) -> Div {
         let lang = cx.lang();
-        let current_tab = match &self.choice.scope {
-            Scope::Manuscript => ScopeTab::Manuscript,
-            Scope::Selection => ScopeTab::Selection,
-            Scope::Document => ScopeTab::Document,
-            Scope::Collection(_) => ScopeTab::Collection,
-        };
-        let mut scope_options = vec![
-            (
-                ScopeTab::Manuscript,
-                lang.t(Scope::Manuscript.key()),
-                self.members(&Scope::Manuscript).is_some(),
-            ),
-            (
-                ScopeTab::Selection,
-                lang.t(Scope::Selection.key()),
-                self.members(&Scope::Selection).is_some(),
-            ),
-            (
-                ScopeTab::Document,
-                lang.t(Scope::Document.key()),
-                self.members(&Scope::Document).is_some(),
-            ),
-        ];
-        if !self.collections.is_empty() {
-            scope_options.push((ScopeTab::Collection, lang.t("export.scope.collection"), true));
-        }
-        let scope_buttons = widgets::wide_choices("export-scope", scope_options, current_tab, cx, |this, tab, _, cx| {
-            let next = match tab {
-                ScopeTab::Manuscript => Scope::Manuscript,
-                ScopeTab::Selection => Scope::Selection,
-                ScopeTab::Document => Scope::Document,
-                ScopeTab::Collection => {
-                    let Some(id) = this
-                        .last_collection
-                        .clone()
-                        .or_else(|| this.collections.first().map(|(id, _)| id.clone()))
-                    else {
-                        return;
-                    };
-                    Scope::Collection(id)
-                }
-            };
-            this.set_scope(next, cx);
-        });
-        let collection_picker = self.choice.scope.collection_id().map(|selected_id| {
-            let selected_id = selected_id.to_string();
-            let chosen_name = self
-                .collections
-                .iter()
-                .find(|(id, _)| *id == selected_id)
-                .map(|(_, name)| name.clone())
-                .unwrap_or_default();
-            let cols = self.collections.clone();
-            let weak = cx.entity().downgrade();
-            let picker = widgets::field_select("export-collection-picker", chosen_name, None, cx);
-            picker.dropdown_menu(move |mut menu, _, _| {
-                for (id, name) in &cols {
-                    let id_click = id.clone();
-                    let w = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone()).checked(*id == selected_id).on_click(move |_, _, cx| {
-                            let _ = w.update(cx, |d, cx| d.set_scope(Scope::Collection(id_click.clone()), cx));
-                        }),
-                    );
-                }
-                menu
-            })
+        let options = [Scope::Manuscript, Scope::Selection, Scope::Document]
+            .into_iter()
+            .chain(self.last_collection.clone().map(Scope::Collection))
+            .map(|scope| {
+                let enabled = self.members(&scope).is_some();
+                let label = lang.t(scope.key());
+                (scope, label, enabled)
+            });
+        let scope_buttons =
+            widgets::wide_choices("export-scope", options, self.choice.scope.clone(), cx, |this, scope, _, cx| {
+                this.set_scope(scope, cx)
+            });
+        let collection_picker = self.choice.scope.collection_id().map(|id| {
+            widgets::menu_choice(
+                "export-collection-picker",
+                self.collections.clone(),
+                id.to_owned(),
+                cx,
+                |this, id, _, cx| this.set_scope(Scope::Collection(id), cx),
+            )
         });
         div()
             .flex_1()
@@ -572,17 +504,16 @@ impl Render for ExportDialog {
         let c = chrome(cx);
         let invalid = self.invalid();
         let ready = self.pending(cx).is_some();
-        let shown = self.current().or(self.preview.as_ref());
+        let shown = self.preview.as_ref();
         let (summary, error) = match (invalid, shown) {
             (Some(k), _) => (lang.t(k), true),
             (None, None) => (lang.t("export.reading"), false),
             (None, Some(Preview { files: Err(e), .. })) => (e.clone(), true),
             (None, Some(Preview { files: Ok(f), .. })) if f.is_empty() => (lang.t("export.nothing"), false),
-            (None, Some(p)) => {
-                let n = p.files.as_ref().map_or(0, |f| f.len());
+            (None, Some(p @ Preview { files: Ok(files), .. })) => {
                 let mut s = lang.t_args(
                     "export.summary",
-                    &[("n", &i18n::format_int(n)), ("chars", &lang.format_chars(p.chars))],
+                    &[("n", &i18n::format_int(files.len())), ("chars", &lang.format_chars(p.chars))],
                 );
                 if p.problems > 0 {
                     s.push_str(" · ");
@@ -609,13 +540,8 @@ impl Render for ExportDialog {
             .flex_none()
             .mx(px(-8.0))
             .child(list);
-        // The chosen file's opening as it will be written, so the
-        // title, separator and notation chosen above show in the text.
-        // Captioned with the file's name, so it's plain which file's text
-        // this is, and the caption parts it from the list above.
-        let caption = self.peeked().map(|f| lang.t_args("export.opening_of", &[("name", &f.name)]));
-        let opening = self.opening().filter(|l| !l.is_empty()).map(|lines| {
-            let caption = caption.unwrap_or_default();
+        let opening = self.peeked().zip(self.opening()).filter(|(_, lines)| !lines.is_empty()).map(|(f, lines)| {
+            let caption = lang.t_args("export.opening_of", &[("name", &f.name)]);
             let lines = lines.into_iter().map(|l| div().min_h(px(28.0)).child(l));
             div()
                 .flex_1()
@@ -705,10 +631,6 @@ impl Render for ExportDialog {
                 .child(div().ui_small().line_height(px(20.0)).text_color(c.muted).child(hint))
                 .into_any_element()
         };
-        // The blank lines and the line between documents are two decisions,
-        // each on its own row, their controls flush with the fields above.
-        // Free text, with the common lines a chevron away, so the
-        // row offers choices as the dropdowns around it do.
         let current_line = self.choice.opts.separator_line.clone();
         let none_label = lang.t("meta.none");
         let weak = cx.entity().downgrade();
@@ -798,74 +720,44 @@ impl Render for ExportDialog {
             .track_scroll(&self.options_scroll)
             .overflow_y_scroll()
             .child(options);
-        let title = lang.t("cmd.export");
+        let title = widgets::command_title(lang.t("cmd.export"));
         let panel = widgets::dialog("export-dialog", title.clone(), widgets::DIALOG_WIDE, &c)
             .max_h(height - px(24.0))
-            .key_context(CHOOSER)
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::page_key))
-            .on_action(widgets::confirm_unless_button_focused(
-                &self.focus,
-                |this: &mut Self, _, cx| this.confirm(cx),
-                cx,
-            ))
             .on_action(cx.listener(|this, _: &ChooserUp, window, cx| this.step_file(-1, window, cx)))
-            .on_action(cx.listener(|this, _: &ChooserDown, window, cx| this.step_file(1, window, cx)))
-            .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ExportEvent::Cancel)))
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ExportEvent::Cancel)))
-            .on_action(widgets::keep_enter_in_field)
-            .child(widgets::header(
-                &c,
-                title,
-                widgets::close_button("export-close", cx, cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
-                cx,
-            ))
-            // The settings, and beside them what they make: the files and
-            // the chosen one's opening, as tall as the settings, so the text
-            // can be read as it will be written rather than glimpsed.
-            // The column is laid over the room the settings leave, so its
-            // text never makes the dialog taller than they do.
-            .child(
-                div().flex().min_h_0().child(options).child(
-                    div().w(px(PREVIEW + 32.0)).flex_none().relative().child(
-                        div()
-                            .debug_selector(|| "export-preview".into())
-                            .absolute()
-                            .inset_0()
+            .on_action(cx.listener(|this, _: &ChooserDown, window, cx| this.step_file(1, window, cx)));
+        let body = div().flex().min_h_0().child(options).child(
+            div().w(px(PREVIEW + 32.0)).flex_none().relative().child(
+                div()
+                    .debug_selector(|| "export-preview".into())
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .pl(px(12.0))
+                    .pr(px(20.0))
+                    .pt(above)
+                    .pb(below)
+                    .child(
+                        widgets::section_label(lang.t("export.preview"), &c)
+                            .flex_none()
+                            .h(px(32.0))
                             .flex()
-                            .flex_col()
-                            .pl(px(12.0))
-                            .pr(px(20.0))
-                            .pt(above)
-                            .pb(below)
-                            .child(
-                                widgets::section_label(lang.t("export.preview"), &c)
-                                    .flex_none()
-                                    .h(px(32.0))
-                                    .flex()
-                                    .items_center(),
-                            )
-                            .child(list)
-                            .children(opening),
-                    ),
-                ),
-            )
-            .child(widgets::footer(
-                &c,
-                summary,
-                error,
-                widgets::button("export-cancel")
-                    .debug_selector(|| "export-cancel".into())
-                    .named(lang.t("common.cancel"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel))),
-                widgets::button("export-confirm")
-                    .debug_selector(|| "export-confirm".into())
-                    .primary()
-                    .disabled(!ready)
-                    .named(lang.t("export.confirm"))
-                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
-            ));
-        widgets::centred_modal("export-backdrop", cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Cancel)), panel)
+                            .items_center(),
+                    )
+                    .child(list)
+                    .children(opening),
+            ),
+        );
+        widgets::Form {
+            title,
+            focus: &self.focus,
+            cancel_id: "export-cancel",
+            accept: widgets::primary_button("export-confirm", lang.t("export.confirm")).disabled(!ready),
+            confirm: |this: &mut Self, _, cx| this.confirm(cx),
+            cancel: |_, _, cx| cx.emit(ExportEvent::Cancel),
+        }
+        .show("export-backdrop", panel, body, (summary, error), &c, cx)
     }
 }
 

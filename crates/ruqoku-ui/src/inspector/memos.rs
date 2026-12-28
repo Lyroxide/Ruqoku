@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui_kit::{Empty, EntityId, EntityInputHandler, ExternalPaths, PathPromptOptions, WeakEntity};
@@ -163,9 +164,6 @@ impl Inspector {
         }
         let text = self.memos.text(id, cx);
         self.project.update(cx, |p, cx| p.save_plain(id, TextKind::Notes, &text, cx));
-        if self.one() == Some(id) {
-            self.modified = Some((id.clone(), Some(Timestamp::now())));
-        }
         self.memos_changed(cx);
     }
 
@@ -307,12 +305,9 @@ impl Inspector {
 
     fn add_memo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<MemoRef> {
         let id = self.texts_of.clone()?;
-        let last = self.memos.whole_notes.get(&id)?.len().checked_sub(1);
-        let last = last.map(|i| MemoRef::new(id.clone(), i));
-        let blank = |at: &MemoRef| {
-            !self.memos.out.contains_key(at) && self.memos.at(at).is_some_and(|m| m.is_blank(cx))
-        };
-        if !last.as_ref().is_some_and(blank) {
+        let last = MemoRef::new(id.clone(), self.memos.whole_notes.get(&id)?.len() - 1);
+        let blank = !self.memos.out.contains_key(&last) && self.memos.at(&last)?.is_blank(cx);
+        if !blank {
             let memo = self.new_memo(&id, window, cx);
             self.memos.whole_notes.get_mut(&id)?.push(memo);
         }
@@ -327,14 +322,6 @@ impl Inspector {
         Some(at)
     }
 
-    fn follow_first(&mut self, id: &ItemId) {
-        if self.texts_of.as_ref() == Some(id)
-            && let Some(first) = self.memos.whole_notes.get(id).and_then(|book| book.first())
-        {
-            self.notes = first.input.clone();
-        }
-    }
-
     pub(crate) fn remove_memo(&mut self, at: &MemoRef, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         let gone = encode(&self.memos.at(at)?.input.read(cx).value(), &self.memos.at(at)?.images);
         self.memos.whole_notes.get_mut(&at.item)?.remove(at.index);
@@ -344,7 +331,6 @@ impl Inspector {
             self.memos.whole_notes.insert(at.item.clone(), vec![blank]);
         }
         self.memos.spared_from_pruning = Some(at.item.clone());
-        self.follow_first(&at.item);
         self.save_memos(&at.item, cx);
         Some(gone)
     }
@@ -369,7 +355,6 @@ impl Inspector {
         book.insert(index, memo);
         self.memos.spared_from_pruning = Some(at.item.clone());
         self.memos.awaiting_restore.remove(&at.item);
-        self.follow_first(&at.item);
         self.save_memos(&at.item, cx);
         Some(index)
     }
@@ -417,18 +402,25 @@ impl Inspector {
         });
     }
 
-    pub(crate) fn choose_images(&mut self, at: &MemoRef, cx: &mut Context<Self>) {
-        let Some(field) = self.memos.at(at).map(Memo::field_id) else { return };
+    pub(crate) fn choose_images(&mut self, at: &MemoRef, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(memo) = self.memos.at_mut(at) else { return };
+        memo.importing += 1;
+        let field = memo.field_id();
         let prompt = Some(cx.t("inspector.attach").into());
         let files = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = files.await {
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(at) = this.memos.find(field) {
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = crate::widgets::file_choice(files.await, cx);
+            let _ = this.update(cx, |this, cx| {
+                if let Some(at) = this.memos.find(field) {
+                    if let Some(memo) = this.memos.at_mut(&at) {
+                        memo.importing -= 1;
+                    }
+                    if let Some(paths) = paths {
                         this.attach(&at, paths, cx);
                     }
-                });
-            }
+                    this.prune_memos(cx);
+                }
+            });
         })
         .detach();
     }
@@ -483,7 +475,7 @@ impl Inspector {
     }
 
     fn load_picture(&mut self, name: AssetName, cx: &mut Context<Self>) {
-        if self.memos.pictures.contains_key(&name) {
+        if self.memos.pictures.get(&name).is_some_and(|p| !matches!(p.thumb, Thumb::Failed(_))) {
             return;
         }
         self.memos.pictures.insert(name.clone(), Picture::without_image(Thumb::Pending));
@@ -577,7 +569,6 @@ impl Inspector {
             .cursor_grab()
             .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(landing))
             .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
-                cx.stop_propagation();
                 this.attach(&onto, files.paths().to_vec(), cx);
             }))
             .on_drag(CarriedMemo(at.clone()), |_, _, _, cx| cx.new(|_| Empty))
@@ -677,7 +668,6 @@ impl Inspector {
                 .focus_visible(|d| d.border_color(c.accent).text_color(c.fg))
                 .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(landing))
                 .on_drop(cx.listener(|this, files: &ExternalPaths, w, cx| {
-                    cx.stop_propagation();
                     if let Some(at) = this.add_memo(w, cx) {
                         this.attach(&at, files.paths().to_vec(), cx);
                     }

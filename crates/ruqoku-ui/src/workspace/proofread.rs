@@ -17,7 +17,7 @@ use ruqoku_proofread::{Book, Hit, Report, ScanError, Settings, analyze_cancellab
 
 use super::{SidebarTab, Workspace};
 use crate::pane::Pane;
-use crate::project::{ExportText, ProjectEvent, ProjectModel};
+use crate::project::{BodySource, ProjectEvent, ProjectModel};
 use options::{Options, ReviewSettings};
 use results::{Detail, Filter, Index, Row, Spellings, Topic};
 
@@ -62,12 +62,6 @@ enum Pass {
     Setup(Option<Problem>),
     Running { sources: Sources, _scan: ScanTask },
     Ready(Box<Review>),
-}
-
-impl Pass {
-    fn has_problem(&self) -> bool {
-        matches!(self, Self::Setup(Some(_)))
-    }
 }
 
 struct ScanTask {
@@ -189,9 +183,7 @@ impl Panel {
                     (Pass::Running { sources, .. }, ProjectEvent::TextChanged(id, TextKind::Body)) => {
                         sources.items.contains(id)
                     }
-                    (Pass::Ready(r), ProjectEvent::TextChanged(id, TextKind::Body) | ProjectEvent::Loaded(id, _)) => {
-                        changed(r, id)
-                    }
+                    (Pass::Ready(r), ProjectEvent::TextChanged(id, TextKind::Body)) => changed(r, id),
                     (Pass::Ready(r), ProjectEvent::BatchLoaded(items)) => items.iter().any(|(id, _)| changed(r, id)),
                     _ => false,
                 };
@@ -261,7 +253,7 @@ impl Panel {
     }
 
     fn rescan_after_problem(&self, cx: &mut Context<Self>) {
-        if self.pass.has_problem() {
+        if matches!(self.pass, Pass::Setup(Some(_))) {
             cx.emit(Request::Scan);
         }
     }
@@ -290,16 +282,7 @@ impl Panel {
             cx.notify();
             return;
         }
-        let bodies: Vec<_> = items
-            .iter()
-            .map(|id| {
-                let text = match model.open_doc(id) {
-                    Some(m) => ExportText::Open(m.read(cx).doc().clone()),
-                    None => ExportText::File(p.body_file(id)),
-                };
-                (id.clone(), text)
-            })
-            .collect();
+        let bodies: Vec<_> = items.iter().map(|id| (id.clone(), model.text_now(id, cx))).collect();
         let names = model.names().clone();
         let sources = Sources { items, revision: p.revision(), names: names.stamp() };
         let pack = self.options.pack();
@@ -416,9 +399,7 @@ impl Panel {
                     row.rare_form().map_or(Variant::All, Variant::Form)
                 };
                 r.open(Page::Hits { topic, row: at, variant }, 0, &self.scroll);
-                if let Some(&hit) = r.hits().first() {
-                    cx.emit(Request::Visit { hit, edit: false });
-                }
+                cx.emit(Request::Visit { hit: r.hits()[0], edit: false });
             }
             Page::Hits { .. } => {
                 r.cursor = at;
@@ -479,7 +460,7 @@ impl Panel {
 }
 
 fn check(
-    bodies: &[(ItemId, ExportText)],
+    bodies: &[(ItemId, BodySource)],
     names: &NameIndex,
     settings: ReviewSettings,
     pack: &str,
@@ -492,8 +473,8 @@ fn check(
             return Err(Problem::Changed);
         }
         scenes.push(match body {
-            ExportText::Open(doc) => doc.clone(),
-            ExportText::File(file) => {
+            BodySource::Open(doc) => doc.clone(),
+            BodySource::File(file) => {
                 let (body, version) =
                     file.read_version().map_err(|_| Problem::Document(id.clone(), "proofread.unreadable"))?;
                 versions.push(version);

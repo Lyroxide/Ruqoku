@@ -46,7 +46,7 @@ fn manuscript(chars: usize, per_paragraph: usize) -> String {
 fn style(e: &Engine, mode: WritingMode) -> Style {
     Style {
         mode,
-        chain: e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), None, 400),
+        chain: e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), 400),
         size: 18.0,
         pitch: 32.0,
         letter_spacing: 0.0,
@@ -84,12 +84,8 @@ impl Measure {
     }
 }
 
-fn warmup(f: &mut impl FnMut()) {
-    f();
-}
-
 fn measure(name: impl Into<String>, budget_ms: u64, runs: usize, mut f: impl FnMut()) -> Measure {
-    warmup(&mut f);
+    f();
     let samples = (0..runs)
         .map(|_| {
             let t = Instant::now();
@@ -114,17 +110,19 @@ fn main() -> ExitCode {
         let e = Engine::new(fonts.clone());
         let st = style(&e, mode);
         let long = notation::read_paragraph(&manuscript(20_000, usize::MAX));
-        e.layout(&long, &st);
+        let initial = Arc::new(e.layout(&long, &st));
         for (at, place) in [(0.0, "start"), (0.5, "middle"), (1.0, "end")] {
             let mut doc = Document::from_paragraphs(vec![long.clone()]);
             let off = ruqoku_core::text::floor_boundary(&long.text, (long.text.len() as f64 * at) as usize);
             let mut caret = Pos::new(0, off);
+            let mut layout = initial.clone();
             let mut i = 0;
             results.push(key_press(format!("{m}: type in a 20,000-character paragraph, {place}"), 40, || {
                 let c = ["あ", "い", "う"][i % 3];
                 i += 1;
-                caret = edit::insert_text(&mut doc, caret..caret, c).inserted_end;
-                e.layout(doc.para(0), &st);
+                let was = doc.para_arc(0).clone();
+                caret = edit::insert_text(&mut doc, caret..caret, c).replaced.inserted_end;
+                layout = Arc::new(e.relayout(doc.para(0), &st, &was, layout.clone()));
             }));
         }
 

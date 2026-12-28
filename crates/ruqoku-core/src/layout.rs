@@ -57,7 +57,6 @@ impl Rect {
     }
 }
 
-/// One node of a layout: a pane, or a split of two sides.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Node<T> {
@@ -133,10 +132,9 @@ impl<T> Node<T> {
         }
     }
 
-    fn remove(self, i: usize) -> (Option<Node<T>>, Option<T>) {
+    fn remove(self, i: usize) -> (Option<Node<T>>, T) {
         match self {
-            Node::Pane(t) if i == 0 => (None, Some(t)),
-            Node::Pane(t) => (Some(Node::Pane(t)), None),
+            Node::Pane(t) => (None, t),
             Node::Split { axis, ratio, first, second } => {
                 let k = first.count();
                 if i < k {
@@ -278,7 +276,7 @@ impl<T> Layout<T> {
         }
         let (rest, gone) = self.root.take()?.remove(i);
         self.root = rest;
-        gone
+        Some(gone)
     }
 
     /// Where each pane lies in the unit square, in reading order.

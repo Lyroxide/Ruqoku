@@ -42,10 +42,10 @@ fn main() {
 }
 
 fn resource_script(icon: &Path) -> String {
-    let number = |name: &str| env::var(name).ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
-    let (major, minor, patch) =
-        (number("CARGO_PKG_VERSION_MAJOR"), number("CARGO_PKG_VERSION_MINOR"), number("CARGO_PKG_VERSION_PATCH"));
-    let version = env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let major = env!("CARGO_PKG_VERSION_MAJOR");
+    let minor = env!("CARGO_PKG_VERSION_MINOR");
+    let patch = env!("CARGO_PKG_VERSION_PATCH");
+    let version = env!("CARGO_PKG_VERSION");
     let icon = icon.display().to_string().replace('\\', "\\\\");
     format!(
         r#"1 ICON "{icon}"

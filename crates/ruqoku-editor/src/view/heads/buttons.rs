@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use gpui_kit::{
     AnyElement, AvailableSpace, Bounds, BoxShadow, Context, Hsla, IntoElement, Pixels, Role, SharedString, Window,
     canvas, div, prelude::*, px, size,
@@ -14,7 +12,7 @@ use super::plan::{Note, NoteId};
 use super::writing::{Hand, Paper, Pen};
 use super::{Over, Shown};
 use crate::colors::hsla;
-use crate::config::{EditorConfig, Translate};
+use crate::config::{self, EditorConfig, Translate};
 use crate::glyphs;
 use crate::view::EditorView;
 
@@ -141,20 +139,18 @@ impl EditorView {
 
     fn slip(&mut self, view: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let over = self.heads.over.as_ref()?;
-        let s = self.heads.shown.iter().find(|s| s.notes[0] == over.first_note && s.more)?.clone();
+        let s = self.heads.shown.iter().find(|s| s.notes[0] == over.first_note && s.more)?;
         let paper = self.heads.paper?;
         let line = self.head()?.length;
         let cfg = cx.global::<EditorConfig>();
         let (colors, low) = (*cfg.colors(), cfg.settings().head_notes.margin == Some(HeadMargin::Low));
-        let notes: Vec<Note> = {
-            let plan = self.heads.plan.as_ref()?;
-            s.notes.iter().filter_map(|id| plan.note(id).cloned()).collect()
-        };
+        let plan = self.heads.plan.as_ref()?;
+        let notes: Vec<&Note> = s.notes.iter().filter_map(|id| plan.note(id)).collect();
 
         let scale = window.scale_factor();
         let vertical = self.mode == WritingMode::Vertical;
         let next_pixel = |v: f32| (v * scale - 0.1).ceil() / scale;
-        let open = opening(&s, self.mode, low, line, next_pixel);
+        let open = opening(s, self.mode, low, line, next_pixel);
         let nudge = if s.folded { 0.0 } else { s.across.0 - next_pixel(s.across.0) };
         let (pad_across, pad_along) = if vertical { PAD_COLUMNS } else { PAD_LINES };
         let room = view.dilate(px(-EDGE));
@@ -164,11 +160,12 @@ impl EditorView {
         let lines: Vec<usize> =
             notes.iter().map(|n| hand.body(&n.text, open.length, None, cx).line_count()).collect();
         let fitted = fit(&lines, across_room);
-        let (mut entries, mut end) = (Vec::with_capacity(fitted.len()), pad_across);
+        let (mut set, mut end) = (Vec::with_capacity(fitted.len()), pad_across);
         for (n, &lines) in notes.into_iter().zip(&fitted) {
             let across = (end, end + TAG + lines as f32 * LINE);
             end = across.1 + BETWEEN;
-            entries.push((n, lines, across));
+            let label = hand.label(&n.label(true, cx), cx);
+            set.push((label, hand.body(&n.text, open.length, Some(lines), cx), n, across));
         }
         let box_across = (open.across, open.across + end - BETWEEN + pad_across);
         let bounds = paper.rect(box_across, (open.along, open.along + open.length + 2.0 * pad_along));
@@ -180,19 +177,13 @@ impl EditorView {
             across: if vertical { bounds.right() } else { bounds.top() }.as_f32(),
             along: if vertical { bounds.top() } else { bounds.left() }.as_f32(),
         };
-        let several = entries.len() > 1;
-        let mut children = Vec::with_capacity(entries.len());
-        let mut set = Vec::with_capacity(entries.len());
-        for (n, lines, across) in entries {
-            let parts = n.label(true, cx);
-            let label = hand.label(&parts, cx);
-            set.push((label, hand.body(&n.text, open.length, Some(lines), cx), n, across));
-        }
-        let fonts = Rc::new(hand.fonts(cx));
+        let several = set.len() > 1;
+        let mut children = Vec::with_capacity(set.len());
+        config::register_pending_fonts(cx);
         for (k, (label, body, n, across)) in set.into_iter().enumerate() {
             let at = own.rect(across, (pad_along, pad_along + open.length));
             let corner = at.origin - view.origin;
-            let (inks, mode, fonts) = (n.topic.inks(&colors), self.mode, Rc::clone(&fonts));
+            let (inks, mode) = (n.topic.inks(&colors), self.mode);
             let (pointed, opened) = (n.id.clone(), n.id.clone());
             let film: Hsla = hsla(colors.hover);
             let said = n.spoken(cx);
@@ -221,7 +212,7 @@ impl EditorView {
                                 };
                                 let paper = Paper { mode, across: across.as_f32(), along: along.as_f32() };
                                 let cull = b.dilate(px(LINE * 2.0));
-                                let pen = Pen { paper, cull, fonts: &fonts, scale: window.scale_factor() };
+                                let pen = Pen { paper, cull, scale: window.scale_factor() };
                                 let mut draws = Vec::new();
                                 pen.note(&mut draws, &label, &body, (nudge, 0.0), inks, cx);
                                 glyphs::paint(&draws, window, cx);

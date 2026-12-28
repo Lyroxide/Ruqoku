@@ -126,7 +126,6 @@ pub fn analyze_cancellable(
             }
             Ok(())
         })?;
-        scene.unmatched_quotes = marks.unmatched.len();
         scene.unmatched_marks = marks.unmatched;
         scene.continued_marks = marks.continued;
         scene.dash_marks = marks.dash;
@@ -137,8 +136,7 @@ pub fn analyze_cancellable(
     }
     checkpoint()?;
     report.words = index.words;
-    report.pack_groups =
-        lexicon.add_pack(pack, &report.words, &report.scenes, &readings).map_err(ScanError::InvalidInput)?;
+    lexicon.add_pack(pack, &report.words, &report.scenes, &readings).map_err(ScanError::InvalidInput)?;
     checkpoint()?;
     report.terms = terms.finish(&mut lexicon.groups);
     report.spellings = lexicon.groups;

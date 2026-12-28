@@ -35,9 +35,7 @@ impl CardArrow {
     pub fn between(from: Rect, to: Rect, offset: f32) -> Option<Self> {
         let (dx, dy) = direction(center(from), center(to))?;
         let small_side = from.2.min(from.3).min(to.2).min(to.3);
-        if small_side <= 0.0
-            || (from.0 <= to.0 + to.2 && to.0 <= from.0 + from.2 && from.1 <= to.1 + to.3 && to.1 <= from.1 + from.3)
-        {
+        if from.0 <= to.0 + to.2 && to.0 <= from.0 + from.2 && from.1 <= to.1 + to.3 && to.1 <= from.1 + from.3 {
             return None;
         }
         let side = offset.min(small_side * 0.4);
@@ -48,7 +46,7 @@ impl CardArrow {
     }
 
     pub fn toward(from: Rect, pointer: Point) -> Option<Self> {
-        if from.2 <= 0.0 || from.3 <= 0.0 || super::contains_point(from, pointer) {
+        if super::contains_point(from, pointer) {
             return None;
         }
         let start = edge(from, direction(center(from), pointer)?, (0.0, 0.0));

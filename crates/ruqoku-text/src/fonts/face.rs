@@ -11,8 +11,8 @@ use write_fonts::dump_table;
 use ruqoku_core::font::FamilyId;
 
 use super::jis;
-use super::mmap::MappedFile;
-use super::{FaceId, FontClass, FontError};
+use super::mmap::{BundledAsset, MappedFile};
+use super::{FaceId, FaceSource, FontClass, FontError, Instance};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ContentKey {
@@ -34,7 +34,6 @@ impl ContentKey {
     }
 }
 
-/// Severity of a validation finding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IssueSeverity {
     Warning,
@@ -42,15 +41,11 @@ pub enum IssueSeverity {
 }
 
 /// A non-fatal validation finding for a font face.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FontIssue {
-    /// Missing one or more hiragana, katakana, or JIS level-1 kanji characters.
     MissingJapanese,
-    /// Lacks OpenType `vert` and `vrt2` features.
     NoVerticalAlternates,
-    /// Lacks vertical metrics (`vmtx`).
     NoVerticalMetrics,
-    /// Variable font (`fvar` table present).
     VariableFont,
 }
 
@@ -73,48 +68,15 @@ impl FontIssue {
     }
 }
 
-/// Result of validating a font face on import or first selection.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FontValidation {
-    /// True if all hiragana, katakana, and JIS level-1 kanji are covered.
-    pub has_jp_coverage: bool,
-    /// True if the GSUB table has `vert` or `vrt2`.
-    pub has_vert: bool,
-    /// True if the `vmtx` table is present.
-    pub has_vmtx: bool,
-    /// True if the `fvar` table is present.
-    pub is_variable: bool,
-}
+/// Warnings first, followed by notes, with each issue listed once.
+pub type FontValidation = Vec<FontIssue>;
 
-impl FontValidation {
-    /// All warnings and notes, warnings first.
-    pub fn issues(&self) -> Vec<FontIssue> {
-        let mut out = Vec::new();
-        if !self.has_jp_coverage {
-            out.push(FontIssue::MissingJapanese);
-        }
-        if !self.has_vert {
-            out.push(FontIssue::NoVerticalAlternates);
-        }
-        if !self.has_vmtx {
-            out.push(FontIssue::NoVerticalMetrics);
-        }
-        if self.is_variable {
-            out.push(FontIssue::VariableFont);
-        }
-        out
-    }
-}
-
-/// Validates a face in a font or collection buffer.
-///
 /// Refuses files that fail to parse or contain no glyph outlines.
 pub fn validate_face(bytes: &[u8], index: u32) -> Result<FontValidation, FontError> {
     let fref = FontRef::from_index(bytes, index).map_err(|_| FontError::NotAFont)?;
     validate_font_ref(&fref)
 }
 
-/// Validates a face in a font file on disk via memory-mapping.
 pub fn validate_file_face(path: &Path, index: u32) -> Result<FontValidation, FontError> {
     let mapped = MappedFile::open(path).map_err(|e| FontError::Unreadable(e.kind()))?;
     validate_face(&mapped, index)
@@ -124,15 +86,22 @@ pub(super) fn validate_font_ref(fref: &FontRef<'_>) -> Result<FontValidation, Fo
     if !has_outlines(fref) {
         return Err(FontError::NoOutlines);
     }
-    Ok(FontValidation {
-        has_jp_coverage: jis::has_japanese_coverage(fref),
-        has_vert: has_feature(fref, &[b"vert", b"vrt2"]),
-        has_vmtx: fref.table_data(Tag::new(b"vmtx")).is_some(),
-        is_variable: fref.table_data(Tag::new(b"fvar")).is_some(),
-    })
+    let mut issues = Vec::new();
+    if !jis::has_japanese_coverage(fref) {
+        issues.push(FontIssue::MissingJapanese);
+    }
+    if !has_feature(fref, &[b"vert", b"vrt2"]) {
+        issues.push(FontIssue::NoVerticalAlternates);
+    }
+    if fref.table_data(Tag::new(b"vmtx")).is_none() {
+        issues.push(FontIssue::NoVerticalMetrics);
+    }
+    if fref.table_data(Tag::new(b"fvar")).is_some() {
+        issues.push(FontIssue::VariableFont);
+    }
+    Ok(issues)
 }
 
-/// A named instance in a variable font's `fvar` table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedInstanceInfo {
     /// Zero-based index into `fvar`'s named instances.
@@ -163,34 +132,20 @@ pub(super) fn named_instances_of(fref: &FontRef<'_>) -> Vec<NamedInstanceInfo> {
 /// Resolves which `fvar` named instance to pin for a face.
 ///
 /// Returns `None` for static fonts or when the default instance should be used.
-pub(super) fn resolve_named_instance(
-    fref: &FontRef<'_>,
-    requested_instance: Option<u32>,
-    requested_style: Option<&str>,
-    requested_weight: u16,
-) -> Option<u32> {
+pub(super) fn resolve_named_instance(fref: &FontRef<'_>, choice: &Instance) -> Option<u32> {
     let fvar = fref.fvar().ok()?;
-    let axes = fvar.axes().ok()?;
     let instances = fvar.instances().ok()?;
-    let count = instances.len() as u32;
-    if count == 0 {
-        return None;
-    }
-    if let Some(idx) = requested_instance {
-        return (idx < count).then_some(idx);
-    }
-    if let Some(style) = requested_style.map(str::trim).filter(|s| !s.is_empty()) {
-        for (idx, inst) in instances.iter().enumerate() {
-            let Ok(inst) = inst else { continue };
-            if let Some(name) = name_string(fref, &[inst.subfamily_name_id.to_u16()])
-                && name.eq_ignore_ascii_case(style)
-            {
-                return Some(idx as u32);
-            }
+    let requested_weight = match choice {
+        Instance::Index(i) => return (*i < instances.len() as u32).then_some(*i),
+        Instance::Style(style) => {
+            return instances.iter().enumerate().find_map(|(idx, inst)| {
+                let name = name_string(fref, &[inst.ok()?.subfamily_name_id.to_u16()])?;
+                name.eq_ignore_ascii_case(style).then_some(idx as u32)
+            });
         }
-        // No named instance matches the chosen style: use the default instance.
-        return None;
-    }
+        Instance::Weight(w) => *w,
+    };
+    let axes = fvar.axes().ok()?;
     let wght_pos = axes.iter().position(|a| a.axis_tag() == Tag::new(b"wght"))?;
     let mut best: Option<(u32, u16, usize)> = None;
     for (idx, inst) in instances.iter().enumerate() {
@@ -218,6 +173,7 @@ pub(super) fn resolve_named_instance(
     best.map(|(idx, _, _)| idx)
 }
 
+#[derive(Clone)]
 pub struct Face {
     pub id: FaceId,
     /// The family it was first loaded for.
@@ -247,19 +203,6 @@ impl std::fmt::Debug for Face {
     }
 }
 
-pub(super) struct ParsedFace {
-    family: FamilyId,
-    weight: u16,
-    private_name: String,
-    data: Arc<MappedFile>,
-    font: Font,
-    upem: f32,
-    ascender: f32,
-    descender: f32,
-    has_vmtx: bool,
-    bmp_coverage: Arc<[u64; 1024]>,
-}
-
 fn bmp_coverage(font: &Font) -> Arc<[u64; 1024]> {
     let map = font.charmap();
     // The charmap's list leaves out the Latin that a symbol font maps.
@@ -273,68 +216,38 @@ fn bmp_coverage(font: &Font) -> Arc<[u64; 1024]> {
     Arc::new(bits)
 }
 
-impl ParsedFace {
-    pub(super) fn into_face(self, id: FaceId) -> Face {
-        Face {
-            id,
-            family: self.family,
-            weight: self.weight,
-            private_name: self.private_name,
-            data: self.data,
-            font: self.font,
-            upem: self.upem,
-            ascender: self.ascender,
-            descender: self.descender,
-            has_vmtx: self.has_vmtx,
-            ascii_only: false,
-            bmp_coverage: self.bmp_coverage,
-        }
-    }
-}
-
 impl Face {
     pub(super) fn ascii(&self, id: FaceId) -> Face {
-        Face {
-            id,
-            family: self.family.clone(),
-            weight: self.weight,
-            private_name: self.private_name.clone(),
-            data: self.data.clone(),
-            font: self.font.clone(),
-            upem: self.upem,
-            ascender: self.ascender,
-            descender: self.descender,
-            has_vmtx: self.has_vmtx,
-            ascii_only: true,
-            bmp_coverage: self.bmp_coverage.clone(),
-        }
+        Face { id, ascii_only: true, ..self.clone() }
     }
 
     pub(super) fn parse(
         file: &[u8],
-        lasting: Option<&Path>,
+        asset: Option<&BundledAsset>,
         key: ContentKey,
         family: FamilyId,
-    ) -> Result<ParsedFace, FontError> {
+    ) -> Result<impl FnOnce(FaceId) -> Face + use<>, FontError> {
         let original = FontRef::from_index(file, key.index).map_err(|_| FontError::NotAFont)?;
         if !has_outlines(&original) {
             return Err(FontError::NoOutlines);
         }
         let private_name = key.private_name();
         let name = dump_table(&private_name_table(&private_name)).map_err(|e| FontError::Rewrite(e.to_string()))?;
-        let raw_standalone = lasting
-            .and_then(|path| MappedFile::bundled_with_tables(path, &[(Tag::new(b"name"), name)]))
+        let raw_standalone = asset
+            .and_then(|file| file.renamed(name))
             .map_or_else(|| standalone(&original, &private_name).map(MappedFile::Owned), Ok)?;
         let (data, font, weight) = pin_if_variable(&original, raw_standalone, &private_name, key.instance)?;
         let fref = FontRef::new(&data).map_err(|_| FontError::NotAFont)?;
         let has_vmtx = fref.table_data(Tag::new(b"vmtx")).is_some();
         let upem = font.units_per_em() as f32;
         let m = font.metrics();
-        let line = if m.use_typo_metrics || m.typo_line.is_some() { m.typo_line.or(m.hhea_line) } else { m.hhea_line };
+        let line = m.typo_line.or(m.hhea_line);
         let (asc, desc) =
             line.map(|l| (l.ascender.to_f32(), l.descender.to_f32())).unwrap_or((upem * 0.88, -upem * 0.12));
         let bmp_coverage = bmp_coverage(&font);
-        Ok(ParsedFace {
+        Ok(move |id| Face {
+            id,
+            ascii_only: false,
             family,
             weight,
             private_name,
@@ -370,11 +283,6 @@ impl Face {
     }
 
     pub fn covers(&self, cluster: &str) -> bool {
-        let mut chars = cluster.chars();
-        let Some(first) = chars.next() else { return true };
-        if chars.next().is_none() {
-            return is_ignorable(first) || self.covers_char(first);
-        }
         cluster.chars().filter(|&c| !is_ignorable(c)).all(|c| self.covers_char(c))
     }
 
@@ -410,17 +318,19 @@ fn pin_if_variable(
     let data = Arc::new(raw_standalone);
     let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
     let base_font = Font::new(shared, 0).ok_or(FontError::NotAFont)?;
-    let Some(idx) = instance_idx else {
-        return Ok((data, base_font, default_weight));
+    let (instanced, inst_weight) = if let Some(idx) = instance_idx {
+        let weight = base_font
+            .named_instances()
+            .get(idx)
+            .and_then(|ni| ni.variations().find(|v| v.tag == Tag::new(b"wght")))
+            .map(|v| v.value.round().clamp(1.0, 1000.0) as u16)
+            .unwrap_or(default_weight);
+        (base_font.instance_builder().named_instance(idx).build(), weight)
+    } else {
+        (base_font, default_weight)
     };
-    let inst_weight = base_font
-        .named_instances()
-        .get(idx)
-        .and_then(|ni| ni.variations().find(|v| v.tag == Tag::new(b"wght")))
-        .map(|v| v.value.round().clamp(1.0, 1000.0) as u16)
-        .unwrap_or(default_weight);
-    let instanced = base_font.instance_builder().named_instance(idx).build();
-    if instanced.normalized_coords().is_empty() {
+    // The PDF subsetter needs static outlines even at the CFF2 default.
+    if instanced.normalized_coords().is_empty() && original.table_data(Tag::new(b"CFF2")).is_none() {
         return Ok((data, instanced, inst_weight));
     }
     // Bake the instance into a static standalone font, so that GPUI's
@@ -432,15 +342,10 @@ fn pin_if_variable(
     Ok((baked, baked_font, inst_weight))
 }
 
+#[derive(Default)]
 struct ContourCollector {
     contours: Vec<write_fonts::tables::glyf::Contour>,
     current: Vec<read_fonts::tables::glyf::CurvePoint>,
-}
-
-impl ContourCollector {
-    fn new() -> Self {
-        Self { contours: Vec::new(), current: Vec::new() }
-    }
 }
 
 impl UnscaledOutlineSink for ContourCollector {
@@ -565,7 +470,7 @@ fn bake_instance(
         let gid = GlyphId::new(gid_u32);
         let (simple, x_bearing) = match outlines.get(gid) {
             Some(outline @ OutlineGlyph::Glyf(_)) => {
-                let mut collector = ContourCollector::new();
+                let mut collector = ContourCollector::default();
                 let drawn = outline.draw_unscaled(DrawMemory::Scratch, &mut collector).ok();
                 let simple = (!collector.contours.is_empty()).then(|| SimpleGlyph {
                     bbox: Default::default(),
@@ -736,7 +641,6 @@ pub(super) fn private_name_table(name: &str) -> write_fonts::tables::name::Name 
     for (id, s) in [(1u16, name), (2, "Regular"), (3, name), (4, name), (6, name)] {
         records.push(NameRecord::new(3, 1, 0x409, NameId::new(id), String::from(s).into()));
     }
-    records.sort_by_key(|r| (r.platform_id, r.encoding_id, r.language_id, r.name_id));
     Name::new(records)
 }
 
@@ -773,19 +677,32 @@ pub struct FaceInfo {
     pub class: FontClass,
 }
 
+impl FaceInfo {
+    pub(super) fn sources<'a>(&'a self, path: &'a Path, font: &FontRef<'_>) -> impl Iterator<Item = FaceSource> + 'a {
+        let instances = named_instances_of(font);
+        let fallback = instances.is_empty().then_some((None, self.weight, String::new()));
+        instances.into_iter().map(|i| (Some(i.index), i.weight, i.style)).chain(fallback).map(
+            move |(named_instance, weight, mut style)| {
+                if style.is_empty() {
+                    style.push_str(if self.style.is_empty() { "Regular" } else { &self.style });
+                }
+                FaceSource { path: path.to_path_buf(), index: self.index, weight, style, named_instance }
+            },
+        )
+    }
+}
+
 /// The faces in a font or collection file. Only the tables that name and
 /// classify a face are read.
 pub fn faces_in(file: &[u8]) -> Result<Vec<FaceInfo>, FontError> {
-    let fonts: Vec<FontRef> = match FileRef::new(file).map_err(|_| FontError::NotAFont)? {
-        FileRef::Font(f) => vec![f],
-        FileRef::Collection(c) => {
-            (0..c.len()).map(|i| c.get(i)).collect::<Result<_, _>>().map_err(|_| FontError::NotAFont)?
-        }
-    };
-    Ok(fonts.iter().zip(0..).map(|(f, index)| face_info_of(f, index)).collect())
+    FileRef::new(file)
+        .map_err(|_| FontError::NotAFont)?
+        .fonts()
+        .zip(0..)
+        .map(|(font, index)| font.map(|f| face_info_of(&f, index)).map_err(|_| FontError::NotAFont))
+        .collect()
 }
 
-/// The faces in a font or collection file on disk, read via memory-mapping.
 pub fn faces_in_file(path: &Path) -> Result<Vec<FaceInfo>, FontError> {
     let mapped = MappedFile::open(path).map_err(|e| FontError::Unreadable(e.kind()))?;
     faces_in(&mapped)

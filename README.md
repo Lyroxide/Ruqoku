@@ -31,7 +31,7 @@ Download the file for your system from the [releases page](https://github.com/Ly
 |---|---|
 | Windows 10 or 11, x64 | `ruqoku-<version>-windows-x86_64-setup.exe` installs for your user only and needs no administrator rights. The `.zip` runs from wherever you unpack it. |
 | macOS 11 or later, Apple silicon or Intel | `ruqoku-<version>-macos-universal.dmg`. Drag Ruqoku to Applications. |
-| Linux, x86-64 | `ruqoku-<version>-linux-x86_64.AppImage`: make it executable and run it. The `.tar.gz` holds an `install.sh` that installs into `~/.local`. On Arch Linux, install [`ruqoku`](https://aur.archlinux.org/packages/ruqoku) or [`ruqoku-bin`](https://aur.archlinux.org/packages/ruqoku-bin) from the AUR. |
+| Linux, x86-64 | `ruqoku-<version>-linux-x86_64.AppImage`: make it executable and run it. The `.tar.gz` holds an `install.sh` that installs into `~/.local`. |
 
 **First launch of an unsigned build.** Releases may not carry a paid code-signing identity yet.
 - Windows shows "Windows protected your PC". Choose **More info**, then **Run anyway**.

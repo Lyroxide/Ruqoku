@@ -2,7 +2,7 @@
 //!
 //! Events are not acted on one at a time. The paths they name are gathered
 //! until the folder has been quiet for [`QUIET`] and, in a git repository,
-//! no git lock file is present; then they are handed over as one [`Batch`].
+//! no fresh git lock is present; then they are handed over as one [`Batch`].
 //! A checkout that rewrites hundreds of files is therefore seen once, in its
 //! final state.
 //!
@@ -24,6 +24,7 @@ use notify::{Config, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher};
 pub const QUIET: Duration = Duration::from_secs(1);
 
 const LOCK_RECHECK: Duration = Duration::from_millis(250);
+const STALE_LOCK: Duration = Duration::from_secs(60);
 
 const POLL: Duration = Duration::from_secs(2);
 
@@ -37,10 +38,6 @@ pub struct Batch {
 }
 
 impl Batch {
-    pub fn is_empty(&self) -> bool {
-        self.paths.is_empty() && !self.everything
-    }
-
     pub fn merge(&mut self, other: Batch) {
         self.paths.extend(other.paths);
         self.everything |= other.everything;
@@ -57,19 +54,13 @@ impl Debounce {
     fn event(&mut self, paths: impl IntoIterator<Item = PathBuf>, everything: bool, now: Instant) {
         self.batch.paths.extend(paths);
         self.batch.everything |= everything;
-        if !self.batch.is_empty() {
-            self.due = Some(now + QUIET);
-        }
+        self.due = Some(now + QUIET);
     }
 
     fn activity(&mut self, now: Instant) {
         if self.due.is_some() {
             self.due = Some(now + QUIET);
         }
-    }
-
-    fn wake_at(&self) -> Option<Instant> {
-        self.due
     }
 
     fn take(&mut self, now: Instant, locked: impl FnOnce() -> bool) -> Option<Batch> {
@@ -128,7 +119,10 @@ fn git_dir(root: &Path) -> Option<PathBuf> {
 
 fn git_locked(git: Option<&Path>) -> bool {
     let Some(rd) = git.and_then(|g| fs::read_dir(g).ok()) else { return false };
-    rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".lock"))
+    rd.flatten().any(|e| {
+        e.file_name().to_string_lossy().ends_with(".lock")
+            && e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age < STALE_LOCK))
+    })
 }
 
 /// Watches a project folder on a thread of its own and keeps the batches it
@@ -137,12 +131,6 @@ pub struct FolderWatcher {
     ready: Arc<Mutex<Option<Batch>>>,
     stop: Arc<AtomicBool>,
     _watcher: Box<dyn Watcher + Send>,
-}
-
-impl std::fmt::Debug for FolderWatcher {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FolderWatcher").finish_non_exhaustive()
-    }
 }
 
 impl FolderWatcher {
@@ -200,7 +188,7 @@ fn gather(
     let longest = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
-        let wait = d.wake_at().map_or(longest, |at| at.saturating_duration_since(now).min(longest));
+        let wait = d.due.map_or(longest, |at| at.saturating_duration_since(now).min(longest));
         match rx.recv_timeout(wait) {
             // Opening or reading a file changes nothing; a scan's own reads would
             // otherwise start the next scan.
@@ -249,15 +237,15 @@ mod debounce_tests {
     fn a_batch_waits_for_quiet() {
         let t0 = Instant::now();
         let mut d = Debounce::default();
-        assert_eq!(d.wake_at(), None);
+        assert_eq!(d.due, None);
         d.event([p("a")], false, t0);
         d.event([p("b"), p("a")], false, t0 + 600 * MS);
-        assert_eq!(d.wake_at(), Some(t0 + 1600 * MS));
+        assert_eq!(d.due, Some(t0 + 1600 * MS));
         assert_eq!(d.take(t0 + 1599 * MS, || false), None);
         let b = d.take(t0 + 1600 * MS, || false).unwrap();
         assert_eq!(b.paths.into_iter().collect::<Vec<_>>(), [p("a"), p("b")]);
         assert!(!b.everything);
-        assert_eq!(d.wake_at(), None);
+        assert_eq!(d.due, None);
         assert_eq!(d.take(t0 + 5000 * MS, || false), None);
     }
 
@@ -281,12 +269,12 @@ mod debounce_tests {
         let mut d = Debounce::default();
         d.event([p("a")], false, t0);
         assert_eq!(d.take(t0 + QUIET, || true), None);
-        assert_eq!(d.wake_at(), Some(t0 + QUIET + LOCK_RECHECK));
+        assert_eq!(d.due, Some(t0 + QUIET + LOCK_RECHECK));
         d.activity(t0 + 1100 * MS);
         assert_eq!(d.take(t0 + 1250 * MS, || false), None);
         assert!(d.take(t0 + 2100 * MS, || false).is_some());
         d.activity(t0 + 3000 * MS);
-        assert_eq!(d.wake_at(), None);
+        assert_eq!(d.due, None);
     }
 
     #[test]
@@ -295,7 +283,7 @@ mod debounce_tests {
         let mut d = Debounce::default();
         d.event([], true, t0);
         let b = d.take(t0 + QUIET, || false).unwrap();
-        assert!(b.everything && b.paths.is_empty() && !b.is_empty());
+        assert!(b.everything && b.paths.is_empty());
     }
 
     #[test]
@@ -339,6 +327,10 @@ mod tests {
         assert!(!git_locked(Some(&g)));
         fs::write(g.join("index.lock"), "").unwrap();
         assert!(git_locked(Some(&g)));
+        let lock = fs::File::options().write(true).open(g.join("index.lock")).unwrap();
+        lock.set_modified(std::time::SystemTime::now() - 2 * STALE_LOCK).unwrap();
+        assert!(!git_locked(Some(&g)));
+        assert!(g.join("index.lock").exists(), "never reclaim another program's lock");
     }
 
     #[test]

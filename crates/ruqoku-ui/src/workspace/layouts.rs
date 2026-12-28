@@ -20,7 +20,7 @@ impl Workspace {
             windows,
             tree_visible: self.state.tree_visible,
             tree_width: self.tree_width(),
-            tree_root: Some(self.tree.read(cx).root().clone()),
+            tree_root: self.tree.read(cx).root().clone(),
             sidebar: self.sidebar,
             inspector_visible: self.state.inspector_visible,
             inspector_width: self.inspector_width(),
@@ -54,12 +54,7 @@ impl Workspace {
         let message = cx.t_args(question, &[("name", name)]);
         let confirmed = widgets::confirm(kind, &message, None, button, window, cx);
         let name = name.to_owned();
-        cx.spawn(async move |this, cx| {
-            if confirmed.await {
-                let _ = this.update(cx, |ws, cx| ws.store_layout(&name, replacement, cx));
-            }
-        })
-        .detach();
+        widgets::once_confirmed(confirmed, cx, move |ws, cx| ws.store_layout(&name, replacement, cx));
     }
 
     fn store_layout(&mut self, name: &str, replacement: Option<SavedLayout>, cx: &mut Context<Self>) {
@@ -84,9 +79,7 @@ impl Workspace {
         self.inspect_source = InspectSource::Pane;
         self.inspect_result = None;
         self.tree.update(cx, |t, cx| {
-            if let Some(root) = &saved.tree_root {
-                t.set_root(root, cx);
-            }
+            t.set_root(&saved.tree_root, cx);
             t.select_items(&[], cx);
         });
         self.tile_preview = None;

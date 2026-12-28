@@ -143,8 +143,7 @@ pub struct TrashInfo {
     pub deleted: Option<Timestamp>,
 }
 
-/// A plain file name inside the item's own folder: one path
-/// component, not hidden, not empty. Holding one means the name was checked.
+/// A single, nonempty file name that isn't hidden. Construction checks it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AssetName(String);
 
@@ -230,18 +229,8 @@ impl WebPageRef {
         if let Some(url) = &self.url {
             tbl["url"] = value(url.as_str());
         }
-        match &self.page_title {
-            Some(t) => tbl["page_title"] = value(t),
-            None => {
-                tbl.remove("page_title");
-            }
-        }
-        match self.captured {
-            Some(at) => tbl["captured"] = at.to_toml(),
-            None => {
-                tbl.remove("captured");
-            }
-        }
+        util::set_opt(tbl, "page_title", self.page_title.as_ref().map(value));
+        util::set_opt(tbl, "captured", self.captured.map(|at| at.to_toml()));
         tbl["bookmark_only"] = value(self.bookmark_only);
     }
 }
@@ -276,10 +265,10 @@ impl PageNames {
         for a in self.aliases {
             let text = a.text.trim();
             if !text.is_empty() && !aliases.iter().any(|b| b.text == text) {
-                aliases.push(Alias { text: text.to_string(), reading: trimmed(a.reading), ruby: a.ruby });
+                aliases.push(Alias { text: text.to_string(), reading: trimmed(a.reading.as_deref()), ruby: a.ruby });
             }
         }
-        PageNames { off: self.off, reading: trimmed(self.reading), ruby: self.ruby, aliases }
+        PageNames { off: self.off, reading: trimmed(self.reading.as_deref()), ruby: self.ruby, aliases }
     }
 
     fn from_toml(t: &dyn toml_edit::TableLike) -> PageNames {
@@ -314,22 +303,9 @@ impl PageNames {
 
     fn write(&self, d: &mut DocumentMut) {
         let mut tbl = d.get("names").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
-        if self.off {
-            tbl["off"] = value(true);
-        } else {
-            tbl.remove("off");
-        }
-        match &self.reading {
-            Some(r) => tbl["reading"] = value(r),
-            None => {
-                tbl.remove("reading");
-            }
-        }
-        if self.ruby {
-            tbl["ruby"] = value(true);
-        } else {
-            tbl.remove("ruby");
-        }
+        util::set_opt(&mut tbl, "off", self.off.then(|| value(true)));
+        util::set_opt(&mut tbl, "reading", self.reading.as_ref().map(value));
+        util::set_opt(&mut tbl, "ruby", self.ruby.then(|| value(true)));
         if self.aliases.is_empty() {
             tbl.remove("aliases");
         } else {
@@ -350,21 +326,17 @@ impl PageNames {
                 .collect();
             tbl["aliases"] = value(aliases);
         }
-        if tbl.is_empty() {
-            d.remove("names");
-        } else {
-            d["names"] = TItem::Table(tbl);
-        }
+        util::set_opt(d, "names", (!tbl.is_empty()).then_some(TItem::Table(tbl)));
     }
 }
 
-fn trimmed(s: Option<String>) -> Option<String> {
-    s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+pub(super) fn trimmed(s: Option<&str>) -> Option<String> {
+    s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 /// A finite freeform card position `(x, y)` in board logical pixels.
 /// Rejects NaN and infinities, and normalises `-0.0` to `0.0`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CardPos {
     x: f64,
     y: f64,
@@ -402,12 +374,6 @@ impl CardPos {
     }
 }
 
-impl PartialEq for CardPos {
-    fn eq(&self, other: &Self) -> bool {
-        self.x.to_bits() == other.x.to_bits() && self.y.to_bits() == other.y.to_bits()
-    }
-}
-
 impl Eq for CardPos {}
 
 /// A directional arrow on one Freeform board, stored on its source.
@@ -436,8 +402,7 @@ impl CardBoard {
     }
 }
 
-/// One item of the tree. Only the project store changes items, so that
-/// every change is written and can be undone.
+/// One item of the tree. Only the project store changes items.
 #[derive(Clone, Debug)]
 pub struct Item {
     pub id: ItemId,
@@ -464,7 +429,6 @@ pub struct Item {
     pub status: Option<String>,
     /// Keywords of the manifest, by ID.
     pub keywords: Vec<String>,
-    /// Per-document character target.
     pub target: Option<DocumentTarget>,
     pub defaults: super::DocumentDefaults,
     /// Custom field values keyed by field ID.
@@ -523,7 +487,6 @@ impl Item {
         }
     }
 
-    /// Projects the stored scalar for `field` into a typed [`CustomValue`].
     pub fn custom_value(&self, field: &CustomField) -> Option<CustomValue> {
         let scalar = self.custom.get(&field.id)?;
         match (&field.kind, scalar) {
@@ -541,13 +504,7 @@ impl Item {
     /// The value a writer sees, rather than a choice ID. A checked tag
     /// reads as its name and an unchecked one contributes no text.
     pub fn custom_value_text(&self, field: &CustomField) -> Option<String> {
-        match self.custom_value(field)? {
-            CustomValue::Text(text) => Some(text),
-            CustomValue::Number(n) => Some(n.format_plain()),
-            CustomValue::Date(day) => Some(crate::timestamp::format_day(day)),
-            CustomValue::Choice(id) => Some(field.option(&id)?.name.clone()),
-            CustomValue::Checkbox(checked) => checked.then(|| field.name.clone()),
-        }
+        self.custom_value(field)?.into_text(field)
     }
 
     pub fn card_position(&self, board: &str) -> Option<CardPos> {
@@ -585,56 +542,34 @@ impl Item {
         d["id"] = value(self.id.as_str());
         d["kind"] = value(util::name_of(&self.kind));
         d["title"] = value(&self.title);
-        set_opt(&mut d, "parent", self.parent.as_ref().map(ItemId::as_str));
+        util::set_opt(&mut d, "parent", self.parent.as_ref().map(|id| value(id.as_str())));
         d["order"] = value(&self.order);
-        if let Some(position) = self.root_position {
-            d["root_position"] = value(position as i64);
-        } else {
-            d.remove("root_position");
-        }
+        util::set_opt(&mut d, "root_position", self.root_position.map(|n| value(n as i64)));
         if let Some(role) = self.root_role {
             d["root_role"] = value(util::name_of(&role));
         }
-        set_opt(&mut d, "icon", self.icon.as_deref());
-        if self.portraits || self.root_role == Some(RootRole::Characters) {
-            d["portraits"] = value(self.portraits);
-        } else {
-            d.remove("portraits");
-        }
+        util::set_opt(&mut d, "icon", self.icon.as_deref().map(value));
+        let portraits = self.portraits || self.root_role == Some(RootRole::Characters);
+        util::set_opt(&mut d, "portraits", portraits.then(|| value(self.portraits)));
         if let Some(t) = self.created {
             d["created"] = t.to_toml();
         }
         d["include_in_export"] = value(self.include_in_export);
-        set_opt(&mut d, "label", self.label.as_deref());
-        set_opt(&mut d, "status", self.status.as_deref());
-        if self.keywords.is_empty() {
-            d.remove("keywords");
-        } else {
-            d["keywords"] = value(self.keywords.iter().map(String::as_str).collect::<toml_edit::Array>());
-        }
+        util::set_opt(&mut d, "label", self.label.as_deref().map(value));
+        util::set_opt(&mut d, "status", self.status.as_deref().map(value));
+        let keywords = (!self.keywords.is_empty())
+            .then(|| value(self.keywords.iter().map(String::as_str).collect::<toml_edit::Array>()));
+        util::set_opt(&mut d, "keywords", keywords);
         if self.kind.has_text() {
             d["indent_assist"] = value(util::name_of(&self.indent_assist));
         }
-        if let Some(mode) = self.mode_lock {
-            d["mode_lock"] = value(util::name_of(&mode));
-        } else {
-            d.remove("mode_lock");
-        }
-        if self.locked {
-            d["locked"] = value(true);
-        } else {
-            d.remove("locked");
-        }
+        util::set_opt(&mut d, "mode_lock", self.mode_lock.map(|mode| value(util::name_of(&mode))));
+        util::set_opt(&mut d, "locked", self.locked.then(|| value(true)));
         match self.target {
             Some(t) => {
                 let mut tbl = d.get("target").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
                 tbl["chars"] = value(t.chars() as i64);
-                match t.max_chars() {
-                    Some(m) => tbl["max_chars"] = value(m as i64),
-                    None => {
-                        tbl.remove("max_chars");
-                    }
-                }
+                util::set_opt(&mut tbl, "max_chars", t.max_chars().map(|m| value(m as i64)));
                 d["target"] = TItem::Table(tbl);
             }
             None => {
@@ -653,17 +588,9 @@ impl Item {
         for (k, v) in &self.custom {
             tbl[k.as_str()] = v.to_toml();
         }
-        if tbl.is_empty() {
-            d.remove("custom");
-        } else {
-            d["custom"] = TItem::Table(tbl);
-        }
+        util::set_opt(&mut d, "custom", (!tbl.is_empty()).then_some(TItem::Table(tbl)));
         write_card_boards(&mut d, &self.id, &self.card_boards);
-        if self.recognise_names {
-            d["recognise_names"] = value(true);
-        } else {
-            d.remove("recognise_names");
-        }
+        util::set_opt(&mut d, "recognise_names", self.recognise_names.then(|| value(true)));
         self.names.write(&mut d);
         match &self.trash {
             Some(t) => {
@@ -786,15 +713,6 @@ impl Item {
 /// The title to show; an empty title falls back to a placeholder.
 pub fn display_title(it: &Item, lang: Lang) -> String {
     if it.title.trim().is_empty() { lang.t("item.untitled") } else { it.title.clone() }
-}
-
-fn set_opt(d: &mut DocumentMut, key: &str, v: Option<&str>) {
-    match v {
-        Some(v) => d[key] = value(v),
-        None => {
-            d.remove(key);
-        }
-    }
 }
 
 fn parse_card_coord(v: &TItem) -> Option<f64> {

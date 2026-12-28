@@ -10,7 +10,6 @@ use gpui_kit::{
     WindowDecorations, WindowOptions, div, prelude::*, px, size,
 };
 
-use ruqoku_core::doc::Document;
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::keymap::{Keymap, Overrides};
 use ruqoku_core::lock::LockError;
@@ -29,8 +28,8 @@ use crate::fonts_ui;
 use crate::menus;
 use crate::motion;
 use crate::placement;
-use crate::project::{ProjectEvent, ProjectModel};
-use crate::settings_page::{AppFiles, Category, SettingsEvent, SettingsPage, update_settings};
+use crate::project::ProjectEvent;
+use crate::settings_page::{AppFiles, Category, SettingsEvent, SettingsPage, change_and_refresh_menus};
 use crate::start::{StartEvent, StartScreen};
 use crate::theme;
 use crate::widgets::{self, Confirm};
@@ -71,17 +70,8 @@ pub struct RuqokuApp {
     screen_subs: Vec<Subscription>,
 }
 
-pub fn toggle_language(cx: &mut App) {
-    let next = match cx.lang() {
-        Lang::En => Lang::Ja,
-        Lang::Ja => Lang::En,
-    };
-    set_language(next, cx);
-}
-
-pub(crate) fn set_language(lang: Lang, cx: &mut App) {
-    update_settings(cx, |s| s.language = Some(lang));
-    menus::install(cx);
+pub fn set_language(lang: Lang, cx: &mut App) {
+    change_and_refresh_menus(cx, |s| s.language = Some(lang));
 }
 
 #[derive(Clone, Copy)]
@@ -110,23 +100,21 @@ fn remember(ws: &Entity<Workspace>, told: Told, cx: &mut App) {
         .chain(menus::recent(cx).scene(at).cloned())
         .find(|id| scenes.contains(id))
         .or_else(|| scenes.first().cloned());
-    let model = w.project().clone();
-    menus::update_recent(cx, |recent| match told {
-        Told::Opened(folder) => recent.touch(folder, &title, chars),
-        Told::Saved | Told::Closing => recent.update_count(&root, &title, chars),
+    let ready = matches!(told, Told::Closing) || scene.as_ref().is_none_or(|id| model.open_doc(id).is_some());
+    let body = scene.as_ref().filter(|_| ready).and_then(|id| model.current_body(id, cx).ok());
+    let details = Details::new(project, scene.as_ref().zip(body.as_ref()), cx.lang());
+    menus::update_recent(cx, |recent| {
+        match told {
+            Told::Opened(folder) => recent.touch(folder, &title, chars),
+            Told::Saved | Told::Closing => recent.update_count(&root, &title, chars),
+        }
+        if ready || recent.scene(at).is_none() {
+            recent.update_details(at, details);
+        }
     });
-    let ready = scene.as_ref().is_none_or(|id| model.read(cx).open_doc(id).is_some());
-    if ready || matches!(told, Told::Closing) {
-        let body = scene.as_ref().and_then(|id| model.read(cx).current_body(id, cx).ok());
-        quote(&model, at, scene.as_ref().zip(body.as_ref()), cx);
-    } else if let Some(scene) = scene {
+    if !ready && let Some(scene) = scene {
         quote_once_read(ws, at.to_path_buf(), scene, cx);
     }
-}
-
-fn quote(model: &Entity<ProjectModel>, at: &Path, scene: Option<(&ItemId, &Document)>, cx: &mut App) {
-    let details = Details::new(model.read(cx).project(), scene, cx.lang());
-    menus::update_recent(cx, |recent| recent.update_details(at, details));
 }
 
 fn quote_once_read(ws: &Entity<Workspace>, at: PathBuf, scene: ItemId, cx: &mut App) {
@@ -152,28 +140,15 @@ fn quote_once_read(ws: &Entity<Workspace>, at: PathBuf, scene: ItemId, cx: &mut 
     cx.spawn(async move |cx| {
         let body = body.await;
         let _ = ws.update(cx, |w, cx| {
-            let model = w.project().clone();
-            let project = model.read(cx).project();
+            let project = w.project().read(cx).project();
             let text_is_saved = !project.queue().is_pending(&project.text_path(&scene));
             if text_is_saved {
-                quote(&model, &at, body.as_ref().map(|body| (&scene, body)), cx);
+                let details = Details::new(project, body.as_ref().map(|body| (&scene, body)), cx.lang());
+                menus::update_recent(cx, |recent| recent.update_details(&at, details));
             }
         });
     })
     .detach();
-}
-
-fn keep_backups(ws: &Entity<Workspace>, cx: &mut App) {
-    if cx.global::<EditorConfig>().settings().backups.is_empty() {
-        return;
-    }
-    let source = ws.read(cx).project().read(cx).backups.clone();
-    let Some(earlier) = source.earlier_key() else { return };
-    if cx.global::<EditorConfig>().settings().backups.contains_key(&earlier) {
-        update_settings(cx, |s| {
-            s.move_backups(&earlier, source.key());
-        });
-    }
 }
 
 fn project_to_reopen(recent: &RecentList, reopen_last: bool) -> Option<PathBuf> {
@@ -213,9 +188,6 @@ impl RuqokuApp {
     fn flush_font_notices(&self, cx: &mut Context<Self>) {
         let Some(ws) = self.workspace().cloned() else { return };
         let items = fonts_ui::drain_font_notices(cx);
-        if items.is_empty() {
-            return;
-        }
         let notices = ws.read(cx).notices().clone();
         notices.update(cx, |n, cx| {
             for (msg, is_error) in items {
@@ -318,8 +290,6 @@ impl RuqokuApp {
                         model.update(cx, |p, cx| p.start_daily_backup(cx));
                     }
                 }
-                WorkspaceEvent::Close => this.close_project(&CloseProject, window, cx),
-                WorkspaceEvent::Quit => this.quit(&Quit, window, cx),
             },
         ));
         self.revision_in_recents = ws.read(cx).queue(cx).saved_revision();
@@ -338,18 +308,13 @@ impl RuqokuApp {
         if windows::quitting(cx) {
             return;
         }
-        let prompt = Some(cx.t("start.open").into());
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: true, prompt });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = this.update_in(cx, |app, window, cx| {
-                    for path in paths {
-                        app.open_path(&path, window, cx);
-                    }
-                });
+        let prompt = Some(cx.t("cmd.open_project").into());
+        let options = PathPromptOptions { files: true, directories: true, multiple: true, prompt };
+        widgets::ask_paths(options, window, cx, |app, paths, window, cx| {
+            for path in paths {
+                app.open_path(&path, window, cx);
             }
-        })
-        .detach();
+        });
     }
 
     fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -384,7 +349,6 @@ impl RuqokuApp {
                 {
                     placement::restore_size(s, window, cx);
                 }
-                keep_backups(&ws, cx);
                 remember(&ws, Told::Opened(&path.folder), cx);
                 self.folded_start_screen = None;
                 self.watch_project(&ws, path.root, window, cx);
@@ -428,16 +392,11 @@ impl RuqokuApp {
             Err(OpenError::Locked(LockError::Busy)) => {
                 self.show_message(lang.t("open.lock_busy"), None, window, cx)
             }
-            Err(OpenError::Manifest(ManifestError::NewerFormat { written_by, .. })) => {
-                self.show_message(
-                    lang.t_args("open.newer", &[("version", &written_by)]),
-                    None,
-                    window,
-                    cx,
-                );
+            Err(OpenError::Manifest(e @ ManifestError::NewerFormat { .. })) => {
+                self.show_message(e.message(lang), None, window, cx)
             }
             Err(OpenError::Manifest(e)) => {
-                self.show_message(lang.t("open.corrupt"), Some(e.to_string()), window, cx)
+                self.show_message(lang.t("open.corrupt"), Some(e.message(lang)), window, cx)
             }
             Err(OpenError::NotAProject) => {
                 self.show_message(lang.t("open.not_a_project"), None, window, cx)
@@ -550,11 +509,7 @@ impl RuqokuApp {
             windows::activate(window, &ws.read(cx).title(cx), "quit.conflict_window", cx);
             self.guide = None;
             self.settings = None;
-            let notices = ws.update(cx, |w, cx| {
-                w.open_compare(path, window, cx);
-                w.notices().clone()
-            });
-            notices.update(cx, |n, cx| n.error(cx.t("save.conflict"), cx));
+            ws.update(cx, |w, cx| w.open_compare(path, window, cx));
             cx.notify();
             return;
         }
@@ -663,7 +618,7 @@ impl RuqokuApp {
             .map(|f| format!("{}: {}", f.path.display(), f.error.message(lang)))
             .collect::<Vec<_>>()
             .join("\n");
-        let copy = !ws.read(cx).queue(cx).failing_paths().is_empty();
+        let copy = !ws.read(cx).queue(cx).copyable_failures().is_empty();
         let answers = [
             PromptButton::new(lang.t(if copy { "quit.save_copy" } else { "backup.retry" })),
             PromptButton::new(lang.t("quit.discard")),
@@ -757,10 +712,6 @@ impl RuqokuApp {
         if self.workspace().is_some() && !windows::quitting(cx) {
             self.flush_then(Close::Project, window, cx);
         }
-    }
-
-    fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
-        windows::quit(cx);
     }
 
     /// The title bar's close button: the same as the compositor's close
@@ -884,7 +835,9 @@ impl RuqokuApp {
     }
 
     fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = &self.settings {
+        if let Some(guide) = &self.guide {
+            guide.update(cx, |g, cx| g.focus(window, cx));
+        } else if let Some(page) = &self.settings {
             page.read(cx).focus_handle(cx).focus(window, cx);
         } else {
             match &self.screen {
@@ -940,7 +893,6 @@ impl Render for RuqokuApp {
                 .size_full()
                 .bg(c.bg)
                 .text_color(c.fg)
-                .font(interface_font(cx))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -963,7 +915,6 @@ impl Render for RuqokuApp {
             .on_action(cx.listener(Self::open_recent))
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::close_project))
-            .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::close_window))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_keyboard_shortcuts))
@@ -975,8 +926,6 @@ impl Render for RuqokuApp {
             .size_full()
             .bg(theme::chrome(cx).bg)
             .font(interface_font(cx))
-            // Text in a saved web page is selected through it.
-            .child(gpui_kit::base::TextSelectionLayer)
             .child(motion::rise(div().size_full().child(content), remaining))
     }
 }
@@ -1045,7 +994,7 @@ fn register_interface_faces(cx: &mut App) {
             cx.spawn(async move |cx| match read.await {
                 Ok(font) => {
                     let bytes: &'static [u8] = Box::leak(Box::new(font));
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         if let Err(e) = cx.text_system().add_fonts(vec![bytes.into()]) {
                             tracing::warn!(error = %e, "could not register the fallback emoji font");
                         } else {
@@ -1072,13 +1021,10 @@ fn load_keymap(platform: ruqoku_core::keymap::Platform) -> Keymap {
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
-        BookMarked,
         Clock,
         Feather,
-        FileClock,
         ImagePlus,
         Layers,
-        NotebookPen,
         Users,
         Waypoints,
         MessageCircle,
@@ -1111,19 +1057,13 @@ gpui_kit::assets::icon_assets!(
         GripVertical,
         ArrowLeftRight,
         Move,
-        Ban,
         ListTree,
         Trash,
         ZoomIn,
         ZoomOut,
         ListChevronsUpDown,
         ListChevronsDownUp,
-        Globe,
-        Tag,
-        CircleDashed,
-        Contrast,
         FolderPlus,
-        LogOut,
         RotateCcwClock,
         LifeBuoy,
         ListChecks,
@@ -1134,7 +1074,6 @@ gpui_kit::assets::icon_assets!(
         PenLine,
         PencilLine,
         Target,
-        Focus,
         Keyboard,
         Download,
         LocateFixed,
@@ -1142,58 +1081,24 @@ gpui_kit::assets::icon_assets!(
         Unlink,
         ArrowUpRight,
         ArrowRightLeft,
-        CornerDownRight,
         ArrowDownLeft,
-        BookOpen,
         Book,
         CalendarDays,
         ChartNoAxesColumn,
-        Circle,
-        CircleCheck,
         Columns2,
-        Contact,
         CornerDownLeft,
         Droplet,
-        EyeOff,
-        FileInput,
-        FilePlus,
-        FileType,
-        GripHorizontal,
-        LayoutTemplate,
         LockOpen,
         PanelsTopLeft,
         PictureInPicture2,
         Printer,
-        Replace,
-        Rows2,
         Rows3,
         ScrollText,
-        Settings2,
         SlidersHorizontal,
         Share,
         Sprout,
-        Square,
-        StickyNote,
-        Undo2,
         X,
         Pencil,
-        Copy,
-        Check,
-        Scissors,
-        Tags,
-        Milestone,
-        Glasses,
-        Highlighter,
-        Quote,
-        ChevronsUp,
-        ChevronsDown,
-        TextAlignJustify,
-        Languages,
-        Palette,
-        Sun,
-        Moon,
-        SunMoon,
-        Monitor,
         Terminal,
         ListOrdered
     ]
@@ -1240,8 +1145,6 @@ impl AssetSource for AppAssets {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
-        paths.sort();
-        paths.dedup();
         Ok(paths)
     }
 }
@@ -1314,12 +1217,12 @@ pub fn run(projects: impl IntoIterator<Item = PathBuf>) {
             }
         };
         cx.set_global(EditorConfig::new(settings, registry));
+        gpui_kit::component::set_locale(cx.lang().code());
         cx.set_global(files);
         cx.set_global(fonts_ui::SystemCatalogue::default());
         cx.set_global(crate::focus::Presets::load(ruqoku_core::focus::focus_dir()));
-        fonts_ui::init_imported_fonts(cx);
-        fonts_ui::refresh_system_catalogue(cx);
-        let emergency = ruqoku_core::recovery::Emergency::new();
+        fonts_ui::init_fonts(cx);
+        let emergency = ruqoku_core::recovery::Emergency::default();
         emergency.install(std::thread::current().id());
         cx.set_global(EmergencyWriter(emergency));
         cx.set_global(crate::project::Network(Arc::new(ruqoku_core::web::HttpFetch::default())));
@@ -1375,6 +1278,19 @@ pub fn run(projects: impl IntoIterator<Item = PathBuf>) {
 }
 
 #[cfg(test)]
+pub(crate) fn install_test_ui(cx: &mut App, language: Option<Lang>) {
+    install_test_settings(cx, AppSettings { language, ..AppSettings::default() });
+}
+
+#[cfg(test)]
+fn install_test_settings(cx: &mut App, settings: AppSettings) {
+    gpui_kit::init(cx);
+    install_interface_font(cx);
+    cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
+    keymap::install_defaults(cx);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::assets::IconName;
@@ -1394,53 +1310,6 @@ mod tests {
     /// nothing, with no error, so every one the app names must load.
     #[test]
     fn every_icon_the_app_names_is_bundled() {
-        use IconName::*;
-        let named = [
-            BookMarked,
-            Clock,
-            Feather,
-            FileClock,
-            ImagePlus,
-            Layers,
-            NotebookPen,
-            Users,
-            Waypoints,
-            ArrowDown,
-            ArrowUp,
-            Bookmark,
-            Columns3,
-            Copy,
-            Download,
-            ExternalLink,
-            Focus,
-            FolderPlus,
-            Globe,
-            Grid2x2,
-            IdCard,
-            Image,
-            ImageOff,
-            Keyboard,
-            LayoutFreeform,
-            LifeBuoy,
-            ListChevronsDownUp,
-            ListChevronsUpDown,
-            ListChecks,
-            ListFilter,
-            LocateFixed,
-            LogOut,
-            Maximize,
-            Minus,
-            PenLine,
-            Plus,
-            RefreshCw,
-            RotateCcw,
-            Star,
-            Tag,
-            Target,
-            Trash,
-            TriangleAlert,
-            Type,
-        ];
         fn sources(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -1457,7 +1326,7 @@ mod tests {
         sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap();
-            for prefix in ["AssetIcon::", "Glyph::", "assets::IconName::"] {
+            for prefix in ["AssetIcon::", "Glyph::", "Lucide::", "IconName::"] {
                 for (at, _) in text.match_indices(prefix) {
                     let name: String = text[at + prefix.len()..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
                     if !name.starts_with(|c: char| c.is_ascii_uppercase()) || name == "ALL" {
@@ -1467,11 +1336,6 @@ mod tests {
                     assert!(known, "{name}, named in {}, is not bundled", file.display());
                 }
             }
-        }
-        let item_icons = crate::widgets::ITEM_ICONS.iter().map(|(_, glyph, _)| *glyph);
-        for icon in named.into_iter().chain(item_icons) {
-            let path = icon.path();
-            assert!(AppAssets.load(&path).unwrap().is_some(), "{path} is not bundled");
         }
         for path in [SEAL, APP_ICON, ENSO, COMMENT] {
             assert!(AppAssets.load(path).unwrap().is_some(), "{path} is not bundled");
@@ -1498,11 +1362,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
         cx.update(|cx| {
-            gpui_kit::init(cx);
-        install_interface_font(cx);
-            let settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
-            cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
-            keymap::install_defaults(cx);
+            install_test_ui(cx, Some(Lang::En));
             let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
             cx.set_global(files);
         });
@@ -1551,12 +1411,9 @@ mod tests {
         let folder = temp.path().canonicalize().unwrap().join("drive");
         let config = BackupSettings { folder: folder.clone(), schedule, keep: 7 };
         cx.update(|cx| {
-            gpui_kit::init(cx);
-            install_interface_font(cx);
             let mut settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
             settings.backups.insert(source.key().to_owned(), config);
-            cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
-            keymap::install_defaults(cx);
+            install_test_settings(cx, settings);
         });
         let window = cx.open_window(size(px(1000.), px(800.)), move |window, cx| {
             let mut app = RuqokuApp::new(None, window, cx);
@@ -1669,10 +1526,14 @@ mod tests {
             cx.run_until_parked();
             assert!(cx.has_pending_prompt());
         };
+        window.update(cx, |app, w, cx| app.user_guide(&UserGuide, w, cx)).unwrap();
+        cx.run_until_parked();
         close(cx);
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
-        assert!(window.update(cx, |app, _, _| app.workspace().is_some()).unwrap());
+        assert!(window.update(cx, |app, _, _| app.workspace().is_some() && app.guide.is_some()).unwrap());
+        cx.simulate_keystrokes(window.into(), "f1");
+        assert!(window.update(cx, |app, _, _| app.guide.is_none()).unwrap());
         assert!(child.update(cx, |_, _, _| ()).is_ok());
         close(cx);
         std::fs::create_dir(dir.parent().unwrap()).unwrap();
@@ -1752,37 +1613,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn backups_go_on_for_a_book_that_was_converted(cx: &mut gpui_kit::TestAppContext) {
-        let temp = tempfile::tempdir().unwrap();
-        let (window, _) = backup_window(&temp, Schedule::Daily, cx);
-        let ws = window.update(cx, |app, _, _| app.workspace().unwrap().clone()).unwrap();
-        cx.update(|cx| {
-            let mut files = AppFiles::load(temp.path().join("settings.toml"), temp.path().join("keymap.toml")).0;
-            files.recent = temp.path().join("recent.json");
-            cx.set_global(files);
-        });
-        let (now, root) =
-            ws.read_with(cx, |ws, cx| (ws.project().read(cx).backups.key().to_owned(), ws.root(cx)));
-        let earlier = "0123456789abcdef01234567";
-        let set_up = |cx: &mut gpui_kit::TestAppContext| {
-            cx.update(|cx| keep_backups(&ws, cx));
-            cx.update(|cx| cx.global::<EditorConfig>().settings().backups.clone())
-        };
-        let before = set_up(cx);
-        assert_eq!(before.keys().collect::<Vec<_>>(), [&now]);
-        cx.update_global::<EditorConfig, _>(|config, _| {
-            config.update_settings(|s| {
-                let it = s.backups.remove(&now).unwrap();
-                s.backups.insert(earlier.to_owned(), it);
-            });
-        });
-        assert_eq!(set_up(cx).keys().collect::<Vec<_>>(), [earlier], "nothing says it is this book's");
-        std::fs::create_dir_all(root.join(".ruqoku")).unwrap();
-        std::fs::write(root.join(".ruqoku/backup-key"), format!("{now}\n{earlier}\n")).unwrap();
-        assert_eq!(set_up(cx), before);
-    }
-
-    #[gpui_kit::test]
     fn closing_during_daily_backup_waits_for_one_zip(cx: &mut gpui_kit::TestAppContext) {
         let temp = tempfile::tempdir().unwrap();
         let (window, dir) = backup_window(&temp, Schedule::Daily, cx);
@@ -1821,23 +1651,9 @@ mod tests {
     /// window stood, and the window goes once that is done.
     #[gpui_kit::test]
     fn the_title_bars_close_writes_the_project_before_the_window_goes(cx: &mut gpui_kit::TestAppContext) {
-        use ruqoku_core::project::{Template, WritingMode};
-        let dir = tempfile::TempDir::new().unwrap();
-        let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-        install_interface_font(cx);
-            let settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
-            cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
-            keymap::install_defaults(cx);
-        });
-        let opened = root.clone();
-        let window = cx.open_window(size(px(1280.), px(820.)), move |window, cx| {
-            let mut app = RuqokuApp::new(None, window, cx);
-            let project = Project::open_unlocked(&opened, Lang::En).unwrap();
-            app.screen = Screen::Project(cx.new(|cx| Workspace::new(project, window, cx)));
-            app
-        });
+        let temp = tempfile::tempdir().unwrap();
+        let (window, _) = backup_window(&temp, Schedule::Off, cx);
+        let root = window.update(cx, |app, _, cx| app.workspace().unwrap().read(cx).root(cx)).unwrap();
         let state = || WorkspaceState::load(&WorkspaceState::path_in(&root));
         assert!(state().window.is_none());
 

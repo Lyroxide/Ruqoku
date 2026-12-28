@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::{
-    BorderStyle, Bounds, Hsla, PathBuilder, Pixels, Point, Window, fill, point, px, quad, size, transparent_black,
+    BorderStyle, Bounds, Hsla, PathBuilder, Pixels, Point, Window, fill, point, px, quad, size,
 };
 
 use super::{Row, Rows};
@@ -277,10 +277,9 @@ impl Drawing {
         let (c, Row { top, height }) = (&self.c, self.rows.frame);
         let mut b = Brush { corner, window };
         let x = self.left(x.round() - 1.0, 3.0);
-        let clear = transparent_black();
-        b.framed([x - 1.0, top - 1.0, 5.0, height + 2.0], 0.0, c.bg, 0.0, clear);
-        b.framed([x - 4.0, top - 5.0, 11.0, 11.0], 5.5, c.bg, 0.0, clear);
-        b.framed([x - 3.0, top - 4.0, 9.0, 9.0], 4.5, c.accent, 0.0, clear);
+        b.rect(x - 1.0, top - 1.0, 5.0, height + 2.0, c.bg);
+        b.disc(x + 1.5, top + 0.5, 5.5, c.bg);
+        b.disc(x + 1.5, top + 0.5, 4.5, c.accent);
         b.rect(x, top, 3.0, height, c.accent);
     }
 }

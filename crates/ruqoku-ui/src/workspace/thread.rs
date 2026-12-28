@@ -235,14 +235,11 @@ impl Workspace {
 
     fn on_thread_event(
         &mut self,
-        view: &Entity<ThreadView>,
+        _: &Entity<ThreadView>,
         ev: &ThreadEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.thread.as_ref().is_none_or(|t| t.view != *view) {
-            return;
-        }
         match ev {
             ThreadEvent::Turned => cx.notify(),
             ThreadEvent::Looked => self.band_looked(cx),

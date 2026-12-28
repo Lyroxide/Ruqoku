@@ -27,8 +27,8 @@ pub(super) fn zoom(view: Entity<CardsView>, c: &Chrome, cx: &mut Context<Pane>) 
             }))
             .icon_tip(icon, tip)
     };
-    let out = step("cards-zoom-out", AssetIcon::Minus, lang.t("cards.zoom_out"), 1.0 / 1.25, cx);
-    let zoom_in = step("cards-zoom-in", AssetIcon::Plus, lang.t("cards.zoom_in"), 1.25, cx);
+    let out = step("cards-zoom-out", AssetIcon::Minus, lang.t("book.zoom_out"), 1.0 / 1.25, cx);
+    let zoom_in = step("cards-zoom-in", AssetIcon::Plus, lang.t("book.zoom_in"), 1.25, cx);
     let reset = widgets::tool("cards-zoom-reset")
         .px_0()
         .w(px(PERCENT_WIDTH))

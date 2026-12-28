@@ -49,6 +49,11 @@ impl EditorView {
         if ev.click_count == 2
             && let Some(hit) = self.ruby_at_point(ev.position, cx)
         {
+            window.prevent_default();
+            self.selecting = None;
+            if self.refuses_edit(hit.src, cx) {
+                return;
+            }
             let doc = self.doc(hit.src, cx);
             let sp = &doc.para(hit.para).spans[hit.span];
             let range = Pos::new(hit.para, sp.start)..Pos::new(hit.para, sp.end);
@@ -57,13 +62,12 @@ impl EditorView {
             }
             return;
         }
-        let Some((p, aff)) = self.hit(ev.position, cx) else { return };
-        self.goal = None;
+        let Some((p, aff)) = self.hit_text(ev.position, ev.click_count == 2, cx) else { return };
         match ev.click_count {
             1 => {
                 let sel =
                     if ev.modifiers.shift { ViewSelection::new(self.sel.anchor, p) } else { ViewSelection::caret(p) };
-                self.selecting = Some((Granularity::Char, p..p));
+                self.selecting = Some((Granularity::Char, sel.anchor..sel.anchor));
                 self.change_selection(sel, aff, cx);
                 if let Some(item) = heading_item.filter(|_| !ev.modifiers.shift) {
                     cx.emit(EditorEvent::HeadingClicked(item));
@@ -93,33 +97,27 @@ impl EditorView {
             self.selecting = None;
             return;
         }
-        let Some((p, aff)) = self.hit(ev.position, cx) else { return };
-        let sel = match gr {
-            Granularity::Char => ViewSelection::new(origin.start, p),
-            Granularity::Word => {
-                let w = self.word_at(p, cx);
-                if p < origin.start {
-                    ViewSelection::new(origin.end, w.start)
-                } else {
-                    ViewSelection::new(origin.start, w.end)
-                }
-            }
-            Granularity::Para => {
-                let r = self.para_range(p, cx);
-                if p < origin.start {
-                    ViewSelection::new(origin.end, r.start)
-                } else {
-                    ViewSelection::new(origin.start, r.end)
-                }
-            }
+        let Some((p, aff)) = self.hit_text(ev.position, matches!(gr, Granularity::Word), cx) else { return };
+        let r = match gr {
+            Granularity::Char => p..p,
+            Granularity::Word => self.word_at(p, cx),
+            Granularity::Para => self.para_range(p, cx),
+        };
+        let sel = if p < origin.start {
+            ViewSelection::new(origin.end, r.start)
+        } else {
+            ViewSelection::new(origin.start, r.end)
         };
         if sel != self.sel {
             self.change_selection(sel, aff, cx);
         }
     }
 
-    pub(super) fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.selecting = None;
+    pub(super) fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _cx: &mut Context<Self>) {
+        if self.selecting.take().is_some() {
+            #[cfg(target_os = "linux")]
+            self.write_primary(_cx);
+        }
     }
 
     pub(super) fn on_scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {

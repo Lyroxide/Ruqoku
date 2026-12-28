@@ -41,7 +41,8 @@ pub fn read_paragraph(line: &str) -> Paragraph {
 /// the span it describes.
 pub fn parse_raw(line: &str) -> (String, Vec<(Span, Range<usize>)>) {
     let mut spans = Vec::new();
-    let text = parse_line(line, |base, source, reading| spans.push((raw_span(base, reading), source)));
+    let Some(first) = find_open_ruby(line) else { return (line.to_owned(), spans) };
+    let text = parse_line_from(line, first, |base, source, reading| spans.push((raw_span(base, reading), source)));
     (text, spans)
 }
 
@@ -63,13 +64,6 @@ pub(crate) fn base_text(line: &str) -> Cow<'_, str> {
 
 // Only an opening bracket can change the base text. Copy the plain runs
 // in one go, looking backwards for a base only at a well-formed reading.
-fn parse_line(line: &str, span: impl FnMut(Range<usize>, Range<usize>, Option<&str>)) -> String {
-    match find_open_ruby(line) {
-        Some(first) => parse_line_from(line, first, span),
-        None => line.to_owned(),
-    }
-}
-
 fn parse_line_from(
     line: &str,
     mut open: usize,
@@ -140,10 +134,6 @@ fn ruby_base(prefix: &str) -> Option<(usize, usize)> {
 }
 
 fn write_literal(out: &mut String, s: &str) {
-    if !s.contains(OPEN_RUBY) {
-        out.push_str(s);
-        return;
-    }
     let mut rest = s;
     while let Some(i) = rest.find(OPEN_RUBY) {
         out.push_str(&rest[..i]);
@@ -155,10 +145,6 @@ fn write_literal(out: &mut String, s: &str) {
 }
 
 fn write_paragraph_into(p: &Paragraph, out: &mut String) {
-    if p.spans.is_empty() {
-        write_literal(out, &p.text);
-        return;
-    }
     let mut pos = 0;
     for s in &p.spans {
         write_literal(out, &p.text[pos..s.start]);
@@ -191,7 +177,6 @@ fn write_paragraph_into(p: &Paragraph, out: &mut String) {
     write_literal(out, &p.text[pos..]);
 }
 
-/// Writes one paragraph in canonical notation.
 pub fn write_paragraph(p: &Paragraph) -> String {
     let mut out = String::with_capacity(p.text.len() + p.spans.len() * 12);
     write_paragraph_into(p, &mut out);
@@ -203,17 +188,7 @@ fn normalize_line_endings_cow(s: &str) -> Cow<'_, str> {
     if !s.contains('\r') {
         return Cow::Borrowed(s);
     }
-    let mut out = String::with_capacity(s.len());
-    let mut bytes = s.as_bytes();
-    while let Some(i) = bytes.iter().position(|&b| b == b'\r') {
-        // Safety: `b'\r'` is ASCII so `i` is always a UTF-8 char boundary.
-        let prefix = std::str::from_utf8(&bytes[..i]).expect("valid utf8");
-        out.push_str(prefix);
-        out.push('\n');
-        bytes = if bytes.get(i + 1) == Some(&b'\n') { &bytes[i + 2..] } else { &bytes[i + 1..] };
-    }
-    out.push_str(std::str::from_utf8(bytes).expect("valid utf8"));
-    Cow::Owned(out)
+    Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
 /// Normalises line endings to `\n` and strips a UTF-8 byte-order mark.
@@ -227,7 +202,7 @@ pub fn read_document(s: &str) -> Document {
     Document::from_paragraphs(document_text(s).split('\n').map(read_paragraph).collect())
 }
 
-pub(crate) fn document_text(s: &str) -> Cow<'_, str> {
+pub fn document_text(s: &str) -> Cow<'_, str> {
     match normalize_line_endings_cow(s) {
         Cow::Borrowed(s) => Cow::Borrowed(s.strip_suffix('\n').unwrap_or(s)),
         Cow::Owned(mut s) => {

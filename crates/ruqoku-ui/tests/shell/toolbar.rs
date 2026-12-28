@@ -1,4 +1,5 @@
-use super::details::{focus_on, focused_is, has_keys, set_mode};
+use super::details::{carry, focus_on, focused_is, has_keys, let_go, set_mode};
+use super::settings::now as settings;
 use super::*;
 use ruqoku_core::cards::CardArrangement;
 use ruqoku_core::settings::HeadMargin;
@@ -58,8 +59,7 @@ fn parts(cx: &mut TestAppContext, win: &Win, width: f32, what: &str) -> Vec<&'st
 }
 
 fn resize(cx: &mut TestAppContext, win: &Win, width: f32) {
-    cx.simulate_window_resize(win.window, size(px(width), px(820.0)));
-    win.settle(cx);
+    win.resize(cx, width, 820.0);
 }
 
 fn say(cx: &mut TestAppContext, key: &str) -> String {
@@ -71,28 +71,8 @@ fn read_aloud(cx: &mut TestAppContext, win: &Win) {
     win.settle(cx);
 }
 
-fn keep_settings_in(cx: &mut TestAppContext, dir: &tempfile::TempDir) {
-    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
-}
-
-fn settings(cx: &mut TestAppContext) -> AppSettings {
-    cx.update(|cx| cx.global::<EditorConfig>().settings().clone())
-}
-
-fn right_click_on(cx: &mut TestAppContext, win: &Win, selector: &'static str) {
-    let position = win.bounds_of(cx, selector).center();
-    let (button, modifiers) = (MouseButton::Right, Modifiers::default());
-    win.with(cx, |w, cx| {
-        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
-    });
-    win.settle(cx);
-}
-
 fn menu_row(cx: &mut TestAppContext, key: &str) -> &'static str {
-    Box::leak(format!("menu-row-{}", say(cx, key)).into_boxed_str())
+    selector("menu-row", say(cx, key))
 }
 
 #[gpui::test]
@@ -158,6 +138,11 @@ fn the_toolbar_fits_whatever_it_shows_at_every_width(cx: &mut TestAppContext) {
         check(cx, "the manuscript");
         win.open_item(cx, &pdf);
         check(cx, "a PDF");
+        let picture = win.import_picture(cx, 40, 30);
+        win.open_item(cx, &picture);
+        check(cx, "a picture");
+        resize(cx, &win, widths[0]);
+        assert!(win.shown(cx, "image-zoom-in-tip") && win.shown(cx, "image-open-tip"));
         for arrangement in CardArrangement::ALL {
             win.with(cx, |w, cx| {
                 pane.update(cx, |p, cx| {
@@ -205,7 +190,7 @@ fn a_tool_without_room_goes_into_the_panes_menu(cx: &mut TestAppContext) {
     win.click_on(cx, "pane-menu-tip");
     win.settle(cx);
     let menu = win.a11y(cx);
-    for key in ["cards.tidy", "cards.apply_order", "cards.zoom_in", "cards.zoom_fit", "cards.width"] {
+    for key in ["cards.tidy", "cards.apply_order", "book.zoom_in", "cards.zoom_fit", "cards.width"] {
         assert!(menu.contains(&format!("\"{}\"", say(cx, key))), "the menu offers {key}");
     }
     win.press(cx, "escape");
@@ -216,7 +201,7 @@ fn a_tool_without_room_goes_into_the_panes_menu(cx: &mut TestAppContext) {
 fn the_notes_menu_stays_while_its_rows_are_ticked(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let dir = tempfile::tempdir().unwrap();
-    keep_settings_in(cx, &dir);
+    keep_settings_in(cx, dir.path());
     win.open_item(cx, &f.a);
     let before = settings(cx).head_notes;
     assert!(before.synopsis && before.margin.is_none());
@@ -244,7 +229,7 @@ fn the_notes_menu_stays_while_its_rows_are_ticked(cx: &mut TestAppContext) {
 fn the_notes_menu_chooses_one_margin_at_a_time(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let dir = tempfile::tempdir().unwrap();
-    keep_settings_in(cx, &dir);
+    keep_settings_in(cx, dir.path());
     win.open_item(cx, &f.a);
     win.project(cx).update(cx, |m, cx| m.save_plain(&f.a, TextKind::Synopsis, "駅で会う。", cx));
     let [full, low, marks] = ["head-notes-margin-0", "head-notes-margin-1", "head-notes-margin-2"];
@@ -289,7 +274,7 @@ fn the_notes_menu_chooses_one_margin_at_a_time(cx: &mut TestAppContext) {
 fn the_type_menu_sets_the_lines_of_its_writing_mode(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let dir = tempfile::tempdir().unwrap();
-    keep_settings_in(cx, &dir);
+    keep_settings_in(cx, dir.path());
     win.open_item(cx, &f.a);
     let before = settings(cx);
     win.click_on(cx, "type-menu");
@@ -298,7 +283,7 @@ fn the_type_menu_sets_the_lines_of_its_writing_mode(cx: &mut TestAppContext) {
     let (up, down) = (WritingMode::Vertical, WritingMode::Horizontal);
     let families = cx.update(|cx| cx.global::<EditorConfig>().engine().fonts.families());
     let other = families.iter().position(|family| family.id != before.appearance(down).font).expect("two fonts");
-    win.click_on(cx, Box::leak(format!("type-font-{other}").into_boxed_str()));
+    win.click_on(cx, selector("type-font", &other));
     win.settle(cx);
     let now = settings(cx);
     assert_eq!(now.appearance(down).font, families[other].id);
@@ -437,14 +422,14 @@ fn the_name_on_the_toolbar_has_the_items_menu(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     read_aloud(cx, &win);
     win.open_item(cx, &f.a);
-    right_click_on(cx, &win, "pane-path");
+    win.right_click_on(cx, "pane-path");
     let entries = [
         "tree.open_in",
-        "item.new_document",
+        "cmd.new_document",
         "sheet.child",
         "sheet.save_doc",
         "sheet.create",
-        "item.new_folder",
+        "cmd.new_folder",
         "cmd.import_image",
         "cmd.link_image",
         "cmd.import_pdf",
@@ -458,7 +443,7 @@ fn the_name_on_the_toolbar_has_the_items_menu(cx: &mut TestAppContext) {
     assert!(pane.read_with(cx, |p, _| p.title_input().is_some()), "the name is changed where it stands");
     win.type_text(cx, "zed");
     win.press(cx, "enter");
-    let title = win.project(cx).read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone());
+    let title = win.title_of(cx, &f.a);
     assert_eq!(title, "zed");
     assert!(win.editor_focused(cx, 0));
     win.close(cx);
@@ -470,23 +455,9 @@ fn a_pane_on_its_own_is_duplicated_by_its_name(cx: &mut TestAppContext) {
     win.open_item(cx, &f.a);
     let (from, area) = (win.bounds_of(cx, "pane-title").center(), win.bounds_of(cx, "tile-area"));
     let to = point(area.right() - px(20.0), area.center().y);
-    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-    win.with(cx, |w, cx| {
-        let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        frame(w, cx);
-        for position in [from + point(px(0.0), px(8.0)), to] {
-            let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
-            w.dispatch_event(moved.to_platform_input(), cx);
-            frame(w, cx);
-        }
-    });
+    carry(cx, &win, from, to);
     assert!(win.shown(cx, "tile-preview"), "the place it goes to is shown");
-    win.with(cx, |w, cx| {
-        w.dispatch_event(MouseUpEvent { button, position: to, modifiers, click_count: 1 }.to_platform_input(), cx);
-        frame(w, cx);
-    });
-    win.settle(cx);
+    let_go(cx, &win, to);
     assert_eq!(win.items(cx), [Some(f.a.clone()), Some(f.a.clone())]);
     assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()), "only a click opens the list of titles");
     win.close(cx);
@@ -494,11 +465,7 @@ fn a_pane_on_its_own_is_duplicated_by_its_name(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn one_search_goes_from_the_text_to_the_project_and_back(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と犬", "犬と鳥");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, win) = story(cx, "猫と犬", "犬と鳥");
     let pane = win.pane(cx, 0);
     let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
     let asked = |cx: &mut TestAppContext| search.read_with(cx, |s, cx| s.query_input().read(cx).value().to_string());
@@ -539,8 +506,7 @@ fn one_search_goes_from_the_text_to_the_project_and_back(cx: &mut TestAppContext
 fn the_project_is_searched_from_any_pane_and_the_panel_goes_again(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleTree), cx));
-    win.settle(cx);
+    win.dispatch_and_settle(cx, ruqoku_ui::actions::ToggleTree);
     assert!(!win.shown(cx, "tree"));
     win.press(cx, "ctrl-shift-f");
     win.type_text(cx, "二");
@@ -607,8 +573,7 @@ fn a_panes_own_window_leads_to_the_panels_of_the_main_one(cx: &mut TestAppContex
     let child = Win { window, ws: win.ws.clone() };
     resize(cx, &child, 1100.0);
     let leave = |cx: &mut TestAppContext| {
-        win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleTree), cx));
-        win.settle(cx);
+        win.dispatch_and_settle(cx, ruqoku_ui::actions::ToggleTree);
         assert!(!win.shown(cx, "tree"));
         child.with(cx, |w, _| w.activate_window());
         child.settle(cx);
@@ -622,7 +587,7 @@ fn a_panes_own_window_leads_to_the_panels_of_the_main_one(cx: &mut TestAppContex
     let chosen = |cx: &mut TestAppContext| win.tree(cx).read_with(cx, |t, cx| t.selection(cx));
 
     leave(cx);
-    right_click_on(cx, &child, "pane-path");
+    child.right_click_on(cx, "pane-path");
     let row = menu_row(cx, "cmd.reveal_in_tree");
     child.click_on(cx, row);
     led_to(cx, SidebarTab::Tree);
@@ -648,9 +613,6 @@ fn the_rows_of_every_menu_are_as_tall_as_a_control(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     resize(cx, &win, 1536.0);
-    let named = |cx: &mut TestAppContext, key: &str| -> &'static str {
-        Box::leak(format!("menu-row-{}", say(cx, key)).into_boxed_str())
-    };
     let control = win.bounds_of(cx, "app-menu").size.height;
     for (button, key) in [
         ("app-menu", "menu.file"),
@@ -660,14 +622,14 @@ fn the_rows_of_every_menu_are_as_tall_as_a_control(cx: &mut TestAppContext) {
     ] {
         win.click_on(cx, button);
         win.settle(cx);
-        let row = named(cx, key);
+        let row = menu_row(cx, key);
         assert_eq!(win.bounds_of(cx, row).size.height, control, "{key} under {button}");
         win.press(cx, "escape");
         win.settle(cx);
         assert!(!win.shown(cx, row), "{button} is closed");
     }
-    right_click_on(cx, &win, Box::leak(format!("tr-{}", f.b).into_boxed_str()));
-    let row = named(cx, "cmd.tree_rename");
+    win.right_click_on(cx, selector("tr", &f.b));
+    let row = menu_row(cx, "cmd.tree_rename");
     assert_eq!(win.bounds_of(cx, row).size.height, control, "the tree's own menu");
     win.press(cx, "escape");
     win.settle(cx);
@@ -679,11 +641,7 @@ fn the_rows_of_every_menu_are_as_tall_as_a_control(cx: &mut TestAppContext) {
 fn a_press_beside_a_menu_closes_it_with_what_it_opened(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
-    let named = |cx: &mut TestAppContext, key: &str| -> &'static str {
-        Box::leak(format!("menu-row-{}", say(cx, key)).into_boxed_str())
-    };
-    let (file, open) = (named(cx, "menu.file"), named(cx, "cmd.open_project"));
+    let (file, open) = (menu_row(cx, "menu.file"), menu_row(cx, "cmd.open_project"));
     win.open_menu(cx, 0);
     win.settle(cx);
     assert!(win.shown(cx, file) && win.shown(cx, open));
@@ -696,8 +654,14 @@ fn a_press_beside_a_menu_closes_it_with_what_it_opened(cx: &mut TestAppContext) 
     win.press(cx, "up right");
     win.settle(cx);
     assert!(win.shown(cx, open));
-    let band = win.bounds_of(cx, "band").center();
-    win.click_at(cx, band.x.as_f32(), band.y.as_f32());
+    win.press(cx, "down down right");
+    win.settle(cx);
+    let none = menu_row(cx, "start.none");
+    assert!(win.shown(cx, none), "the recent projects submenu is open");
+    win.click_on(cx, file);
+    win.settle(cx);
+    assert!(win.shown(cx, open), "pressing File is still inside the menu");
+    win.click_on(cx, "band");
     win.settle(cx);
     assert!(!win.shown(cx, file) && !win.shown(cx, open));
     win.close(cx);
@@ -707,7 +671,6 @@ fn a_press_beside_a_menu_closes_it_with_what_it_opened(cx: &mut TestAppContext) 
 fn a_menu_closes_when_the_keyboard_leaves_it(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     let (file, open) = (menu_row(cx, "menu.file"), menu_row(cx, "cmd.open_project"));
     for key in ["tab", "shift-tab"] {
         win.open_menu(cx, 0);
@@ -735,7 +698,6 @@ fn the_rows_of_a_menu_are_read_as_what_they_are(cx: &mut TestAppContext) {
     let win = open_sized(cx, &f.root, size(px(1536.0), px(1200.0)));
     read_aloud(cx, &win);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     win.open_menu(cx, 2);
     win.settle(cx);
     let tree = win.a11y(cx);
@@ -773,14 +735,11 @@ fn the_rows_of_a_menu_are_read_as_what_they_are(cx: &mut TestAppContext) {
 fn a_notice_says_whether_something_was_done(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let last = |cx: &mut TestAppContext| notices.read_with(cx, |n, _| n.list().last().map(|n| n.kind));
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::FollowForeshadowing), cx));
-    win.settle(cx);
+    win.dispatch_and_settle(cx, ruqoku_ui::actions::FollowForeshadowing);
     assert_eq!(last(cx), Some(NoticeKind::Information), "there is no foreshadowing to follow");
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::TakeSnapshot), cx));
-    win.settle(cx);
+    win.dispatch_and_settle(cx, ruqoku_ui::actions::TakeSnapshot);
     assert_eq!(win.notice_texts(cx).last(), Some(&say(cx, "snapshot.taken")));
     assert_eq!(last(cx), Some(NoticeKind::Done));
     win.close(cx);
@@ -790,7 +749,6 @@ fn a_notice_says_whether_something_was_done(cx: &mut TestAppContext) {
 fn the_menus_under_the_seal_command_what_had_the_keyboard(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     let doc = win.doc(cx, 0);
     let before = text(cx, &doc);
     win.type_text(cx, "雨");
@@ -821,7 +779,6 @@ fn a_menu_opened_by_key_still_commands_the_text(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     read_aloud(cx, &win);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     let doc = win.doc(cx, 0);
     let before = text(cx, &doc);
     win.type_text(cx, "雨");
@@ -850,7 +807,6 @@ fn a_menu_opened_by_key_after_the_tree_leaves_the_text_alone(cx: &mut TestAppCon
     let (f, win) = start(cx);
     read_aloud(cx, &win);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     let (doc, tree) = (win.doc(cx, 0), win.tree(cx));
     let before = text(cx, &doc);
     win.type_text(cx, "雨");
@@ -901,20 +857,19 @@ fn a_menu_closes_when_what_it_is_on_moves_away(cx: &mut TestAppContext) {
     let win = open_sized(cx, &root, size(px(1280.0), px(990.0)));
     let (project, tree) = (win.project(cx), win.tree(cx));
     let folders = project.read_with(cx, |m, _| m.project().roots());
-    let tab: &'static str = Box::leak(format!("spine-{}", folders[1]).into_boxed_str());
+    let tab = selector("spine", &folders[1]);
     let row = menu_row(cx, "cmd.import_image");
     let in_list = |cx: &mut TestAppContext| win.with(cx, |w, cx| tree.read(cx).focus_handle(cx).is_focused(w));
     win.focus_tree(cx);
-    right_click_on(cx, &win, tab);
+    win.right_click_on(cx, tab);
     assert!(win.shown(cx, row) && !in_list(cx));
     for width in [1100.0, 1280.0] {
-        cx.simulate_window_resize(win.window, size(px(width), px(990.0)));
-        win.settle(cx);
+        win.resize(cx, width, 990.0);
         assert!(!win.shown(cx, row), "in a window {width} wide");
         assert!(in_list(cx), "the keys are back where they were, {width}");
     }
 
-    right_click_on(cx, &win, tab);
+    win.right_click_on(cx, tab);
     assert!(win.shown(cx, row) && !in_list(cx));
     let place = Place::After(folders[3].clone());
     project.update(cx, |m, cx| m.command(cx, |p| p.move_items(&folders[1..2], place))).unwrap();

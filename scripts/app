@@ -55,7 +55,6 @@ need_hyprland() {
         || die "this needs a Hyprland session, for hyprctl."
 }
 
-# Report the actual window geometry after startup.
 geometry() {
     hyprctl clients -j | python3 -c '
 import json, sys
@@ -93,8 +92,11 @@ need_clipboard() {
 }
 
 stale_source() {
-    find "$ROOT/crates" "$ROOT/assets" "$ROOT/Cargo.lock" -newer "$BIN" -type f \
-        -not -path '*/tests/*' -not -path '*/benches/*' -print -quit
+    find "$ROOT/crates" "$ROOT/assets" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" \
+        "$ROOT/docs/src/content/docs" "$ROOT/docs/src/assets/logo.svg" \
+        "$ROOT/packaging/icons" "$ROOT/vendor/gpui_renderer_wgpu" -newer "$BIN" -type f \
+        ! -path '*/tests/*' ! -path '*/benches/*' ! -path '*/examples/*' \
+        ! -name '*tests.rs' ! -name install.md ! -name index.mdx -print -quit
 }
 
 start() {

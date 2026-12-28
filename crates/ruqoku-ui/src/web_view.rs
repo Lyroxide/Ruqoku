@@ -12,7 +12,7 @@ use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
     App, AppContext, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageSource,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderImage, Role, SharedUri,
-    StyleRefinement, Styled, Subscription, Task, Window, canvas, div, prelude::*, px, relative, rems,
+    StyleRefinement, Styled, Subscription, Task, Window, div, prelude::*, px, relative, rems,
 };
 
 use ruqoku_core::i18n;
@@ -25,7 +25,7 @@ use ruqoku_editor::keymap::context::EDITOR;
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use crate::actions::CloseFind;
-use crate::image_view::render_image;
+use crate::image_view::{percent, render_image};
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
@@ -293,7 +293,6 @@ impl WebView {
         }
     }
 
-    /// The pictures the shown copy holds.
     pub fn pictures(&self) -> Option<&Pictures> {
         match &self.body {
             Body::Page { pictures, .. } => Some(pictures),
@@ -301,12 +300,10 @@ impl WebView {
         }
     }
 
-    /// Whether the item is shown as a bookmark.
     pub fn is_bookmark(&self) -> bool {
         matches!(self.body, Body::Bookmark)
     }
 
-    /// Why the saved copy cannot be shown.
     pub fn failure(&self) -> Option<PageError> {
         match self.body {
             Body::Failed(e) => Some(e),
@@ -406,18 +403,15 @@ impl WebView {
         }
         text.push_str(&original[before.len()..]);
         self.notes_text = Some(text.clone());
-        let id = self.item.clone();
-        self.project.update(cx, |m, cx| m.save_plain(&id, TextKind::Notes, &text, cx));
+        self.project.update(cx, |m, cx| m.save_plain(&self.item, TextKind::Notes, &text, cx));
     }
 
-    /// "Open original in browser".
     pub fn open_original(&mut self, cx: &mut Context<Self>) {
         if let Some(url) = self.url(cx) {
             follow_link(url.as_str(), cx);
         }
     }
 
-    /// "Copy URL".
     pub fn copy_url(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.url(cx) else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(url.as_str().to_string()));
@@ -450,17 +444,16 @@ impl WebView {
     }
 
     pub fn cancel_capture(&mut self, cx: &mut Context<Self>) {
-        let item = self.item.clone();
-        self.project.update(cx, |m, cx| m.cancel_capture(&item, cx));
+        self.project.update(cx, |m, cx| m.cancel_capture(&self.item, cx));
     }
 
     pub fn zoom(&self) -> f32 {
         self.zoom
     }
 
-    /// Multiplies the text size by `factor`, within [`ZOOM_RANGE`].
     pub fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
-        self.zoom = (self.zoom * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+        let zoom = (self.zoom * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+        self.zoom = if (zoom - 1.0).abs() <= 4.0 * f32::EPSILON { 1.0 } else { zoom };
         cx.notify();
     }
 
@@ -480,11 +473,13 @@ impl WebView {
         self.find.is_some()
     }
 
-    /// `Mod+F`: the find bar opens, or its field takes focus, with
-    /// the selected text as the query.
+    pub(crate) fn selected_phrase(&self, cx: &App) -> Option<String> {
+        let selected = self.text()?.read(cx).selected_text();
+        crate::search::selection_query([selected.trim()])
+    }
+
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.text().map(|t| t.read(cx).selected_text()).unwrap_or_default();
-        let phrase = crate::search::selection_query([selected.trim()]);
+        let phrase = self.selected_phrase(cx);
         self.open_find_with(phrase.as_deref().map(Query::new), window, cx);
     }
 
@@ -509,13 +504,12 @@ impl WebView {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (lang, c) = (cx.lang(), chrome(cx));
-        let page = self.page(cx).cloned();
-        let url = page.as_ref().and_then(|w| w.url.clone());
+        let page = self.page(cx);
+        let url = page.and_then(|w| w.url.as_ref());
         let capturing = self.project.read(cx).is_capturing(&self.item);
-        let icon = widgets::page_icon(page.as_ref());
-        let address = url.as_ref().map_or_else(|| lang.t("webpage.no_address"), |u| u.shown());
+        let icon = widgets::page_icon(page);
+        let address = url.map_or_else(|| lang.t("webpage.no_address"), |u| u.shown());
         let captured = page
-            .as_ref()
             .and_then(|w| w.captured)
             .map(|t| lang.t_args("webpage.captured_at", &[("time", &lang.format_timestamp(t))]));
         let named = lang.t("webpage.open_original");
@@ -539,18 +533,10 @@ impl WebView {
         } else {
             (names.flex_col(), from.min_w_0())
         };
-        div()
+        widgets::strip(&c, 12.0, 5.0)
             .id("web-header")
-            .flex_none()
             .min_h(px(43.0))
-            .px(px(12.0))
-            .py(px(5.0))
-            .flex()
-            .items_center()
             .gap_2()
-            .border_b_1()
-            .border_color(c.border)
-            .bg(c.bg)
             .ui_small()
             .text_color(c.muted)
             .child(Icon::new(icon).small().flex_none())
@@ -596,20 +582,12 @@ impl WebView {
     fn render_capturing_banner(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lang = cx.lang();
         let c = chrome(cx);
-        div()
+        widgets::strip(&c, 12.0, 5.0)
             .id("web-capturing")
             .debug_selector(|| "web-capturing".into())
             .role(Role::Status)
             .aria_label(lang.t("webpage.capturing_again"))
-            .flex_none()
-            .px(px(12.0))
-            .py(px(5.0))
-            .flex()
-            .items_center()
             .gap_2()
-            .border_b_1()
-            .border_color(c.border)
-            .bg(c.bg)
             .ui_small()
             .text_color(c.muted)
             .child(Spinner::new().small().color(c.muted))
@@ -625,7 +603,17 @@ impl WebView {
     fn render_capturing(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lang = cx.lang();
         let c = chrome(cx);
-        placard("web-capturing", Spinner::new().large().color(c.muted).into_any_element(), cx)
+        div()
+            .id("web-capturing")
+            .debug_selector(|| "web-capturing".into())
+            .max_w(px(360.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .ui_body()
+            .text_color(c.muted)
+            .child(Spinner::new().large().color(c.muted))
             .role(Role::Status)
             .aria_label(lang.t("webpage.capturing"))
             .child(div().text_center().child(lang.t("webpage.capturing")))
@@ -766,26 +754,6 @@ fn sheet(width: f32, measure: f32) -> (f32, f32) {
     ((measure + 2.0 * SHEET_MARGIN).min(width), ((width - measure) / 2.0).max(MARGIN))
 }
 
-/// A message in the middle of the viewer, under `icon`.
-fn placard(id: &'static str, icon: gpui_kit::AnyElement, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let c = chrome(cx);
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .max_w(px(360.0))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_3()
-        .ui_body()
-        .text_color(c.muted)
-        .child(icon)
-}
-
-fn percent(zoom: f32) -> String {
-    format!("{}%", (zoom * 100.0).round() as i32)
-}
-
 impl FindTarget for WebView {
     fn project(&self) -> &Entity<ProjectModel> {
         &self.project
@@ -824,28 +792,13 @@ impl Render for WebView {
         let c = chrome(cx);
         let capturing = self.project.read(cx).is_capturing(&self.item);
         let header = self.render_header(cx);
-        let measure = self.width.clone();
-        let weak = cx.entity().downgrade();
-        let probe = canvas(
-            move |bounds, window, _| {
-                if measure.get() != bounds.size.width {
-                    measure.set(bounds.size.width);
-                    window.on_next_frame(move |_, cx| {
-                        let _ = weak.update(cx, |_, cx| cx.notify());
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
+        let width = self.width.clone();
+        let probe = widgets::measure(cx.entity_id(), move |b, _| width.replace(b.size.width) != b.size.width);
         let find = self.find.as_ref().map(|bar| bar.render(&self.project, None, cx));
         let (banner, body) = match &self.body {
             Body::Page { text, pictures, .. } => {
-                let text = text.clone();
-                let pictures = pictures.clone();
                 let banner = capturing.then(|| self.render_capturing_banner(cx));
-                (banner, self.render_page(&text, &pictures, cx).into_any_element())
+                (banner, self.render_page(text, pictures, cx).into_any_element())
             }
             _ if capturing => (None, self.render_capturing(cx).into_any_element()),
             Body::Loading => {

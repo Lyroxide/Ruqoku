@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use crate::fsx;
 use crate::timestamp::Timestamp;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -14,10 +15,8 @@ pub struct LockInfo {
     pub host: String,
     pub pid: u32,
     /// Process start time where the platform provides it, to survive PID reuse.
-    #[serde(default)]
     pub start: Option<u64>,
     /// Shared by all windows of this run, even without an OS start time.
-    #[serde(default)]
     pub instance: Option<u64>,
     /// When the lock was taken.
     pub time: Timestamp,
@@ -43,28 +42,27 @@ pub struct ProjectLock {
     info: LockInfo,
 }
 
+fn read_lock(path: &Path) -> io::Result<Vec<u8>> {
+    if fsx::is_redirection(path) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    fsx::read_capped(path, 64 * 1024)
+}
+
 impl Drop for ProjectLock {
     fn drop(&mut self) {
-        if let Ok(s) = fs::read_to_string(&self.path)
-            && serde_json::from_str::<LockInfo>(&s).ok().as_ref() == Some(&self.info)
+        if let Ok(bytes) = read_lock(&self.path)
+            && serde_json::from_slice::<LockInfo>(&bytes).ok().as_ref() == Some(&self.info)
         {
             let _ = fs::remove_file(&self.path);
         }
     }
 }
 
-#[allow(unsafe_code, reason = "gethostname has no safe wrapper in std")]
 fn hostname() -> String {
     #[cfg(unix)]
     {
-        let mut buf = [0u8; 256];
-        // SAFETY: `buf` is writable for `buf.len()` bytes, the length passed in.
-        let r = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
-        if r == 0 {
-            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-            return String::from_utf8_lossy(&buf[..end]).into_owned();
-        }
-        String::from("unknown")
+        rustix::system::uname().nodename().to_string_lossy().into_owned()
     }
     #[cfg(windows)]
     {
@@ -73,59 +71,81 @@ fn hostname() -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn process_start(pid: u32) -> Option<u64> {
+fn start_ticks(pid: u32) -> Option<u64> {
     let s = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // Field 22 (starttime) comes after the parenthesised command name.
     let rest = &s[s.rfind(')')? + 2..];
     rest.split_whitespace().nth(19)?.parse().ok()
 }
 
-#[cfg(not(target_os = "linux"))]
-fn process_start(_pid: u32) -> Option<u64> {
-    None
+enum Process {
+    Missing,
+    Unknown,
+    Started(u64),
 }
 
-#[cfg(unix)]
-#[allow(unsafe_code, reason = "kill(pid, 0) has no safe wrapper in std")]
-fn process_alive(pid: u32) -> bool {
-    // SAFETY: signal 0 sends nothing; it only checks that the process exists.
-    let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    r == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-#[cfg(windows)]
-#[allow(unsafe_code, reason = "the process query API has no safe wrapper")]
-fn process_alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    // SAFETY: the handle is checked for null before use and closed exactly once, and
-    // `code` is a valid place for GetExitCodeProcess to write.
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return false;
+impl Process {
+    fn start(self) -> Option<u64> {
+        match self {
+            Self::Started(t) => Some(t),
+            Self::Missing | Self::Unknown => None,
         }
-        let mut code = 0u32;
-        let ok = GetExitCodeProcess(h, &mut code);
-        CloseHandle(h);
-        ok != 0 && code == STILL_ACTIVE as u32
     }
+
+    fn can_hold(self, start: Option<u64>) -> bool {
+        match self {
+            Self::Missing => false,
+            Self::Unknown => true,
+            Self::Started(t) => start.is_none_or(|saved| saved == t),
+        }
+    }
+}
+
+fn process(pid: u32) -> Process {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, test_kill_process};
+        let Some(id) = i32::try_from(pid).ok().and_then(Pid::from_raw) else { return Process::Missing };
+        if test_kill_process(id) == Err(rustix::io::Errno::SRCH) {
+            return Process::Missing;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(start) = start_ticks(pid) {
+        return Process::Started(start);
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let pid = Pid::from_u32(pid);
+        let this = Pid::from_u32(std::process::id());
+        let mut system = System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid, this]), ProcessRefreshKind::new());
+        if let Some(p) = system.process(pid) {
+            if p.start_time() != 0 {
+                return Process::Started(p.start_time());
+            }
+        } else if cfg!(windows) && system.process(this).is_some() {
+            return Process::Missing;
+        }
+    }
+    Process::Unknown
 }
 
 fn holder_alive(info: &LockInfo) -> bool {
-    if !process_alive(info.pid) {
-        return false;
-    }
-    match (info.start, process_start(info.pid)) {
-        (Some(a), Some(b)) => a == b,
-        _ => true,
-    }
+    process(info.pid).can_hold(info.start)
 }
 
 fn my_info() -> LockInfo {
     static INSTANCE: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(()));
-    let pid = std::process::id();
-    LockInfo { host: hostname(), pid, start: process_start(pid), instance: Some(*INSTANCE), time: Timestamp::now() }
+    static START: LazyLock<Option<u64>> = LazyLock::new(|| process(std::process::id()).start());
+    LockInfo {
+        host: hostname(),
+        pid: std::process::id(),
+        start: *START,
+        instance: Some(*INSTANCE),
+        time: Timestamp::now(),
+    }
 }
 
 /// Acquires the lock at `path` (`.ruqoku/lock`). `force` replaces a lock from
@@ -152,12 +172,14 @@ fn acquire_as(
         if publish(path, body.as_bytes())? {
             return Ok(ProjectLock { path: path.to_path_buf(), info });
         }
-        let Ok(seen) = fs::read(path) else { continue };
+        let seen = match read_lock(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
         match serde_json::from_slice::<LockInfo>(&seen).ok() {
             Some(other) if other.host == info.host => {
                 // The OS can recycle our own PID after a crash. Only this
-                // run's windows share our instance, including on Windows
-                // and macOS where we don't have a process start time.
+                // run's windows share our instance, even without a start time.
                 let held = if other.pid == info.pid { other.instance == info.instance } else { alive(&other) };
                 if held {
                     return Err(LockError::HeldHere(other));
@@ -175,7 +197,7 @@ fn acquire_as(
             }
             None => {}
         }
-        reclaim(path, &seen);
+        reclaim(path, &seen)?;
     }
 }
 
@@ -184,9 +206,9 @@ fn age(p: &Path) -> Option<Duration> {
 }
 
 fn publish(path: &Path, body: &[u8]) -> io::Result<bool> {
-    let tmp = crate::fsx::temp_path(path);
+    let tmp = fsx::temp_path(path);
     let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    let written = f.write_all(body).and_then(|_| f.sync_all());
+    let written = f.write_all(body).and_then(|_| fsx::full_flush(&f));
     drop(f);
     let linked = written.and_then(|_| fs::hard_link(&tmp, path));
     let _ = fs::remove_file(&tmp);
@@ -197,7 +219,7 @@ fn publish(path: &Path, body: &[u8]) -> io::Result<bool> {
         Err(_) => match OpenOptions::new().write(true).create_new(true).open(path) {
             Ok(mut f) => {
                 f.write_all(body)?;
-                let _ = f.sync_all();
+                let _ = fsx::full_flush(&f);
                 Ok(true)
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
@@ -206,14 +228,32 @@ fn publish(path: &Path, body: &[u8]) -> io::Result<bool> {
     }
 }
 
-fn reclaim(path: &Path, seen: &[u8]) {
-    let Ok(guard) = OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("reclaim"))
-    else {
-        return;
-    };
-    if guard.lock().is_ok() && fs::read(path).ok().as_deref() == Some(seen) {
-        let _ = fs::remove_file(path);
+fn reclaim(path: &Path, seen: &[u8]) -> io::Result<()> {
+    let lock = path.with_extension("reclaim");
+    if fsx::is_redirection(&lock) {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
+    let mut opts = OpenOptions::new();
+    opts.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW);
+    }
+    let guard = opts.open(lock)?;
+    if !guard.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    match guard.try_lock() {
+        Ok(()) => {
+            if read_lock(path).ok().as_deref() == Some(seen) {
+                fs::remove_file(path)?;
+            }
+        }
+        Err(fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+        Err(fs::TryLockError::Error(e)) => return Err(e),
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -279,19 +319,54 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn a_live_pid_with_a_different_start_does_not_hold_the_lock() {
+        let mut info = my_info();
+        assert!(holder_alive(&info));
+        info.start = Some(info.start.expect("start of our own process") ^ 1);
+        assert!(!holder_alive(&info));
+    }
+
+    #[test]
+    fn reclaim_requires_evidence_of_exit_or_pid_reuse() {
+        for saved in [None, Some(20)] {
+            assert!(Process::Unknown.can_hold(saved));
+            assert!(Process::Started(20).can_hold(saved));
+            assert!(!Process::Missing.can_hold(saved));
+        }
+        assert!(!Process::Started(21).can_hold(Some(20)));
+    }
+
+    #[test]
+    fn a_bad_lock_cannot_stall_open_or_reclaim_a_different_lock() {
+        let d = TempDir::new().unwrap();
+        let p = d.path().join("lock");
+        fs::create_dir(&p).unwrap();
+        assert!(matches!(acquire(&p, false), Err(LockError::Io(_))));
+        fs::remove_dir(&p).unwrap();
+        fs::write(&p, "changed").unwrap();
+        reclaim(&p, b"previous").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"changed");
+        let guard = OpenOptions::new().write(true).open(p.with_extension("reclaim")).unwrap();
+        guard.lock().unwrap();
+        reclaim(&p, b"changed").unwrap();
+        assert!(p.exists());
+        drop(guard);
+        reclaim(&p, b"changed").unwrap();
+        assert!(!p.exists());
+    }
+
     #[test]
     fn exclusive_and_stale() {
         let d = TempDir::new().unwrap();
         let p = d.path().join("lock");
-        let l = acquire(&p, false).unwrap();
-        let mut info: LockInfo = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
-        drop(l);
-        assert!(!p.exists());
+        let mut info = my_info();
         // Simulate another live process: our parent (pid 1 may not be inspectable everywhere).
         #[cfg(unix)]
         {
             info.pid = std::os::unix::process::parent_id();
-            info.start = process_start(info.pid);
+            info.start = process(info.pid).start();
             fs::write(&p, serde_json::to_string(&info).unwrap()).unwrap();
             assert!(matches!(acquire(&p, false), Err(LockError::HeldHere(_))));
         }

@@ -38,7 +38,6 @@ pub fn plan_lanes(card_lanes: &[usize], lane_count: usize, layout: CardsLayout, 
     let (gap, pad) = (layout.gaps(), layout.lanes_pad());
     let beside = if slips { NAME_COLUMN + NAME_GAP } else { 0.0 };
     let over = if slips { 0.0 } else { NAME_LINE };
-    let width = if width.is_finite() { width } else { 0.0 };
     let room = width - 2.0 * pad.0 - beside;
     let card = layout.fitted(room).card_size();
     let room = room.max(card.0);
@@ -90,7 +89,7 @@ impl LanesPlan {
     pub fn place_at(&self, p: (f32, f32)) -> Option<(usize, usize)> {
         let index = self.lanes.iter().position(|l| p.1 >= l.top && p.1 < l.top + l.height)?;
         let lane = &self.lanes[index];
-        let cols = self.grid.cols.max(1);
+        let cols = self.grid.cols;
         let step = self.grid.card.1 + self.grid.gap.1;
         let last_row = lane.cards.len().saturating_sub(1) / cols;
         let row = (((p.1 - lane.body.1 + self.grid.gap.1 / 2.0) / step).max(0.0) as usize).min(last_row);
@@ -153,13 +152,10 @@ impl LanesPlan {
 /// between them it stays, and otherwise it goes no further than it must. A lane
 /// without cards settles nothing.
 pub fn lane_slot(card_lanes: &[usize], lane: usize, place: usize, from: Option<usize>) -> Option<usize> {
-    let mates: Vec<usize> = (0..card_lanes.len()).filter(|&i| card_lanes[i] == lane).collect();
-    if mates.is_empty() {
-        return None;
-    }
-    let place = place.min(mates.len());
-    let next = mates.get(place).copied();
-    let low = place.checked_sub(1).map_or(0, |p| mates[p] + 1);
+    let mut mates = (0..card_lanes.len()).filter(|&i| card_lanes[i] == lane).peekable();
+    mates.peek()?;
+    let low = mates.by_ref().take(place).last().map_or(0, |i| i + 1);
+    let next = mates.next();
     let high = next.unwrap_or(card_lanes.len());
     Some(from.map_or(next.unwrap_or(low), |own| own.clamp(low, high)))
 }
@@ -175,7 +171,6 @@ mod tests {
             aspect: CardAspect::ThreeTwo,
             spacing: CardSpacing::Normal,
             form,
-            ..CardsLayout::default()
         }
     }
 

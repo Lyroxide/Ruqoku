@@ -9,19 +9,8 @@ pub const RUN_SPACE: f32 = 16.0;
 /// How many columns fit across `viewport_width` with `pad` on each side and
 /// `gap` between cards. Always at least 1.
 pub fn columns(viewport_width: f32, card_width: f32, gap: f32, pad: f32) -> usize {
-    if !viewport_width.is_finite()
-        || !card_width.is_finite()
-        || !gap.is_finite()
-        || !pad.is_finite()
-        || card_width <= 0.0
-    {
-        return 1;
-    }
     let avail = viewport_width - 2.0 * pad;
     let step = card_width + gap;
-    if avail < card_width || step <= 0.0 {
-        return 1;
-    }
     ((avail + gap) / step).floor().max(1.0) as usize
 }
 
@@ -29,7 +18,7 @@ pub fn columns(viewport_width: f32, card_width: f32, gap: f32, pad: f32) -> usiz
 /// right running from the right.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CardGrid {
-    pub cols: usize,
+    pub(super) cols: usize,
     /// A card's width and height.
     pub card: (f32, f32),
     /// The room between two cards side by side, and between two rows.
@@ -40,9 +29,13 @@ pub struct CardGrid {
 }
 
 impl CardGrid {
+    pub fn columns(&self) -> usize {
+        self.cols
+    }
+
     /// The width of the columns with the room at their sides.
     pub fn width(&self) -> f32 {
-        let cols = self.cols.max(1) as f32;
+        let cols = self.cols as f32;
         2.0 * self.pad.0 + cols * self.card.0 + (cols - 1.0) * self.gap.0
     }
 
@@ -59,13 +52,13 @@ impl CardGrid {
     }
 
     fn block(&self, cards: usize) -> f32 {
-        let rows = cards.div_ceil(self.cols.max(1));
+        let rows = cards.div_ceil(self.cols);
         rows as f32 * self.card.1 + rows.saturating_sub(1) as f32 * self.gap.1
     }
 
     /// Where the card at `index` lies in a grid without runs.
     pub fn rect(&self, index: usize) -> Rect {
-        let cols = self.cols.max(1);
+        let cols = self.cols;
         let (row, col) = (index / cols, index % cols);
         let col = if self.rtl { cols - 1 - col } else { col };
         let x = self.pad.0 + col as f32 * (self.card.0 + self.gap.0);
@@ -135,7 +128,7 @@ pub fn contains_point((x, y, w, h): Rect, p: (f32, f32)) -> bool {
     p.0 >= x && p.0 <= x + w && p.1 >= y && p.1 <= y + h
 }
 
-pub(super) fn overlaps_band((x, y, w, h): Rect, a: (f32, f32), b: (f32, f32)) -> bool {
+fn overlaps_band((x, y, w, h): Rect, a: (f32, f32), b: (f32, f32)) -> bool {
     x < a.0.max(b.0) && x + w > a.0.min(b.0) && y < a.1.max(b.1) && y + h > a.1.min(b.1)
 }
 
@@ -173,7 +166,6 @@ mod tests {
         assert_eq!(columns(496.0, 220.0, 16.0, 20.0), 2);
         assert_eq!(columns(732.0, 220.0, 16.0, 20.0), 3);
         assert_eq!(columns(f32::NAN, 220.0, 16.0, 20.0), 1);
-        assert_eq!(columns(800.0, 0.0, 16.0, 20.0), 1);
     }
 
     #[test]

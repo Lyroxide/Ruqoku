@@ -6,9 +6,9 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-use super::commands::{Outcome, Place, StoreError};
-use super::item::{AssetName, ImageRef, ItemId, ItemKind};
 use super::Project;
+use super::commands::StoreError;
+use super::item::{AssetName, ImageRef, ItemId, ItemKind};
 use crate::fsx;
 use crate::images::{self, ImageError, ImageFormat, MAX_FILE_BYTES};
 use crate::save_queue::{Folder, SaveQueue};
@@ -52,7 +52,7 @@ impl NewImage {
         if meta.len() > MAX_FILE_BYTES {
             return Err(ImageError::TooLarge { bytes: meta.len() });
         }
-        let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let title = super::naming::file_title(path);
         if !link {
             return NewImage::copy(&title, read_picture(path)?);
         }
@@ -78,44 +78,26 @@ impl NewImage {
         }
     }
 
-    pub(super) fn into_asset(self) -> Option<(AssetName, Vec<u8>)> {
+    pub(super) fn into_bytes(self) -> Option<Vec<u8>> {
         match self.source {
-            Source::Copy { bytes, format } => Some((AssetName::undo_copy(format), bytes)),
+            Source::Copy { bytes, .. } => Some(bytes),
             Source::Link(_) => None,
         }
     }
 }
 
-/// A file of its own of at most `limit` bytes; the error says whether it
-/// was too large rather than missing.
-pub(super) fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>, bool> {
-    let file = File::open(path).map_err(|_| false)?;
-    let meta = file.metadata().map_err(|_| false)?;
-    if !meta.is_file() {
-        return Err(false);
-    }
-    if meta.len() > limit {
-        return Err(true);
-    }
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes).map_err(|_| false)?;
-    if bytes.len() as u64 > limit {
-        return Err(true);
-    }
-    Ok(bytes)
-}
-
 fn read_picture(path: &Path) -> Result<Vec<u8>, ImageError> {
-    read_capped(path, MAX_FILE_BYTES)
-        .map_err(|big| if big { ImageError::TooLarge { bytes: MAX_FILE_BYTES + 1 } } else { ImageError::Missing })
+    fsx::read_capped(path, MAX_FILE_BYTES).map_err(|e| match e.kind() {
+        std::io::ErrorKind::FileTooLarge => ImageError::TooLarge { bytes: MAX_FILE_BYTES + 1 },
+        _ => ImageError::Missing,
+    })
 }
 
 /// Where an image item's picture is read from, resolved so that any thread
 /// can read it.
 #[derive(Clone, Debug)]
 pub struct ImageSource {
-    /// The picture's file: the copy in the item's folder, or the linked file.
-    pub path: PathBuf,
+    path: Option<PathBuf>,
     /// The picture is a file outside the project.
     pub linked: bool,
     dir: PathBuf,
@@ -126,9 +108,7 @@ pub struct ImageSource {
 
 impl ImageSource {
     /// The picture's bytes. A copy is never read through a link, its own or
-    /// its folder's; a linked file is followed, as the one
-    /// file outside the project that is read. A copy still being written is
-    /// read as it will be.
+    /// its folder's. A copy still being written is read as it will be.
     pub fn read(&self) -> Result<Vec<u8>, ImageError> {
         if let Some(bytes) = self.pending() {
             return Ok(bytes);
@@ -172,14 +152,30 @@ impl ImageSource {
     }
 
     fn pending(&self) -> Option<Vec<u8>> {
-        self.queue.upgrade()?.pending(&self.path)?.recoverable()
+        self.queue.upgrade()?.pending(self.path.as_ref()?)?.recoverable()
     }
 
-    fn saved(&self) -> Result<(PathBuf, fs::Metadata), ImageError> {
-        let path = if self.linked { self.path.clone() } else { super::read_path(&self.queue, &self.path) };
+    /// The operating system chooses a handler by file name, not by the
+    /// signature we use to recognise a picture inside Ruqoku.
+    pub fn viewer_path(&self) -> Result<PathBuf, ImageError> {
+        let path = self.on_disk()?;
+        if super::storage::image_extension(&path).is_none() {
+            return Err(ImageError::Unsupported);
+        }
+        Ok(path)
+    }
+
+    fn on_disk(&self) -> Result<PathBuf, ImageError> {
+        let path = self.path.as_ref().ok_or(ImageError::UnconfirmedLink)?;
+        let path = if self.linked { path.clone() } else { super::read_path(&self.queue, path) };
         if !self.linked && fsx::redirected_in(&self.dir, &path) {
             return Err(ImageError::Redirected);
         }
+        Ok(path)
+    }
+
+    fn saved(&self) -> Result<(PathBuf, fs::Metadata), ImageError> {
+        let path = self.on_disk()?;
         let meta = fs::metadata(&path).map_err(|_| ImageError::Missing)?;
         if !meta.is_file() {
             return Err(ImageError::Missing);
@@ -239,6 +235,16 @@ fn thumbnail_version<'a>(name: &'a str, id: &ItemId) -> Option<&'a str> {
     (hex && !side.is_empty() && side.bytes().all(|b| b.is_ascii_digit())).then_some(version)
 }
 
+// A Windows UNC or device path can make even a metadata lookup contact
+// another machine. Never infer permission from a project's own files.
+fn needs_choice(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+
+    cfg!(windows)
+        && !matches!(path.components().next(), Some(Component::Prefix(p))
+        if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+}
+
 impl Project {
     /// Shared by content so duplicating or merging notes keeps pictures
     /// without copying them again. Never use a dropped file's name as a path.
@@ -254,23 +260,13 @@ impl Project {
     pub fn memo_image(&self, name: &AssetName) -> ImageSource {
         let dir = self.root.join(super::DATA).join("memo-images");
         ImageSource {
-            path: dir.join(name.as_str()),
+            path: Some(dir.join(name.as_str())),
             linked: false,
             dir: self.root.clone(),
             thumbnails: self.root.join(".ruqoku").join("cache").join("thumbnails"),
             id: ItemId::parse(name.as_str()).expect("an asset name is a plain component"),
             queue: Arc::downgrade(&self.queue),
         }
-    }
-
-    /// Adds pictures as image items at `place`, in order, as one
-    /// command. Each picture or link is written with its project index
-    /// entry, so that a crash leaves both or neither.
-    /// Undo moves the new items to the trash. The outcome lists
-    /// them; its subject is the first. Pictures do not belong in the
-    /// Manuscript.
-    pub fn add_images(&mut self, images: Vec<NewImage>, place: Place) -> Result<Outcome, StoreError> {
-        self.add_references(images.into_iter().map(super::NewReference::Image).collect(), place)
     }
 
     /// Points an image item at a file outside the project ("Locate…" for a
@@ -281,12 +277,20 @@ impl Project {
             return Err(StoreError::NotImage);
         }
         let path = std::path::absolute(path).map_err(|_| StoreError::BadPlace)?;
-        let ((), changed) = self.run(|p| {
+        self.command(Some(id.clone()), |p| {
             p.item_mut(id).ok_or(StoreError::NoSuchItem)?.image = Some(ImageRef::Link(path));
             Ok(())
         })?;
-        self.record(Some(id.clone()), changed);
+        self.remember_chosen_image(id);
         Ok(())
+    }
+
+    pub(super) fn remember_chosen_image(&mut self, id: &ItemId) {
+        if let Some(ImageRef::Link(path)) = self.items.get(id).and_then(|item| item.image.as_ref())
+            && needs_choice(path)
+        {
+            self.chosen_images.insert(path.clone());
+        }
     }
 
     /// Where an image item's picture is read from; none for another kind of
@@ -294,8 +298,9 @@ impl Project {
     pub fn image_source(&self, id: &ItemId) -> Option<ImageSource> {
         let dir = self.root.clone();
         let (path, linked) = match self.items.get(id)?.image.as_ref()? {
-            ImageRef::File(_) => (self.item_path(id), false),
-            ImageRef::Link(path) => (path.clone(), true),
+            ImageRef::File(_) => (Some(self.item_path(id)), false),
+            ImageRef::Link(path) if needs_choice(path) && !self.chosen_images.contains(path) => (None, true),
+            ImageRef::Link(path) => (Some(path.clone()), true),
         };
         Some(ImageSource {
             path,

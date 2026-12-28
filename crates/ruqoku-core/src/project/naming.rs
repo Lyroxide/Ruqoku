@@ -45,12 +45,16 @@ pub(super) fn title(name: &str) -> String {
     if joined.chars().count() < name.chars().count() { joined.into_owned() } else { name.to_owned() }
 }
 
+pub(crate) fn file_title(path: &Path) -> String {
+    title(&path.file_stem().unwrap_or_default().to_string_lossy())
+}
+
 pub(super) fn same_spelling(a: &str, b: &str) -> bool {
     let nfc = ComposingNormalizer::new_nfc();
     nfc.normalize(a) == nfc.normalize(b)
 }
 
-pub(super) fn folded(name: &str) -> String {
+pub(crate) fn folded(name: &str) -> String {
     ComposingNormalizer::new_nfc().normalize(&name.to_uppercase()).into_owned()
 }
 
@@ -59,7 +63,7 @@ pub(super) fn portable(name: &str) -> bool {
 }
 
 #[derive(Default)]
-pub(super) struct Names(HashSet<String>);
+pub(crate) struct Names(HashSet<String>);
 
 impl Names {
     pub(super) fn reserve(&mut self, name: &str) -> bool {
@@ -73,7 +77,7 @@ impl Names {
         (2..).map(|n| format!("{base}-{n}")).find(|name| self.reserve(name)).unwrap()
     }
 
-    pub(super) fn file(&mut self, base: &str, ext: &str, occupied: impl Fn(&str) -> bool) -> String {
+    pub(crate) fn file(&mut self, base: &str, ext: &str, occupied: impl Fn(&str) -> bool) -> String {
         for n in 1usize.. {
             let name = if n == 1 { format!("{base}{ext}") } else { format!("{base} ({n}){ext}") };
             if self.0.insert(folded(&name)) && !occupied(&name) {

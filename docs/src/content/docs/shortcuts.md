@@ -114,7 +114,7 @@ In [Print preview](../export/), pages turn from right to left.
 | Last page | **End** |
 | Back to editing | **F8**, **Esc** |
 | Previous or next paper layout | **Up**, **Down** |
-| Next or previous export format | **Ctrl+Tab**, **Ctrl+Shift+Tab** |
+| Next or previous export format | **Ctrl+Tab**, **Ctrl+Shift+Tab** (also **Control** on macOS, not **Command**) |
 
 ## Editor
 
@@ -371,7 +371,7 @@ The new keys work at once, in addition to the command's other keys. Menus, toolt
 
 ### When the keys are taken
 
-If the keys already run another command in a place that overlaps, the editor doesn't apply them yet. It names the command that uses them, for example: **Ctrl+R is used by Ruby (Editor).** Choose **Reassign** to take the keys from that command and give them to yours, or **Cancel** to leave both as they were.
+If the keys already run another command in a place that overlaps, the editor doesn't apply them yet. It names the command that uses them, for example: **Ctrl+R is used by Ruby (Editor).** Choose **Reassign** to take the keys from that command and give them to yours, or **Cancel** to leave both as they were. Changing shortcuts in another window cancels the pending reassignment.
 
 Two places overlap when they are the same place, when one of them is **Everywhere**, or when they are the editor and one of its writing modes. A place inside another, such as the tree inside the project window, doesn't overlap it. Keys that begin a longer shortcut also count as taken.
 

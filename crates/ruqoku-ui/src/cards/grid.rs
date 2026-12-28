@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::Icon;
 use gpui_kit::{
@@ -11,7 +13,7 @@ use ruqoku_core::i18n;
 use ruqoku_core::project::{DropAt, display_title};
 use ruqoku_editor::{Translate, Typeface, Typeset, tategaki};
 
-use super::face::{CardDraw, drawn, drop_bar};
+use super::face::{CardDraw, drop_bar};
 use super::{BOARD_MARGIN, CardDrop, CardsView};
 use crate::scale::TypeScale;
 use crate::theme::Chrome;
@@ -27,12 +29,12 @@ impl CardsView {
         self.layout.grid(self.effective_viewport().0, self.rtl)
     }
 
-    fn grid_rects(&self) -> Vec<Rect> {
+    pub(super) fn grid_rects(&self) -> Vec<Rect> {
         self.card_grid().rects(&self.run_sizes(), self.cards.len())
     }
 
     pub(super) fn scroll_card_into_view(&self, index: usize) {
-        let cols = self.card_grid().cols;
+        let cols = self.card_grid().columns();
         let Some(&(_, y, _, h)) = self.grid_rects().get(index) else { return };
         let sizes = self.run_sizes();
         let mut start = 0;
@@ -46,7 +48,7 @@ impl CardsView {
         self.scroll_vertical_range_into_view(y - over, h + over);
     }
 
-    fn board_local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
+    pub(super) fn board_local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
         let origin = self.board_bounds.get().origin;
         point(window_pos.x - origin.x, window_pos.y - origin.y)
     }
@@ -73,41 +75,40 @@ impl CardsView {
         }
     }
 
-    fn board_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn board_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(false, window, cx);
         self.focus.focus(window, cx);
         let local = self.board_local(ev.position);
-        if cards::card_at(&self.grid_rects(), flat(local)).is_none() {
+        if cards::card_at(&self.board_rects(cx), flat(local)).is_none() {
             self.start_rubber_band(ev, local, cx);
         }
     }
 
-    fn board_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+    pub(super) fn board_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
         let Some((start, current)) = self.drag_rubber_band(ev, self.board_local(ev.position), cx) else { return };
-        let touched = cards::cards_within(&self.grid_rects(), flat(start), flat(current));
+        let touched = cards::cards_within(&self.board_rects(cx), flat(start), flat(current));
         self.apply_rubber_band_indices(touched, cx);
         cx.notify();
     }
 
     fn run_headings(&self, grid: &CardGrid, runs: &[usize], c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if runs.len() < 2 {
-            return Vec::new();
-        }
         let lang = cx.lang();
-        let basis = self.project.read(cx).project().manifest().primary_count;
+        let mut seen = HashSet::new();
         let mut start = 0;
         let mut out = Vec::with_capacity(runs.len());
         for ((parent, n), top) in self.runs.iter().zip(grid.run_tops(runs)) {
-            let chars: usize = self.cards[start..start + n]
-                .iter()
-                .map(|id| self.project.update(cx, |m, cx| m.counts(id, cx)).unwrap_or_default().primary(basis))
-                .sum();
+            let chars = self.count_cards(&self.cards[start..start + n], &mut seen, cx);
             start += n;
             let p = self.project.read(cx).project();
             let title = parent.as_ref().and_then(|id| p.item(id)).map(|it| display_title(it, lang)).unwrap_or_default();
+            let count = lang.t_args("cards.n_cards", &[("n", &i18n::format_int(*n))]);
+            let chars = lang.format_chars(chars);
             let note = |text: String| div().flex_none().ui_small().text_color(c.muted).child(text);
             out.push(
                 div()
+                    .id(("cards-group", start))
+                    .role(Role::Heading)
+                    .aria_label(format!("{title} {count} {chars}"))
                     .absolute()
                     .left(px(grid.pad.0))
                     .top(px(top))
@@ -120,8 +121,8 @@ impl CardsView {
                     .child(
                         div().min_w_0().truncate().ui_title().face(Typeface::Serif, cx).text_color(c.fg).child(title),
                     )
-                    .child(note(lang.t_args("cards.n_cards", &[("n", &i18n::format_int(*n))])))
-                    .child(note(lang.format_chars(chars)))
+                    .child(note(count))
+                    .child(note(chars))
                     .child(div().flex_1().h(px(1.0)).bg(c.border))
                     .into_any_element(),
             );
@@ -179,20 +180,18 @@ impl CardsView {
         let view_w = self.effective_viewport().0;
         let inset = grid.inset(view_w, self.layout.form.is_slip());
 
-        let dragging = cx.has_active_drag();
         let can_reorder = self.can_reorder(cx);
         let target = match &self.drop {
-            Some(CardDrop::GridCard(id, at)) if dragging => Some((id.clone(), *at)),
+            Some(CardDrop::GridCard(id, at)) => Some((id.clone(), *at)),
             _ => None,
         };
-        let keep = self.edited_card().and_then(|id| self.cards.iter().position(|i| i == id));
         let mut shown = Vec::new();
-        for i in drawn(&rects, self.scrolled(content_h), self.viewport_h_or_fallback(), keep, all) {
+        for i in self.drawn_rows(&rects, content_h, all) {
             let id = &self.cards[i];
             let drop_at = target.as_ref().filter(|(over, _)| over == id).map(|(_, at)| *at);
             shown.extend(self.render_card(id, CardDraw { rect: rects[i], scale: 1.0, drop_at }, c, cx));
         }
-        let to_end = dragging && can_reorder && self.drop == Some(CardDrop::GridEnd);
+        let to_end = can_reorder && self.drop == Some(CardDrop::GridEnd);
         let mark = match &target {
             Some((id, at @ (DropAt::Before | DropAt::After))) => {
                 self.cards.iter().position(|i| i == id).map(|i| (rects[i], *at == DropAt::After))
@@ -239,13 +238,10 @@ impl CardsView {
                 d.on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
                     this.drag_over_grid(ev.event.position, ev.bounds, cx);
                 }))
-                .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
-                    cx.stop_propagation();
-                    match this.drop.clone() {
-                        Some(CardDrop::GridCard(target, at)) => this.drop_items(Some((&target, at)), &d.items, cx),
-                        Some(CardDrop::GridEnd) => this.drop_items(None, &d.items, cx),
-                        _ => cx.notify(),
-                    }
+                .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| match this.drop.clone() {
+                    Some(CardDrop::GridCard(target, at)) => this.drop_items(Some((&target, at)), &d.items, cx),
+                    Some(CardDrop::GridEnd) => this.drop_items(None, &d.items, cx),
+                    _ => cx.notify(),
                 }))
             });
 

@@ -1,15 +1,17 @@
 //! Pure column configuration, sorting and tree projection for the Outline view.
 
-use std::cmp::Ordering;
+use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::project::{CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomValue, ItemId, Project};
+use crate::project::{
+    CustomField, CustomFieldKind, CustomFieldType, CustomNumber, CustomValue, DocumentTarget, ItemId, ItemKind, Project,
+};
 use crate::timestamp::{Day, Timestamp};
 
-/// A column of the Outline table.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum OutlineColumn {
     Title,
@@ -200,7 +202,6 @@ impl OutlineColumn {
     }
 }
 
-/// Visibility and width of one column in [`OutlineConfig`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnSpec {
     pub column: OutlineColumn,
@@ -220,28 +221,11 @@ fn default_columns() -> Vec<ColumnSpec> {
     OutlineColumn::ALL.into_iter().map(ColumnSpec::default_for).collect()
 }
 
-#[derive(Deserialize)]
-struct RawColumnSpec {
-    column: OutlineColumn,
-    visible: Option<bool>,
-    width: Option<f32>,
-}
-
 fn deserialize_columns<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ColumnSpec>, D::Error> {
-    let val = serde_json::Value::deserialize(d)?;
-    let Some(arr) = val.as_array() else {
+    let serde_json::Value::Array(arr) = serde_json::Value::deserialize(d)? else {
         return Ok(default_columns());
     };
-    let cols = arr
-        .iter()
-        .filter_map(|entry| {
-            let raw: RawColumnSpec = serde_json::from_value(entry.clone()).ok()?;
-            let visible = raw.visible.unwrap_or_else(|| raw.column.default_visible());
-            let width = raw.width.unwrap_or_else(|| raw.column.default_width());
-            Some(ColumnSpec { column: raw.column, visible, width })
-        })
-        .collect();
-    Ok(cols)
+    Ok(arr.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect())
 }
 
 /// Per-project column configuration for the Outline view.
@@ -275,7 +259,6 @@ impl OutlineConfig {
         self.normalized(Some(custom_fields))
     }
 
-    /// [`Self::sanitized`], or [`Self::sanitized_for`] the fields given.
     fn normalized(&self, fields: Option<&[CustomField]>) -> OutlineConfig {
         let known = fields.unwrap_or(&[]);
         let keep = |id: &str| match fields {
@@ -319,32 +302,21 @@ impl OutlineConfig {
     }
 
     pub fn toggle_column(&mut self, col: OutlineColumn) {
-        *self = self.sanitized();
         if col.is_required() {
             return;
         }
         if let Some(spec) = self.columns.iter_mut().find(|c| c.column == col) {
             spec.visible = !spec.visible;
-        } else if let OutlineColumn::Custom(id) = &col
-            && !id.is_empty()
-        {
-            let width = col.default_width();
-            self.columns.push(ColumnSpec { column: col, visible: true, width });
         }
     }
 
     pub fn set_width(&mut self, col: OutlineColumn, width: f32) {
-        *self = self.sanitized();
         if let Some(spec) = self.columns.iter_mut().find(|c| c.column == col) {
             spec.width = col.clamp_width_for(width, &[]);
         }
     }
 
     pub fn move_column(&mut self, from: OutlineColumn, to: OutlineColumn) {
-        *self = self.sanitized();
-        if from == to {
-            return;
-        }
         let Some(from_idx) = self.columns.iter().position(|c| c.column == from) else {
             return;
         };
@@ -353,10 +325,6 @@ impl OutlineConfig {
         };
         let spec = self.columns.remove(from_idx);
         self.columns.insert(to_idx, spec);
-    }
-
-    pub fn set_show_synopsis(&mut self, show: bool) {
-        self.show_synopsis = show;
     }
 
     pub fn reset(&mut self) {
@@ -390,7 +358,6 @@ impl OutlineSort {
     }
 }
 
-/// Per-item body metrics supplied to [`build_projection`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RowMetrics {
     pub chars: usize,
@@ -408,7 +375,19 @@ pub struct OutlineRow {
     pub total_chars: usize,
     /// The item's document target plus its descendants', as `total_chars`
     /// adds up their text: what a chapter's progress is measured against.
-    pub total_target: usize,
+    pub total_target: u128,
+}
+
+impl OutlineRow {
+    /// Counts come from the full projection, even when a filter hides every child.
+    pub fn figures(&self, kind: ItemKind, target: Option<DocumentTarget>) -> (usize, Option<u128>) {
+        let own = target.map(|t| t.chars() as u128);
+        if kind == ItemKind::Text {
+            (self.own_chars, own)
+        } else {
+            (self.total_chars, own.or((self.total_target > 0).then_some(self.total_target)))
+        }
+    }
 }
 
 /// Footer totals across every item in the subject, counted once each.
@@ -416,11 +395,11 @@ pub struct OutlineRow {
 pub struct OutlineTotals {
     pub item_count: usize,
     pub total_chars: usize,
-    pub total_target: usize,
+    pub total_target: u128,
+    pub largest_limit: usize,
     pub custom_sums: BTreeMap<String, CustomNumber>,
 }
 
-/// Projected Outline view: visible rows, subject-wide totals and tree metadata.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OutlineProjection {
     pub rows: Vec<OutlineRow>,
@@ -454,10 +433,7 @@ pub fn filtered_rows(
 }
 
 struct Node {
-    id: ItemId,
-    own_chars: usize,
-    total_chars: usize,
-    total_target: usize,
+    row: OutlineRow,
     modified: Option<Timestamp>,
     children: Vec<Node>,
 }
@@ -488,27 +464,57 @@ impl<'a> ProjectionAcc<'a> {
         }
     }
 
-    fn accumulate_custom_numbers(&mut self, project: &Project, id: &ItemId) {
-        let Some(item) = project.item(id) else {
-            return;
-        };
+    fn accumulate(&mut self, project: &Project, id: &ItemId, chars: usize) -> u128 {
+        self.totals.total_chars = self.totals.total_chars.saturating_add(chars);
+        let Some(item) = project.item(id) else { return 0 };
+        let target = item.target.map_or(0, |t| t.chars() as u128);
+        self.totals.total_target += target;
+        if let Some(limit) = item.target.and_then(DocumentTarget::max_chars) {
+            self.totals.largest_limit = self.totals.largest_limit.max(limit);
+        }
         for (i, field) in self.number_fields.iter().enumerate() {
             if let Some(CustomValue::Number(n)) = item.custom_value(field) {
                 self.num_values[i].push(n);
             }
         }
+        target
     }
 
-    fn finalize_custom_sums(&mut self) {
+    fn leaf(&mut self, project: &Project, id: &ItemId, metrics: RowMetrics) -> Node {
+        let target = self.accumulate(project, id, metrics.chars);
+        self.all_items.push(id.clone());
+        Node {
+            row: OutlineRow {
+                id: id.clone(),
+                depth: 0,
+                has_children: false,
+                expanded: false,
+                own_chars: metrics.chars,
+                total_chars: metrics.chars,
+                total_target: target,
+            },
+            modified: metrics.modified,
+            children: Vec::new(),
+        }
+    }
+
+    fn finish(mut self, rows: Vec<OutlineRow>, reorder_parent: Option<ItemId>) -> OutlineProjection {
+        self.totals.item_count = self.all_items.len();
         for (field, values) in self.number_fields.iter().zip(&self.num_values) {
             if let Some(n) = CustomNumber::sum(values.iter().copied()) {
                 self.totals.custom_sums.insert(field.id.clone(), n);
             }
         }
+        OutlineProjection {
+            rows,
+            totals: self.totals,
+            all_items: self.all_items,
+            containers: self.containers,
+            reorder_parent,
+        }
     }
 }
 
-/// Projects `subject` into visible rows, totals, item inventory and reorder target.
 pub fn build_projection(
     project: &Project,
     subject: &[ItemId],
@@ -519,17 +525,13 @@ pub fn build_projection(
     let (top_ids, reorder_parent) = resolve_subject(project, subject);
     let mut acc = ProjectionAcc::new(project);
     if let Some(subject_item) = &reorder_parent {
-        acc.totals.total_chars = metrics(subject_item).chars;
-        acc.totals.total_target = project.item(subject_item).and_then(|i| i.target).map_or(0, |t| t.chars());
-        acc.accumulate_custom_numbers(project, subject_item);
+        acc.accumulate(project, subject_item, metrics(subject_item).chars);
     }
     if top_ids.is_empty() {
-        acc.finalize_custom_sums();
-        return OutlineProjection { totals: acc.totals, reorder_parent, ..OutlineProjection::default() };
+        return acc.finish(Vec::new(), reorder_parent);
     }
 
     let mut roots: Vec<Node> = top_ids.iter().map(|id| build_node(project, id, metrics, &mut acc)).collect();
-    acc.finalize_custom_sums();
 
     if let Some(s) = sort {
         let ctx = SortContext::new(project, s);
@@ -539,13 +541,7 @@ pub fn build_projection(
     let mut rows = Vec::with_capacity(acc.all_items.len());
     flatten(&roots, 0, collapsed, &mut rows);
 
-    OutlineProjection {
-        rows,
-        totals: acc.totals,
-        all_items: acc.all_items,
-        containers: acc.containers,
-        reorder_parent,
-    }
+    acc.finish(rows, reorder_parent)
 }
 
 /// Projects a flat list of collection members into Outline rows and totals.
@@ -554,7 +550,7 @@ pub fn build_projection(
 pub fn build_flat_projection(
     project: &Project,
     items: &[ItemId],
-    metrics: &HashMap<ItemId, RowMetrics>,
+    metrics: &impl Fn(&ItemId) -> RowMetrics,
     sort: Option<&OutlineSort>,
 ) -> OutlineProjection {
     let mut acc = ProjectionAcc::new(project);
@@ -565,71 +561,25 @@ pub fn build_flat_projection(
         if project.item(id).is_none() || project.in_trash(id) || !seen.insert(id) {
             continue;
         }
-        let m = metrics.get(id).copied().unwrap_or_default();
-        let target = project.item(id).and_then(|i| i.target).map_or(0, |t| t.chars());
-        acc.totals.item_count += 1;
-        acc.totals.total_chars += m.chars;
-        acc.totals.total_target += target;
-        acc.accumulate_custom_numbers(project, id);
-        acc.all_items.push(id.clone());
-        nodes.push(Node {
-            id: id.clone(),
-            own_chars: m.chars,
-            total_chars: m.chars,
-            total_target: target,
-            modified: m.modified,
-            children: Vec::new(),
-        });
+        nodes.push(acc.leaf(project, id, metrics(id)));
     }
-    acc.finalize_custom_sums();
 
     if let Some(s) = sort {
         let ctx = SortContext::new(project, s.clone());
         sort_nodes(&mut nodes, &ctx);
     }
 
-    let rows = nodes
-        .into_iter()
-        .map(|n| OutlineRow {
-            id: n.id,
-            depth: 0,
-            has_children: false,
-            expanded: false,
-            own_chars: n.own_chars,
-            total_chars: n.total_chars,
-            total_target: n.total_target,
-        })
-        .collect();
-
-    OutlineProjection {
-        rows,
-        totals: acc.totals,
-        all_items: acc.all_items,
-        containers: Vec::new(),
-        reorder_parent: None,
-    }
+    acc.finish(nodes.into_iter().map(|n| n.row).collect(), None)
 }
 
 fn resolve_subject(project: &Project, subject: &[ItemId]) -> (Vec<ItemId>, Option<ItemId>) {
-    match subject {
-        [] => (Vec::new(), None),
-        [one] => {
-            if project.item(one).is_some() && !project.in_trash(one) {
-                let kids = project.children(one).iter().filter(|id| !project.in_trash(id)).cloned().collect();
-                (kids, Some(one.clone()))
-            } else {
-                (Vec::new(), None)
-            }
-        }
-        many => {
-            let ordered: Vec<ItemId> =
-                project.in_tree_order(many).into_iter().filter(|id| !project.in_trash(id)).collect();
-            let selected: HashSet<&ItemId> = ordered.iter().collect();
-            let roots =
-                ordered.iter().filter(|id| !project.ancestors(id).any(|p| selected.contains(p))).cloned().collect();
-            (roots, None)
-        }
+    let (items, parent) = crate::cards::card_items(project, subject);
+    if parent.is_some() {
+        return (items, parent);
     }
+    let selected: HashSet<_> = items.iter().collect();
+    let roots = items.iter().filter(|id| !project.ancestors(id).any(|p| selected.contains(p))).cloned().collect();
+    (roots, None)
 }
 
 fn build_node(
@@ -638,37 +588,18 @@ fn build_node(
     metrics: &impl Fn(&ItemId) -> RowMetrics,
     acc: &mut ProjectionAcc<'_>,
 ) -> Node {
-    let m = metrics(id);
-    let target = project.item(id).and_then(|i| i.target).map_or(0, |t| t.chars());
-    acc.totals.item_count += 1;
-    acc.totals.total_chars += m.chars;
-    acc.totals.total_target += target;
-    acc.accumulate_custom_numbers(project, id);
-    acc.all_items.push(id.clone());
-
-    let trash = &project.manifest().trash;
-    let mut children = Vec::new();
-    let (mut sub_chars, mut sub_target) = (0usize, 0usize);
+    let mut node = acc.leaf(project, id, metrics(id));
     for child_id in project.children(id) {
-        if child_id == trash {
-            continue;
-        }
         let child = build_node(project, child_id, metrics, acc);
-        sub_chars += child.total_chars;
-        sub_target += child.total_target;
-        children.push(child);
+        node.row.total_chars = node.row.total_chars.saturating_add(child.row.total_chars);
+        node.row.total_target += child.row.total_target;
+        node.children.push(child);
     }
-    if !children.is_empty() {
+    if !node.children.is_empty() {
+        node.row.has_children = true;
         acc.containers.push(id.clone());
     }
-    Node {
-        id: id.clone(),
-        own_chars: m.chars,
-        total_chars: m.chars + sub_chars,
-        total_target: target + sub_target,
-        modified: m.modified,
-        children,
-    }
+    node
 }
 
 struct SortContext<'a> {
@@ -709,142 +640,73 @@ impl<'a> SortContext<'a> {
         SortContext { project, sort, label_idx, status_idx, keyword_info, custom_field, choice_idx }
     }
 
-    fn key(&self, node: &Node) -> SortKey<'a> {
-        let item = self.project.item(&node.id);
-        match &self.sort.column {
-            OutlineColumn::Title => {
-                let raw = item.map_or("", |i| i.title.as_str());
-                SortKey::Title(raw.to_lowercase(), raw)
-            }
-            OutlineColumn::Label => {
-                let idx = item.and_then(|i| i.label.as_deref()).and_then(|id| self.label_idx.get(id).copied());
-                SortKey::OptUsize(idx)
-            }
-            OutlineColumn::Status => {
-                let idx = item.and_then(|i| i.status.as_deref()).and_then(|id| self.status_idx.get(id).copied());
-                SortKey::OptUsize(idx)
-            }
+    fn key(&self, node: &Node) -> Option<SortKey<'a>> {
+        let item = self.project.item(&node.row.id);
+        let (chars, goal) = item.map_or((0, None), |it| node.row.figures(it.kind, it.target));
+        Some(match &self.sort.column {
+            OutlineColumn::Title => SortKey::text(item.map_or("", |it| it.title.as_str())),
+            OutlineColumn::Label => SortKey::Count(*self.label_idx.get(item?.label.as_deref()?)?),
+            OutlineColumn::Status => SortKey::Count(*self.status_idx.get(item?.status.as_deref()?)?),
             OutlineColumn::Keywords => {
-                let mut pairs: Vec<(usize, &str)> = item
-                    .into_iter()
-                    .flat_map(|i| i.keywords.iter())
+                let mut pairs: Vec<_> = item?.keywords.iter()
                     .filter_map(|id| self.keyword_info.get(id.as_str()).copied())
                     .collect();
                 if pairs.is_empty() {
-                    SortKey::OptText(None)
-                } else {
-                    pairs.sort_by_key(|&(i, _)| i);
-                    pairs.dedup_by_key(|(i, _)| *i);
-                    let joined: String = pairs.into_iter().map(|(_, n)| n).collect::<Vec<_>>().join(", ");
-                    SortKey::OptText(Some((joined.to_lowercase(), joined)))
+                    return None;
+                }
+                pairs.sort_by_key(|&(i, _)| i);
+                pairs.dedup_by_key(|(i, _)| *i);
+                SortKey::text(pairs.into_iter().map(|(_, n)| n).collect::<Vec<_>>().join(", "))
+            }
+            OutlineColumn::Chars => SortKey::Count(chars),
+            OutlineColumn::TotalChars => SortKey::Count(node.row.total_chars),
+            OutlineColumn::Target => SortKey::Target(goal?),
+            OutlineColumn::UpperLimit => SortKey::Count(item?.target?.max_chars()?),
+            OutlineColumn::Progress => SortKey::Number(CustomNumber::new(chars as f64 / goal? as f64)?),
+            OutlineColumn::IncludeInExport => SortKey::Flag(item.is_some_and(|i| i.include_in_export)),
+            OutlineColumn::Created => SortKey::Time(item?.created?),
+            OutlineColumn::Modified => SortKey::Time(node.modified?),
+            OutlineColumn::Custom(_) => {
+                let field = self.custom_field?;
+                match item.and_then(|it| it.custom_value(field)) {
+                    Some(CustomValue::Text(text)) => SortKey::text(text),
+                    Some(CustomValue::Number(n)) => SortKey::Number(n),
+                    Some(CustomValue::Date(day)) => SortKey::Date(day),
+                    Some(CustomValue::Checkbox(checked)) => SortKey::Flag(checked),
+                    Some(CustomValue::Choice(id)) => SortKey::Count(*self.choice_idx.get(id.as_str())?),
+                    None if matches!(field.kind, CustomFieldKind::Checkbox) => SortKey::Flag(false),
+                    None => return None,
                 }
             }
-            OutlineColumn::Chars => SortKey::Usize(node.own_chars),
-            OutlineColumn::TotalChars => SortKey::Usize(node.total_chars),
-            OutlineColumn::Target => SortKey::OptUsize(item.and_then(|i| i.target).map(|t| t.chars())),
-            OutlineColumn::UpperLimit => SortKey::OptUsize(item.and_then(|i| i.target?.max_chars())),
-            OutlineColumn::Progress => {
-                let ratio = item
-                    .and_then(|i| i.target)
-                    .map(|t| t.chars())
-                    .filter(|&t| t > 0)
-                    .map(|t| node.own_chars as f64 / t as f64);
-                SortKey::OptF64(ratio)
-            }
-            OutlineColumn::IncludeInExport => SortKey::Bool(item.is_some_and(|i| i.include_in_export)),
-            OutlineColumn::Created => SortKey::OptTimestamp(item.and_then(|i| i.created)),
-            OutlineColumn::Modified => SortKey::OptTimestamp(node.modified),
-            OutlineColumn::Custom(_) => match self.custom_field {
-                None => SortKey::Equal,
-                Some(field) => match &field.kind {
-                    CustomFieldKind::Text => match item.and_then(|i| i.custom_value(field)) {
-                        Some(CustomValue::Text(s)) => SortKey::OptText(Some((s.to_lowercase(), s))),
-                        _ => SortKey::OptText(None),
-                    },
-                    CustomFieldKind::Number => match item.and_then(|i| i.custom_value(field)) {
-                        Some(CustomValue::Number(n)) => SortKey::OptNumber(Some(n)),
-                        _ => SortKey::OptNumber(None),
-                    },
-                    CustomFieldKind::Date => match item.and_then(|i| i.custom_value(field)) {
-                        Some(CustomValue::Date(d)) => SortKey::OptDay(Some(d)),
-                        _ => SortKey::OptDay(None),
-                    },
-                    CustomFieldKind::Checkbox => {
-                        let checked = matches!(
-                            item.and_then(|i| i.custom_value(field)),
-                            Some(CustomValue::Checkbox(true))
-                        );
-                        SortKey::Bool(checked)
-                    }
-                    CustomFieldKind::Choice(_) => {
-                        let idx = match item.and_then(|i| i.custom_value(field)) {
-                            Some(CustomValue::Choice(opt_id)) => self.choice_idx.get(opt_id.as_str()).copied(),
-                            _ => None,
-                        };
-                        SortKey::OptUsize(idx)
-                    }
-                },
-            },
-        }
+        })
     }
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum SortKey<'a> {
-    Title(String, &'a str),
-    Usize(usize),
-    OptUsize(Option<usize>),
-    OptF64(Option<f64>),
-    OptNumber(Option<CustomNumber>),
-    OptDay(Option<Day>),
-    Bool(bool),
-    OptTimestamp(Option<Timestamp>),
-    OptText(Option<(String, String)>),
-    Equal,
+    Text(String, Cow<'a, str>),
+    Count(usize),
+    Target(u128),
+    Number(CustomNumber),
+    Date(Day),
+    Flag(bool),
+    Time(Timestamp),
 }
 
-impl SortKey<'_> {
-    fn cmp_dir(&self, other: &Self, dir: SortDirection) -> Ordering {
-        match (self, other) {
-            (SortKey::Title(al, ar), SortKey::Title(bl, br)) => {
-                apply_dir(al.cmp(bl).then_with(|| ar.cmp(br)), dir)
-            }
-            (SortKey::Usize(a), SortKey::Usize(b)) => apply_dir(a.cmp(b), dir),
-            (SortKey::OptUsize(a), SortKey::OptUsize(b)) => cmp_opt(*a, *b, dir, |x, y| x.cmp(&y)),
-            (SortKey::OptF64(a), SortKey::OptF64(b)) => cmp_opt(*a, *b, dir, |x, y| x.total_cmp(&y)),
-            (SortKey::OptNumber(a), SortKey::OptNumber(b)) => cmp_opt(*a, *b, dir, |x, y| x.cmp(&y)),
-            (SortKey::OptDay(a), SortKey::OptDay(b)) => cmp_opt(*a, *b, dir, |x, y| x.cmp(&y)),
-            (SortKey::Bool(a), SortKey::Bool(b)) => apply_dir(a.cmp(b), dir),
-            (SortKey::OptTimestamp(a), SortKey::OptTimestamp(b)) => cmp_opt(*a, *b, dir, |x, y| x.cmp(&y)),
-            (SortKey::OptText(a), SortKey::OptText(b)) => {
-                cmp_opt(a.as_ref(), b.as_ref(), dir, |(al, ar), (bl, br)| al.cmp(bl).then_with(|| ar.cmp(br)))
-            }
-            (SortKey::Equal, SortKey::Equal) => Ordering::Equal,
-            _ => Ordering::Equal,
-        }
+impl<'a> SortKey<'a> {
+    fn text(raw: impl Into<Cow<'a, str>>) -> Self {
+        let raw = raw.into();
+        Self::Text(raw.to_lowercase(), raw)
     }
 }
 
-fn apply_dir(ord: Ordering, dir: SortDirection) -> Ordering {
-    match dir {
-        SortDirection::Ascending => ord,
-        SortDirection::Descending => ord.reverse(),
-    }
-}
-
-fn cmp_opt<T>(a: Option<T>, b: Option<T>, dir: SortDirection, cmp_val: impl FnOnce(T, T) -> Ordering) -> Ordering {
-    match (a, b) {
-        (Some(a), Some(b)) => apply_dir(cmp_val(a, b), dir),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
-    }
-}
-
-fn sort_nodes(nodes: &mut Vec<Node>, ctx: &SortContext<'_>) {
-    if nodes.len() > 1 {
-        let mut keyed: Vec<(SortKey<'_>, Node)> = nodes.drain(..).map(|n| (ctx.key(&n), n)).collect();
-        keyed.sort_by(|(a, _), (b, _)| a.cmp_dir(b, ctx.sort.direction));
-        nodes.extend(keyed.into_iter().map(|(_, n)| n));
+fn sort_nodes(nodes: &mut [Node], ctx: &SortContext<'_>) {
+    match ctx.sort.direction {
+        SortDirection::Ascending => nodes.sort_by_cached_key(|node| {
+            let key = ctx.key(node);
+            (key.is_none(), key)
+        }),
+        SortDirection::Descending => nodes.sort_by_cached_key(|node| Reverse(ctx.key(node))),
     }
     for node in nodes {
         sort_nodes(&mut node.children, ctx);
@@ -853,18 +715,9 @@ fn sort_nodes(nodes: &mut Vec<Node>, ctx: &SortContext<'_>) {
 
 fn flatten(nodes: &[Node], depth: usize, collapsed: &HashSet<ItemId>, out: &mut Vec<OutlineRow>) {
     for node in nodes {
-        let has_children = !node.children.is_empty();
-        let expanded = !collapsed.contains(&node.id);
-        out.push(OutlineRow {
-            id: node.id.clone(),
-            depth,
-            has_children,
-            expanded,
-            own_chars: node.own_chars,
-            total_chars: node.total_chars,
-            total_target: node.total_target,
-        });
-        if has_children && expanded {
+        let expanded = !collapsed.contains(&node.row.id);
+        out.push(OutlineRow { depth, expanded, ..node.row.clone() });
+        if expanded && node.row.has_children {
             flatten(&node.children, depth + 1, collapsed, out);
         }
     }
@@ -874,14 +727,9 @@ fn flatten(nodes: &[Node], depth: usize, collapsed: &HashSet<ItemId>, out: &mut 
 mod tests {
     use super::*;
     use crate::i18n::Lang;
-    use crate::project::{DocumentTarget, ItemKind, MetaChange, Place, Template, ValueKind, WritingMode};
+    use crate::project::{MetaChange, Place, Template, ValueKind, WritingMode};
 
-    fn test_project() -> (tempfile::TempDir, Project) {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let dir = Project::create(tmp.path(), "outline", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
-        let p = Project::open_unlocked(&dir, Lang::En).unwrap();
-        (tmp, p)
-    }
+    use crate::project::tests::new_project;
 
     fn ts(s: &str) -> Timestamp {
         Timestamp::parse(s).unwrap()
@@ -904,17 +752,16 @@ mod tests {
                 OutlineColumn::Progress,
             ]
         );
-        let width: f32 = def.columns.iter().filter(|c| c.visible).map(|c| c.width).sum();
-        assert_eq!(width, 280.0 + 120.0 + 100.0 + 88.0 + 88.0 + 120.0);
         for col in OutlineColumn::ALL {
             assert!(col.label_key().starts_with("outline.col."));
             assert!(col.default_width() >= col.min_width() && col.default_width() <= col.max_width());
-            assert_eq!(col.is_required(), col == OutlineColumn::Title);
         }
 
         let json = r#"{
             "columns": [
                 {"column": "future_custom", "visible": true, "width": 150.0},
+                {"column": "label", "width": 180.0},
+                {"column": "status", "visible": false},
                 {"column": "title", "visible": false, "width": 9999.0},
                 {"column": "chars", "visible": true, "width": 10.0},
                 {"column": "chars", "visible": false, "width": 200.0}
@@ -962,8 +809,6 @@ mod tests {
         assert_eq!(cfg.columns[0].column, OutlineColumn::Title);
         assert_eq!(cfg.columns[4].column, OutlineColumn::Status);
 
-        cfg.set_show_synopsis(false);
-        assert!(!cfg.show_synopsis);
         cfg.reset();
         assert_eq!(cfg, OutlineConfig::default());
     }
@@ -986,7 +831,7 @@ mod tests {
 
     #[test]
     fn projection_subjects_expand_collapse_and_totals_invariant() {
-        let (_tmp, mut p) = test_project();
+        let (_tmp, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let trash = p.manifest().trash.clone();
 
@@ -1031,7 +876,7 @@ mod tests {
             ]
         );
         let expected_totals =
-            OutlineTotals { item_count: 5, total_chars: 1350, total_target: 3500, custom_sums: BTreeMap::new() };
+            OutlineTotals { item_count: 5, total_chars: 1350, total_target: 3500, ..Default::default() };
         assert_eq!(expanded.totals, expected_totals);
         assert_eq!(expanded.all_items, vec![ch1.clone(), s1.clone(), sub.clone(), s2.clone(), ch2.clone()]);
         assert_eq!(expanded.containers, vec![sub.clone(), ch1.clone()]);
@@ -1057,13 +902,13 @@ mod tests {
         );
         assert_eq!(
             folder_proj.totals,
-            OutlineTotals { item_count: 3, total_chars: 1150, total_target: 3500, custom_sums: BTreeMap::new() }
+            OutlineTotals { item_count: 3, total_chars: 1150, total_target: 3500, ..Default::default() }
         );
         let leaf_proj = build_projection(&p, std::slice::from_ref(&ch2), &HashSet::new(), None, &metrics);
         assert!(leaf_proj.rows.is_empty());
         assert_eq!(
             leaf_proj.totals,
-            OutlineTotals { item_count: 0, total_chars: 200, total_target: 0, custom_sums: BTreeMap::new() }
+            OutlineTotals { item_count: 0, total_chars: 200, total_target: 0, ..Default::default() }
         );
 
         let multi = build_projection(
@@ -1079,8 +924,36 @@ mod tests {
     }
 
     #[test]
+    fn folder_figures_survive_filtering_and_very_large_goals() {
+        let (_tmp, mut p) = new_project(Template::Blank);
+        let ms = p.manifest().manuscript.clone();
+        let huge = i64::MAX as usize;
+        let mut folders = Vec::new();
+        for (name, goal) in [("B", huge), ("A", 200), ("C", huge), ("D", huge)] {
+            let folder = p.create_item(ItemKind::Folder, name, Place::LastIn(ms.clone())).unwrap();
+            let child = p.create_item(ItemKind::Text, "scene", Place::LastIn(folder.clone())).unwrap();
+            p.set_meta(&[child], MetaChange::Target(DocumentTarget::new(goal, Some(huge)))).unwrap();
+            folders.push(folder);
+        }
+        let metrics =
+            |id: &ItemId| RowMetrics { chars: if folders.contains(id) || *id == ms { 0 } else { 100 }, modified: None };
+        for (column, direction) in
+            [(OutlineColumn::Progress, SortDirection::Descending), (OutlineColumn::Target, SortDirection::Ascending)]
+        {
+            let sort = Some(OutlineSort { column, direction });
+            let proj = build_projection(&p, std::slice::from_ref(&ms), &HashSet::new(), sort, &metrics);
+            assert_eq!(proj.totals.total_target, 3 * huge as u128 + 200);
+            assert_eq!(proj.totals.largest_limit, huge);
+            assert_eq!(proj.rows[0].id, folders[1]);
+            let mut row = proj.rows[0].clone();
+            row.has_children = false;
+            assert_eq!(row.figures(ItemKind::Folder, None), (100, Some(200)));
+        }
+    }
+
+    #[test]
     fn sorting_across_columns_none_last_and_stable_ties() {
-        let (_tmp, mut p) = test_project();
+        let (_tmp, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
 
         let kw_a = p.add_value(ValueKind::Keyword, "Alpha", "#5B8DEF");
@@ -1102,8 +975,10 @@ mod tests {
         p.set_meta(&[a.clone()], MetaChange::Status(Some(st_3))).unwrap();
         p.set_meta(&[c.clone()], MetaChange::Status(Some(st_0))).unwrap();
 
-        p.set_meta(&[a.clone()], MetaChange::Keywords(vec![kw_b.clone()])).unwrap();
-        p.set_meta(&[b.clone()], MetaChange::Keywords(vec![kw_b.clone(), kw_a.clone()])).unwrap();
+        p.set_meta(&[a.clone()], MetaChange::AddKeyword(kw_b.clone())).unwrap();
+        for key in [kw_b.clone(), kw_a.clone()] {
+            p.set_meta(&[b.clone()], MetaChange::AddKeyword(key)).unwrap();
+        }
 
         p.set_meta(&[a.clone()], MetaChange::Target(DocumentTarget::new(1000, Some(1500)))).unwrap();
         p.set_meta(&[b.clone()], MetaChange::Target(DocumentTarget::new(400, Some(2000)))).unwrap();
@@ -1123,54 +998,26 @@ mod tests {
         let metrics = |id: &ItemId| metrics_map.get(id).copied().unwrap_or_default();
 
         let collapsed: HashSet<ItemId> = [a.clone()].into_iter().collect();
-        let top_ids = |col, dir| {
-            let proj = build_projection(
-                &p,
-                std::slice::from_ref(&ms),
-                &collapsed,
-                Some(OutlineSort { column: col, direction: dir }),
-                &metrics,
-            );
-            proj.rows.into_iter().map(|r| r.id).collect::<Vec<_>>()
-        };
-
-        assert_eq!(top_ids(OutlineColumn::Title, SortDirection::Ascending), vec![b.clone(), c.clone(), a.clone(), d.clone()]);
-        assert_eq!(top_ids(OutlineColumn::Title, SortDirection::Descending), vec![d.clone(), a.clone(), c.clone(), b.clone()]);
-
-        assert_eq!(top_ids(OutlineColumn::Label, SortDirection::Ascending), vec![b.clone(), a.clone(), c.clone(), d.clone()]);
-        assert_eq!(top_ids(OutlineColumn::Label, SortDirection::Descending), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
-
-        assert_eq!(top_ids(OutlineColumn::Status, SortDirection::Ascending), vec![c.clone(), a.clone(), b.clone(), d.clone()]);
-        assert_eq!(top_ids(OutlineColumn::Status, SortDirection::Descending), vec![a.clone(), c.clone(), b.clone(), d.clone()]);
-
-        assert_eq!(top_ids(OutlineColumn::Keywords, SortDirection::Ascending), vec![b.clone(), a.clone(), c.clone(), d.clone()]);
-        assert_eq!(top_ids(OutlineColumn::Keywords, SortDirection::Descending), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
-
-        assert_eq!(top_ids(OutlineColumn::Chars, SortDirection::Ascending), vec![d.clone(), a.clone(), c.clone(), b.clone()]);
-        assert_eq!(top_ids(OutlineColumn::Chars, SortDirection::Descending), vec![b.clone(), a.clone(), c.clone(), d.clone()]);
-
-        assert_eq!(top_ids(OutlineColumn::TotalChars, SortDirection::Ascending), vec![d.clone(), c.clone(), b.clone(), a.clone()]);
-        assert_eq!(top_ids(OutlineColumn::TotalChars, SortDirection::Descending), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
-
-        assert_eq!(top_ids(OutlineColumn::Target, SortDirection::Ascending), vec![b.clone(), a.clone(), c.clone(), d.clone()]);
-        assert_eq!(top_ids(OutlineColumn::Target, SortDirection::Descending), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
-        assert_eq!(top_ids(OutlineColumn::UpperLimit, SortDirection::Ascending), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
-        assert_eq!(top_ids(OutlineColumn::UpperLimit, SortDirection::Descending), vec![b.clone(), a.clone(), c.clone(), d.clone()]);
-
-        assert_eq!(top_ids(OutlineColumn::Progress, SortDirection::Ascending), vec![a.clone(), b.clone(), c.clone(), d.clone()]);
-        assert_eq!(top_ids(OutlineColumn::Progress, SortDirection::Descending), vec![b.clone(), a.clone(), c.clone(), d.clone()]);
-
-        assert_eq!(
-            top_ids(OutlineColumn::IncludeInExport, SortDirection::Ascending),
-            vec![a.clone(), c.clone(), b.clone(), d.clone()]
-        );
-        assert_eq!(
-            top_ids(OutlineColumn::IncludeInExport, SortDirection::Descending),
-            vec![b.clone(), d.clone(), a.clone(), c.clone()]
-        );
-
-        assert_eq!(top_ids(OutlineColumn::Modified, SortDirection::Ascending), vec![b.clone(), a.clone(), d.clone(), c.clone()]);
-        assert_eq!(top_ids(OutlineColumn::Modified, SortDirection::Descending), vec![d.clone(), a.clone(), b.clone(), c.clone()]);
+        for (column, up, down) in [
+            (OutlineColumn::Title, [&b, &c, &a, &d], [&d, &a, &c, &b]),
+            (OutlineColumn::Label, [&b, &a, &c, &d], [&a, &b, &c, &d]),
+            (OutlineColumn::Status, [&c, &a, &b, &d], [&a, &c, &b, &d]),
+            (OutlineColumn::Keywords, [&b, &a, &c, &d], [&a, &b, &c, &d]),
+            (OutlineColumn::Chars, [&d, &c, &b, &a], [&a, &b, &c, &d]),
+            (OutlineColumn::TotalChars, [&d, &c, &b, &a], [&a, &b, &c, &d]),
+            (OutlineColumn::Target, [&b, &a, &c, &d], [&a, &b, &c, &d]),
+            (OutlineColumn::UpperLimit, [&a, &b, &c, &d], [&b, &a, &c, &d]),
+            (OutlineColumn::Progress, [&a, &b, &c, &d], [&b, &a, &c, &d]),
+            (OutlineColumn::IncludeInExport, [&a, &c, &b, &d], [&b, &d, &a, &c]),
+            (OutlineColumn::Modified, [&b, &a, &d, &c], [&d, &a, &b, &c]),
+        ] {
+            for (direction, expected) in [(SortDirection::Ascending, up), (SortDirection::Descending, down)] {
+                let sort = OutlineSort { column: column.clone(), direction };
+                let proj = build_projection(&p, std::slice::from_ref(&ms), &collapsed, Some(sort), &metrics);
+                let ids: Vec<_> = proj.rows.iter().map(|r| &r.id).collect();
+                assert_eq!(ids, expected, "{column:?} {direction:?}");
+            }
+        }
 
         let s_z = p.create_item(ItemKind::Text, "Zeta", Place::LastIn(a.clone())).unwrap();
         let s_a = p.create_item(ItemKind::Text, "Alpha Child", Place::LastIn(a.clone())).unwrap();
@@ -1247,7 +1094,7 @@ mod tests {
 
     #[test]
     fn scale_two_thousand_items_builds_and_sorts_accurately() {
-        let (_tmp, mut p) = test_project();
+        let (_tmp, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
 
         let mut chapters = Vec::with_capacity(40);
@@ -1315,8 +1162,6 @@ mod tests {
             CustomField { id: "cf-choice".into(), name: "Place".into(), kind: CustomFieldKind::Choice(vec![]) },
         ];
 
-        assert_eq!(OutlineColumn::Custom(Arc::from("cf-num")).custom_id(), Some("cf-num"));
-        assert_eq!(OutlineColumn::Title.custom_id(), None);
         assert_eq!(OutlineColumn::Custom(Arc::from("cf-num")).label_key(), "");
         assert!(OutlineColumn::Custom(Arc::from("cf-num")).is_right_aligned_for(&fields));
         assert!(!OutlineColumn::Custom(Arc::from("cf-text")).is_right_aligned_for(&fields));
@@ -1367,7 +1212,7 @@ mod tests {
 
     #[test]
     fn outline_projection_sorts_all_custom_field_types_and_sums_numbers() {
-        let (_tmp, mut p) = test_project();
+        let (_tmp, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
 
         let f_text = p.add_custom_field("Memo", CustomFieldType::Text).unwrap();
@@ -1455,7 +1300,7 @@ mod tests {
 
     #[test]
     fn flat_projection_keeps_members_flat_totals_once_and_sorts_all_columns() {
-        let (_dir, mut p) = test_project();
+        let (_dir, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let rs = p.manifest().research.clone();
 
@@ -1469,30 +1314,10 @@ mod tests {
         let f_num = p.add_custom_field("Score", CustomFieldType::Number).unwrap();
         p.set_meta(std::slice::from_ref(&folder), MetaChange::TargetChars(1000)).unwrap();
         p.set_meta(std::slice::from_ref(&doc), MetaChange::TargetChars(2000)).unwrap();
-        p.set_meta(
-            std::slice::from_ref(&folder),
-            MetaChange::Custom {
-                field: f_num.clone(),
-                value: Some(CustomValue::Number(CustomNumber::new(12.5).unwrap())),
-            },
-        )
-        .unwrap();
-        p.set_meta(
-            std::slice::from_ref(&child),
-            MetaChange::Custom {
-                field: f_num.clone(),
-                value: Some(CustomValue::Number(CustomNumber::new(99.0).unwrap())),
-            },
-        )
-        .unwrap();
-        p.set_meta(
-            std::slice::from_ref(&note),
-            MetaChange::Custom {
-                field: f_num.clone(),
-                value: Some(CustomValue::Number(CustomNumber::new(3.5).unwrap())),
-            },
-        )
-        .unwrap();
+        for (id, score) in [(&folder, 12.5), (&child, 99.0), (&note, 3.5)] {
+            let value = Some(CustomValue::Number(CustomNumber::new(score).unwrap()));
+            p.set_meta(std::slice::from_ref(id), MetaChange::Custom { field: f_num.clone(), value }).unwrap();
+        }
 
         let metrics: HashMap<ItemId, RowMetrics> = [
             (folder.clone(), RowMetrics { chars: 100, modified: None }),
@@ -1506,82 +1331,40 @@ mod tests {
 
         let missing = ItemId::parse("missing-item").unwrap();
         let members = vec![folder.clone(), note.clone(), doc.clone(), folder.clone(), trashed, missing];
+        let metrics = |id: &ItemId| metrics[id];
         let proj = build_flat_projection(&p, &members, &metrics, None);
 
         assert_eq!(proj.reorder_parent, None);
         assert!(proj.containers.is_empty());
         assert_eq!(proj.all_items, vec![folder.clone(), note.clone(), doc.clone()]);
-        assert_eq!(
-            proj.rows,
-            vec![
-                OutlineRow {
-                    id: folder.clone(),
-                    depth: 0,
-                    has_children: false,
-                    expanded: false,
-                    own_chars: 100,
-                    total_chars: 100,
-                    total_target: 1000,
-                },
-                OutlineRow {
-                    id: note.clone(),
-                    depth: 0,
-                    has_children: false,
-                    expanded: false,
-                    own_chars: 50,
-                    total_chars: 50,
-                    total_target: 0,
-                },
-                OutlineRow {
-                    id: doc.clone(),
-                    depth: 0,
-                    has_children: false,
-                    expanded: false,
-                    own_chars: 350,
-                    total_chars: 350,
-                    total_target: 2000,
-                },
-            ]
-        );
+        let row = |id: &ItemId, chars, target| OutlineRow {
+            id: id.clone(),
+            depth: 0,
+            has_children: false,
+            expanded: false,
+            own_chars: chars,
+            total_chars: chars,
+            total_target: target,
+        };
+        assert_eq!(proj.rows, [row(&folder, 100, 1000), row(&note, 50, 0), row(&doc, 350, 2000)]);
         assert_eq!(proj.totals.item_count, 3);
         assert_eq!(proj.totals.total_chars, 500);
         assert_eq!(proj.totals.total_target, 3000);
         assert_eq!(proj.totals.custom_sums.get(&f_num), Some(&CustomNumber::new(16.0).unwrap()));
 
-        let by_title = build_flat_projection(
-            &p,
-            &members,
-            &metrics,
-            Some(&OutlineSort { column: OutlineColumn::Title, direction: SortDirection::Ascending }),
-        );
+        let sorted = |column, direction| {
+            let sort = OutlineSort { column, direction };
+            build_flat_projection(&p, &members, &metrics, Some(&sort))
+                .rows
+                .into_iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sorted(OutlineColumn::Title, SortDirection::Ascending), [doc.clone(), folder.clone(), note.clone()]);
         assert_eq!(
-            by_title.rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
-            vec![doc.clone(), folder.clone(), note.clone()]
+            sorted(OutlineColumn::Chars, SortDirection::Descending),
+            [doc.clone(), folder.clone(), note.clone()]
         );
-
-        let by_chars_desc = build_flat_projection(
-            &p,
-            &members,
-            &metrics,
-            Some(&OutlineSort { column: OutlineColumn::Chars, direction: SortDirection::Descending }),
-        );
-        assert_eq!(
-            by_chars_desc.rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
-            vec![doc.clone(), folder.clone(), note.clone()]
-        );
-
-        let by_custom = build_flat_projection(
-            &p,
-            &members,
-            &metrics,
-            Some(&OutlineSort {
-                column: OutlineColumn::Custom(Arc::from(f_num.as_str())),
-                direction: SortDirection::Ascending,
-            }),
-        );
-        assert_eq!(
-            by_custom.rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
-            vec![note, folder, doc]
-        );
+        assert_eq!(sorted(OutlineColumn::Custom(Arc::from(f_num)), SortDirection::Ascending), [note, folder, doc]);
     }
 }

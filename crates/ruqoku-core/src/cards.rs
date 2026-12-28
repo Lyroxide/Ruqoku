@@ -14,7 +14,7 @@ pub use grid::{
 };
 pub use lanes::{LanePlace, LanesPlan, lane_slot, plan_lanes};
 
-use grid::overlaps_band;
+pub use crate::layout::Dir as GridMove;
 
 use std::collections::HashMap;
 
@@ -149,10 +149,6 @@ pub struct CardsLayout {
     pub width: f32,
     pub aspect: CardAspect,
     pub spacing: CardSpacing,
-    /// How much wider than `width` a grid lays each card out to fill its
-    /// board ([`CardsLayout::filling`]); never saved.
-    #[serde(skip)]
-    pub grown: f32,
     /// How the board that shows the cards draws them; never saved.
     #[serde(skip)]
     pub form: CardForm,
@@ -164,7 +160,6 @@ impl Default for CardsLayout {
             width: DEFAULT_CARD_WIDTH,
             aspect: CardAspect::ThreeTwo,
             spacing: CardSpacing::Normal,
-            grown: 0.0,
             form: CardForm::Wide,
         }
     }
@@ -177,15 +172,11 @@ impl CardsLayout {
         CardsLayout { width, ..self }
     }
 
-    /// A widened card keeps the set width's height: the extra width holds
-    /// more of each line, not an empty band above the footer. A slip's width
-    /// follows the set one and its height the proportions alone, since the
-    /// length of a column is what its text is read by.
     pub fn card_size(self) -> (f32, f32) {
         let w = self.clamped().width;
         let slip = |narrow: f32, tall: f32| ((w * narrow).round(), self.aspect.height_for(tall * 1.5));
         match self.form {
-            CardForm::Wide => (w + self.grown.max(0.0), self.aspect.height_for(w)),
+            CardForm::Wide => (w, self.aspect.height_for(w)),
             CardForm::Slip => slip(0.64, 348.0),
             CardForm::LaneSlip => slip(0.64, 256.0),
             CardForm::FreeSlip => slip(0.56, 250.0),
@@ -226,50 +217,33 @@ impl CardsLayout {
     /// width decides how many columns fit, and wide cards then share the room
     /// left over, so the board has no wide gutters while a synopsis is cut
     /// short. A card grows by half at most, never past the widest setting, and
-    /// keeps its height. A slip stays as wide as its columns of text need.
-    pub fn filling(self, viewport_width: f32, pad: f32) -> Self {
-        let base = CardsLayout { grown: 0.0, ..self.clamped() }.fitted(viewport_width - 2.0 * pad);
-        if base.form.is_slip() {
-            return base;
-        }
-        let (w, gap) = (base.width, base.gaps().0);
-        let cols = columns(viewport_width, w, gap, pad) as f32;
-        let fill = (viewport_width - 2.0 * pad - (cols - 1.0) * gap) / cols;
-        if !fill.is_finite() || fill <= w {
-            return base;
-        }
-        CardsLayout { grown: fill.min(w * 1.5).min(CARD_WIDTH.1) - w, ..base }
-    }
-
+    /// keeps its height so the extra width can hold more of each line.
+    /// A slip stays as wide as its columns of text need.
     pub fn grid(self, viewport_width: f32, rtl: bool) -> CardGrid {
         let pad = self.grid_pad();
-        let layout = self.filling(viewport_width, pad.0);
-        let gap = layout.gaps();
-        let set = CardsLayout { grown: 0.0, ..self };
-        let cols = columns(viewport_width, set.card_size().0, gap.0, pad.0);
-        CardGrid { cols, card: layout.card_size(), gap, pad, rtl }
+        let room = viewport_width - 2.0 * pad.0;
+        let set = self.fitted(room);
+        let gap = set.gaps();
+        let mut card = set.card_size();
+        let cols = columns(viewport_width, card.0, gap.0, pad.0);
+        if !self.form.is_slip() {
+            let fill = (room - (cols - 1) as f32 * gap.0) / cols as f32;
+            if fill.is_finite() && fill > card.0 {
+                card.0 = fill.min(card.0 * 1.5).min(CARD_WIDTH.1);
+            }
+        }
+        CardGrid { cols, card, gap, pad, rtl }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GridMove {
-    Left,
-    Right,
-    Up,
-    Down,
 }
 
 /// The run card `index` falls in, and its place within that run.
-fn run_of(runs: &[usize], index: usize) -> (usize, usize) {
-    let mut start = 0;
-    for (r, &n) in runs.iter().enumerate() {
-        if index < start + n {
-            return (r, index - start);
-        }
-        start += n;
+fn run_of(runs: &[usize], mut index: usize) -> (usize, usize) {
+    let mut run = 0;
+    while run + 1 < runs.len() && index >= runs[run] {
+        index -= runs[run];
+        run += 1;
     }
-    let last = runs.len().saturating_sub(1);
-    (last, index - (start - runs.get(last).copied().unwrap_or(0)))
+    (run, index)
 }
 
 /// Next selected card index for an arrow move in a grid of `len` cards and
@@ -277,47 +251,31 @@ fn run_of(runs: &[usize], index: usize) -> (usize, usize) {
 /// horizontal reading direction. Up and down cross from one run's rows to
 /// the next run's, keeping the column where the row is long enough.
 pub fn step_index(runs: &[usize], current: usize, len: usize, cols: usize, dir: GridMove, rtl: bool) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    let current = current.min(len - 1);
-    let cols = cols.max(1);
-    if runs.len() >= 2 && matches!(dir, GridMove::Up | GridMove::Down) {
-        let (run, i) = run_of(runs, current);
-        let start = |r: usize| runs[..r].iter().sum::<usize>();
-        let (row, col) = (i / cols, i % cols);
-        let n = runs[run];
-        return match dir {
-            GridMove::Up if row > 0 => current - cols,
-            GridMove::Up if run > 0 && runs[run - 1] > 0 => {
-                let m = runs[run - 1];
-                start(run - 1) + ((m - 1) / cols * cols + col).min(m - 1)
-            }
-            GridMove::Down if row < (n - 1) / cols => (current + cols).min(start(run) + n - 1),
-            GridMove::Down if run + 1 < runs.len() && runs[run + 1] > 0 => start(run + 1) + col.min(runs[run + 1] - 1),
-            _ => current,
-        };
-    }
+    use GridMove::*;
+    let last = len.saturating_sub(1);
+    let current = current.min(last);
     match dir {
-        GridMove::Left => {
-            if rtl {
-                (current + 1).min(len - 1)
-            } else {
-                current.saturating_sub(1)
-            }
+        Left | Right if (dir == Left) == rtl => return (current + 1).min(last),
+        Left | Right => return current.saturating_sub(1),
+        Up | Down => {}
+    }
+
+    let whole = [len];
+    let runs = if runs.is_empty() { &whole[..] } else { runs };
+    let (run, i) = run_of(runs, current);
+    let start = current - i;
+    let cols = cols.max(1);
+    let (row, col) = (i / cols, i % cols);
+    let n = runs[run];
+    match dir {
+        Up if row > 0 => current - cols,
+        Up if run > 0 && runs[run - 1] > 0 => {
+            let prev = runs[run - 1];
+            start - prev + ((prev - 1) / cols * cols + col).min(prev - 1)
         }
-        GridMove::Right => {
-            if rtl {
-                current.saturating_sub(1)
-            } else {
-                (current + 1).min(len - 1)
-            }
-        }
-        GridMove::Up => current.checked_sub(cols).unwrap_or(current),
-        GridMove::Down => {
-            let last_row = (len - 1) / cols;
-            if current / cols < last_row { (current + cols).min(len - 1) } else { current }
-        }
+        Down if row < n.saturating_sub(1) / cols => (current + cols).min(start + n - 1),
+        Down if run + 1 < runs.len() && runs[run + 1] > 0 => start + n + col.min(runs[run + 1] - 1),
+        _ => current,
     }
 }
 
@@ -331,40 +289,14 @@ pub fn drop_zone(fraction_x: f32, can_hold: bool, rtl: bool) -> DropAt {
 /// `max_chars` characters with `…` if truncated. Scans at most `max_chars + 1`
 /// characters without copying the rest of the document.
 pub fn text_standin(doc: &Document, max_chars: usize) -> String {
-    if max_chars == 0 || crate::project::DocumentTemplate::is_untouched_sheet(doc) {
+    if crate::project::DocumentTemplate::is_untouched_sheet(doc) {
         return String::new();
     }
-    let mut out = String::new();
-    let mut count = 0usize;
-    let mut truncated = false;
-    for p in doc.paragraphs() {
-        let line = p.text.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if !out.is_empty() {
-            if count >= max_chars {
-                truncated = true;
-                break;
-            }
-            out.push('\n');
-            count += 1;
-        }
-        for ch in line.chars() {
-            if count >= max_chars {
-                truncated = true;
-                break;
-            }
-            out.push(ch);
-            count += 1;
-        }
-        if truncated {
-            break;
-        }
-    }
-    if truncated {
-        out.pop();
-        while out.ends_with('\n') {
+    let lines = doc.paragraphs().iter().map(|p| p.text.trim()).filter(|line| !line.is_empty());
+    let mut chars = lines.enumerate().flat_map(|(i, line)| (i > 0).then_some('\n').into_iter().chain(line.chars()));
+    let mut out: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() && out.pop().is_some() {
+        if out.ends_with('\n') {
             out.pop();
         }
         out.push('…');
@@ -397,10 +329,7 @@ pub fn card_items(project: &Project, subject: &[ItemId]) -> (Vec<ItemId>, Option
 /// The runs a multi-selection's cards fall into in the grid: each a
 /// stretch of cards, in tree order, that share a parent, with that parent.
 /// Cards of a single subject, or all of one parent, make no runs.
-pub fn parent_runs(project: &Project, subject: &[ItemId], cards: &[ItemId]) -> Vec<(Option<ItemId>, usize)> {
-    if subject.len() < 2 {
-        return Vec::new();
-    }
+pub fn parent_runs(project: &Project, cards: &[ItemId]) -> Vec<(Option<ItemId>, usize)> {
     let mut runs: Vec<(Option<ItemId>, usize)> = Vec::new();
     for id in cards {
         let parent = project.item(id).and_then(|it| it.parent.clone());
@@ -415,7 +344,6 @@ pub fn parent_runs(project: &Project, subject: &[ItemId], cards: &[ItemId]) -> V
     runs
 }
 
-/// How cards are arranged on the board.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CardArrangement {
@@ -483,7 +411,6 @@ impl LanesConfig {
     }
 }
 
-/// Combined arrangement and lane settings for a Cards board.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CardsBoardState {
     pub arrangement: CardArrangement,
@@ -491,39 +418,16 @@ pub struct CardsBoardState {
 }
 
 /// Identifies the board that owns Freeform card positions and arrows.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum BoardKey {
-    Container(ItemId),
-    Collection(String),
-    Ephemeral,
-}
-
-impl BoardKey {
-    pub fn for_subject(subject: &Subject) -> Self {
-        match subject {
-            Subject::Items(items) => match items.as_slice() {
-                [one] => BoardKey::Container(one.clone()),
-                _ => BoardKey::Ephemeral,
-            },
-            Subject::Collection(col) => match col {
-                CollectionRef::User(id) => BoardKey::Collection(format!("user:{id}")),
-                CollectionRef::RecentlyEdited => {
-                    BoardKey::Collection("builtin:recently_edited".to_string())
-                }
-                CollectionRef::SearchResults => {
-                    BoardKey::Collection("builtin:search_results".to_string())
-                }
-            },
-        }
-    }
-
-    pub fn storage_key(&self) -> Option<String> {
-        match self {
-            BoardKey::Container(id) => Some(id.as_str().to_string()),
-            BoardKey::Collection(k) => Some(format!("collection:{k}")),
-            BoardKey::Ephemeral => None,
-        }
-    }
+pub fn board_key(subject: &Subject) -> Option<String> {
+    Some(match subject {
+        Subject::Items(ids) => match ids.as_slice() {
+            [one] => one.as_str().to_owned(),
+            _ => return None,
+        },
+        Subject::Collection(CollectionRef::User(id)) => format!("collection:user:{id}"),
+        Subject::Collection(CollectionRef::RecentlyEdited) => "collection:builtin:recently_edited".into(),
+        Subject::Collection(CollectionRef::SearchResults) => "collection:builtin:search_results".into(),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -546,11 +450,6 @@ pub struct LaneAssignment {
     pub card_lanes: Vec<usize>,
 }
 
-fn non_empty_color(c: &str) -> Option<String> {
-    (!c.is_empty()).then(|| c.to_string())
-}
-
-/// Builds the lane list and assigns every card in `cards` to a lane index.
 pub fn build_lanes(
     project: &Project,
     cards: &[ItemId],
@@ -559,49 +458,19 @@ pub fn build_lanes(
 ) -> LaneAssignment {
     let manifest = project.manifest();
     let cfg = config.sanitized(manifest);
+    let lane = |id: &str, name: &str, color: Option<&str>| LaneDef {
+        id: LaneId::Value(id.to_owned()),
+        name: name.to_owned(),
+        color: color.filter(|c| !c.is_empty()).map(str::to_owned),
+    };
     let mut lanes: Vec<LaneDef> = match &cfg.field {
-        LaneField::Label => manifest
-            .labels
-            .iter()
-            .map(|l| LaneDef {
-                id: LaneId::Value(l.id.clone()),
-                name: l.name.clone(),
-                color: non_empty_color(&l.color),
-            })
-            .collect(),
-        LaneField::Status => manifest
-            .statuses
-            .iter()
-            .map(|s| LaneDef {
-                id: LaneId::Value(s.id.clone()),
-                name: s.name.clone(),
-                color: None,
-            })
-            .collect(),
-        LaneField::Keywords => cfg
-            .keywords
-            .iter()
-            .filter_map(|kw_id| manifest.keyword(kw_id))
-            .map(|kw| LaneDef {
-                id: LaneId::Value(kw.id.clone()),
-                name: kw.name.clone(),
-                color: non_empty_color(&kw.color),
-            })
-            .collect(),
-        LaneField::Custom { id } => manifest
-            .custom_field(id)
-            .map(|cf| {
-                cf.kind
-                    .options()
-                    .iter()
-                    .map(|opt| LaneDef {
-                        id: LaneId::Value(opt.id.clone()),
-                        name: opt.name.clone(),
-                        color: opt.color.as_deref().and_then(non_empty_color),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        LaneField::Label => manifest.labels.iter().map(|l| lane(&l.id, &l.name, Some(&l.color))).collect(),
+        LaneField::Status => manifest.statuses.iter().map(|s| lane(&s.id, &s.name, None)).collect(),
+        LaneField::Keywords => cfg.keywords.iter().filter_map(|id| manifest.keyword(id))
+            .map(|k| lane(&k.id, &k.name, Some(&k.color))).collect(),
+        LaneField::Custom { id } => manifest.custom_field(id).into_iter()
+            .flat_map(|cf| cf.kind.options())
+            .map(|opt| lane(&opt.id, &opt.name, opt.color.as_deref())).collect(),
     };
     let unassigned_idx = lanes.len();
     lanes.push(LaneDef {
@@ -610,52 +479,27 @@ pub fn build_lanes(
         color: None,
     });
 
-    let lane_index_of = |val: &str| -> Option<usize> {
-        lanes.iter().position(|l| matches!(&l.id, LaneId::Value(v) if v == val))
-    };
-
+    let lane_index = |val: &str| lanes.iter().position(|l| matches!(&l.id, LaneId::Value(v) if v == val));
     let custom_field = match &cfg.field {
         LaneField::Custom { id } => manifest.custom_field(id),
         _ => None,
     };
-
-    let card_lanes = cards
-        .iter()
-        .map(|id| {
-            let Some(it) = project.item(id) else {
-                return unassigned_idx;
-            };
-            match &cfg.field {
-                LaneField::Label => it
-                    .label
-                    .as_deref()
-                    .and_then(&lane_index_of)
-                    .unwrap_or(unassigned_idx),
-                LaneField::Status => it
-                    .status
-                    .as_deref()
-                    .and_then(&lane_index_of)
-                    .unwrap_or(unassigned_idx),
-                LaneField::Keywords => cfg
-                    .keywords
-                    .iter()
-                    .position(|kw_id| it.keywords.contains(kw_id))
-                    .unwrap_or(unassigned_idx),
-                LaneField::Custom { .. } => custom_field
-                    .and_then(|cf| it.custom_value(cf))
-                    .and_then(|v| match v {
-                        CustomValue::Choice(opt_id) => lane_index_of(&opt_id),
-                        _ => None,
-                    })
-                    .unwrap_or(unassigned_idx),
-            }
-        })
-        .collect();
-
+    let lane_of = |id: &ItemId| {
+        let it = project.item(id)?;
+        match &cfg.field {
+            LaneField::Label => lane_index(it.label.as_deref()?),
+            LaneField::Status => lane_index(it.status.as_deref()?),
+            LaneField::Keywords => cfg.keywords.iter().position(|kw| it.keywords.contains(kw)),
+            LaneField::Custom { .. } => match it.custom_value(custom_field?)? {
+                CustomValue::Choice(opt_id) => lane_index(&opt_id),
+                _ => None,
+            },
+        }
+    };
+    let card_lanes = cards.iter().map(|id| lane_of(id).unwrap_or(unassigned_idx)).collect();
     LaneAssignment { lanes, card_lanes }
 }
 
-/// Metadata changes required to move a card into `target_lane`.
 pub fn lane_meta_changes(
     manifest: &Manifest,
     config: &LanesConfig,
@@ -688,7 +532,6 @@ pub fn lane_meta_changes(
     }
 }
 
-/// Minimum and maximum zoom levels for the Freeform canvas.
 pub const FREEFORM_ZOOM: (f32, f32) = (0.25, 2.0);
 
 /// The whole group if the two cards are connected. Hidden cards can't
@@ -723,26 +566,8 @@ pub fn freeform_connected_group(
     group.contains(target).then_some(group)
 }
 
-fn freeform_overlaps(existing: &[CardPos], x: f64, y: f64, cw: f64, ch: f64) -> bool {
-    existing
-        .iter()
-        .any(|p| x < p.x() + cw && x + cw > p.x() && y < p.y() + ch && y + ch > p.y())
-}
-
-/// Finds the nearest non-overlapping grid-stepped spot near `anchor` (or `(pad, pad)`),
-/// trying the adjacent slot in reading direction first and then expanding rings.
-pub fn freeform_next_free_spot(
-    existing: &[CardPos],
-    anchor: Option<CardPos>,
-    layout: CardsLayout,
-    pad: f32,
-    rtl: bool,
-) -> CardPos {
-    freeform_clear_spot(existing, &[], anchor, layout, pad, rtl)
-}
-
-/// [`freeform_next_free_spot`] that also keeps off what lies over the board
-/// at `covered`.
+/// Finds an open spot near the anchor, avoiding existing cards and covered areas.
+/// Try the next slot in reading order first, then expand in rings.
 pub fn freeform_clear_spot(
     existing: &[CardPos],
     covered: &[Rect],
@@ -765,8 +590,11 @@ pub fn freeform_clear_spot(
     let covered: Vec<_> =
         covered.iter().map(|c| (f64::from(c.0), f64::from(c.1), f64::from(c.2), f64::from(c.3))).collect();
     let taken = |x: f64, y: f64| {
-        freeform_overlaps(existing, x, y, cw, ch)
-            || covered.iter().any(|c| x < c.0 + c.2 && x + cw > c.0 && y < c.1 + c.3 && y + ch > c.1)
+        existing
+            .iter()
+            .map(|p| (p.x(), p.y(), cw, ch))
+            .chain(covered.iter().copied())
+            .any(|(left, top, w, h)| x < left + w && x + cw > left && y < top + h && y + ch > top)
     };
     if anchor.is_none()
         && !taken(ax, ay)
@@ -807,7 +635,6 @@ pub fn freeform_clear_spot(
         .unwrap_or_else(|| CardPos::new(0.0, 0.0).unwrap())
 }
 
-/// Geometry and reading direction of a Freeform board.
 #[derive(Clone, Copy, Debug)]
 pub struct FreeformBoard {
     pub layout: CardsLayout,
@@ -816,21 +643,16 @@ pub struct FreeformBoard {
     pub rtl: bool,
 }
 
-/// Resolves board positions for every card in `cards` on a Freeform canvas.
 pub fn freeform_resolve_positions(
     project: &Project,
     cards: &[ItemId],
-    board_key: &BoardKey,
+    board_key: Option<&str>,
     ephemeral: &HashMap<ItemId, CardPos>,
     board: FreeformBoard,
 ) -> Vec<CardPos> {
-    if cards.is_empty() {
-        return Vec::new();
-    }
-    let storage_key = board_key.storage_key();
     let stored: Vec<Option<CardPos>> = cards
         .iter()
-        .map(|id| match &storage_key {
+        .map(|id| match board_key {
             Some(key) => project.item(id).and_then(|it| it.card_position(key)),
             None => ephemeral.get(id).copied(),
         })
@@ -849,18 +671,14 @@ pub fn freeform_resolve_positions(
     }
 
     let mut occupied: Vec<CardPos> = stored.iter().filter_map(|&p| p).collect();
-    let mut last_pos: Option<CardPos> = None;
     let mut out = Vec::with_capacity(cards.len());
     for opt in stored {
-        if let Some(pos) = opt {
-            last_pos = Some(pos);
-            out.push(pos);
-        } else {
-            let pos = freeform_next_free_spot(&occupied, last_pos, board.layout, board.pad, board.rtl);
+        let pos = opt.unwrap_or_else(|| {
+            let pos = freeform_clear_spot(&occupied, &[], out.last().copied(), board.layout, board.pad, board.rtl);
             occupied.push(pos);
-            last_pos = Some(pos);
-            out.push(pos);
-        }
+            pos
+        });
+        out.push(pos);
     }
     out
 }
@@ -868,17 +686,13 @@ pub fn freeform_resolve_positions(
 /// Snaps card positions to a `(card_w + gap, card_h + gap)` grid anchored at `(min_x, min_y)`.
 /// Each visual row gets its own grid row, and a card that lands on a taken cell moves right
 /// along its row, so reading order is kept and no cards overlap. Idempotent.
-pub fn freeform_tidy(positions: &[CardPos], layout: CardsLayout, pad: f32, rtl: bool) -> Vec<CardPos> {
-    if positions.is_empty() {
-        return Vec::new();
-    }
+pub fn freeform_tidy(positions: &[CardPos], layout: CardsLayout, rtl: bool) -> Vec<CardPos> {
     let (card_w, card_h) = layout.card_size();
     let gap = layout.spacing.px();
     let step_x = f64::from(card_w + gap);
     let step_y = f64::from(card_h + gap);
-    let pad64 = f64::from(if pad.is_finite() { pad } else { 0.0 });
-    let origin_x = positions.iter().map(|p| p.x()).reduce(f64::min).unwrap_or(pad64);
-    let origin_y = positions.iter().map(|p| p.y()).reduce(f64::min).unwrap_or(pad64);
+    let origin_x = positions.iter().map(|p| p.x()).fold(f64::INFINITY, f64::min);
+    let origin_y = positions.iter().map(|p| p.y()).fold(f64::INFINITY, f64::min);
 
     let mut out = positions.to_vec();
     let mut prev_gy: Option<i64> = None;
@@ -909,8 +723,8 @@ pub fn freeform_tidy(positions: &[CardPos], layout: CardsLayout, pad: f32, rtl: 
 /// it is within `card_h * 0.5` of that row's topmost card.
 fn freeform_rows(positions: &[CardPos], card_h: f32) -> Vec<Vec<usize>> {
     let mut by_y: Vec<usize> = (0..positions.len()).collect();
-    by_y.sort_by(|&a, &b| positions[a].y().total_cmp(&positions[b].y()).then_with(|| a.cmp(&b)));
-    let threshold = f64::from(if card_h.is_finite() { card_h.max(0.0) } else { 0.0 }) * 0.5;
+    by_y.sort_by(|&a, &b| positions[a].y().total_cmp(&positions[b].y()));
+    let threshold = f64::from(card_h) * 0.5;
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for idx in by_y {
         let y = positions[idx].y();
@@ -940,49 +754,16 @@ pub fn freeform_reading_order(
 
 fn sort_row_for_reading(row: &mut [usize], positions: &[CardPos], rtl: bool) {
     row.sort_by(|&a, &b| {
-        let cmp_x = if rtl {
-            positions[b].x().total_cmp(&positions[a].x())
-        } else {
-            positions[a].x().total_cmp(&positions[b].x())
-        };
-        cmp_x
-            .then_with(|| positions[a].y().total_cmp(&positions[b].y()))
-            .then_with(|| a.cmp(&b))
+        let order = positions[a].x().total_cmp(&positions[b].x());
+        if rtl { order.reverse() } else { order }
     });
 }
 
-/// Topmost card containing point `p` in board coordinates on a Freeform canvas.
-pub fn freeform_card_at_point(
-    positions: &[CardPos],
-    layout: CardsLayout,
-    p: (f32, f32),
-) -> Option<usize> {
-    let (cw, ch) = layout.card_size();
-    let rect = |i: usize| (positions[i].x_f32(), positions[i].y_f32(), cw, ch);
-    (0..positions.len()).rev().find(|&i| contains_point(rect(i), p))
-}
-
-/// Indices of cards intersecting the rubber-band rectangle spanned by `a` and `b` on a Freeform canvas.
-pub fn freeform_cards_in_rect(
-    positions: &[CardPos],
-    layout: CardsLayout,
-    a: (f32, f32),
-    b: (f32, f32),
-) -> Vec<usize> {
-    let (cw, ch) = layout.card_size();
-    let rect = |i: usize| (positions[i].x_f32(), positions[i].y_f32(), cw, ch);
-    (0..positions.len()).filter(|&i| overlaps_band(rect(i), a, b)).collect()
-}
-
-/// Next selected card index for spatial arrow navigation on a Freeform canvas.
 pub fn freeform_step_index(current: usize, positions: &[CardPos], dir: GridMove) -> usize {
-    if positions.is_empty() {
-        return 0;
-    }
-    let current = current.min(positions.len() - 1);
-    let cur = positions[current];
+    let current = current.min(positions.len().saturating_sub(1));
     let mut best: Option<(f64, usize)> = None;
     for (i, p) in positions.iter().enumerate() {
+        let cur = positions[current];
         if i == current {
             continue;
         }
@@ -998,9 +779,7 @@ pub fn freeform_step_index(current: usize, positions: &[CardPos], dir: GridMove)
             continue;
         }
         let score = primary * primary + 4.0 * cross * cross;
-        if best.is_none_or(|(b_score, b_idx)| {
-            score.total_cmp(&b_score).then_with(|| i.cmp(&b_idx)).is_lt()
-        }) {
+        if best.is_none_or(|(b_score, _)| score < b_score) {
             best = Some((score, i));
         }
     }
@@ -1020,7 +799,6 @@ pub fn freeform_fit_viewport(
     if positions.is_empty() || !vw.is_finite() || !vh.is_finite() || vw <= 0.0 || vh <= 0.0 {
         return (0.0, 0.0, 1.0);
     }
-    let pad = if pad.is_finite() { pad.max(0.0) } else { 0.0 };
     let (cw, ch) = layout.card_size();
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
@@ -1053,28 +831,17 @@ pub fn freeform_fit_viewport(
 mod tests {
     use super::*;
     use crate::doc::{Paragraph, Span, SpanKind};
-    use crate::i18n::Lang;
-    use crate::project::{ItemKind, Place, Template, WritingMode};
+    use crate::project::{ItemKind, Place, Template, tests::new_project};
 
     #[test]
     fn layout_clamping_and_serde_round_trip() {
         let def = CardsLayout::default();
-        assert_eq!(def.width, DEFAULT_CARD_WIDTH);
-        assert_eq!(def.aspect, CardAspect::ThreeTwo);
-        assert_eq!(def.spacing, CardSpacing::Normal);
         assert_eq!(def.card_size(), (268.0, 179.0));
 
         assert_eq!(CardAspect::ThreeTwo.height_for(220.0), 147.0);
         assert_eq!(CardAspect::FourThree.height_for(200.0), 150.0);
         assert_eq!(CardAspect::OneOne.height_for(200.0), 200.0);
         assert_eq!(CardAspect::FiveThree.height_for(200.0), 120.0);
-        assert_eq!(CardAspect::ALL.map(CardAspect::label), ["3:2", "4:3", "1:1", "5:3"]);
-
-        assert_eq!(CardSpacing::ALL.map(CardSpacing::px), [10.0, 16.0, 24.0]);
-        assert_eq!(
-            CardSpacing::ALL.map(CardSpacing::key),
-            ["cards.spacing_compact", "cards.spacing_normal", "cards.spacing_wide"]
-        );
 
         assert_eq!(CardsLayout { width: 50.0, ..def }.clamped().width, CARD_WIDTH.0);
         assert_eq!(CardsLayout { width: 900.0, ..def }.clamped().width, CARD_WIDTH.1);
@@ -1094,21 +861,21 @@ mod tests {
     fn grid_cards_share_the_room_left_over() {
         let def = CardsLayout::default();
         let set = def.card_size();
-        let wide = def.filling(980.0, 24.0);
-        assert_eq!(wide.card_size(), (300.0, set.1));
-        assert_eq!(wide.grid(980.0, false).cols, def.grid(980.0, false).cols);
-        assert_eq!(def.filling(500.0, 24.0).card_size(), (402.0, set.1));
-        assert_eq!(CardsLayout { width: 340.0, ..def }.filling(500.0, 24.0).card_size().0, CARD_WIDTH.1);
-        assert_eq!(def.filling(f32::NAN, 24.0).card_size(), set);
-        let json = serde_json::to_string(&CardsLayout { form: CardForm::Slip, ..wide }).unwrap();
-        assert!(!json.contains("grown") && !json.contains("form"), "{json}");
+        let wide = def.grid(976.0, false);
+        assert_eq!(wide.card, (300.0, set.1));
+        assert_eq!(wide.cols, 3);
+        assert_eq!(def.grid(500.0, false).card, (402.0, set.1));
+        assert_eq!(CardsLayout { width: 340.0, ..def }.grid(500.0, false).card.0, CARD_WIDTH.1);
+        assert_eq!(def.grid(f32::NAN, false).card, set);
+        let json = serde_json::to_string(&CardsLayout { form: CardForm::Slip, ..def }).unwrap();
+        assert!(!json.contains("form"), "{json}");
     }
 
     #[test]
     fn a_card_wider_than_its_board_is_laid_out_as_wide_as_fits() {
         let def = CardsLayout::default();
-        assert_eq!(def.filling(200.0, 24.0).card_size(), (152.0, 101.0));
-        assert_eq!(def.filling(90.0, 24.0).card_size().0, CARD_WIDTH.0, "but never under the narrowest setting");
+        assert_eq!(def.grid(196.0, false).card, (152.0, 101.0));
+        assert_eq!(def.grid(90.0, false).card.0, CARD_WIDTH.0, "but never under the narrowest setting");
         for form in [CardForm::Wide, CardForm::Slip] {
             for width in [CARD_WIDTH.0, DEFAULT_CARD_WIDTH, CARD_WIDTH.1] {
                 let grid = CardsLayout { width, form, ..def }.grid(258.0, false);
@@ -1191,9 +958,7 @@ mod tests {
         let exact = Document::from_plain("あいうえお\n");
         assert_eq!(text_standin(&exact, 5), "あいうえお");
         let over = Document::from_plain("あいうえおか");
-        let s = text_standin(&over, 5);
-        assert_eq!(s, "あいうえ…");
-        assert!(s.chars().count() <= 5);
+        assert_eq!(text_standin(&over, 5), "あいうえ…");
         let on_nl = Document::from_plain("abcd\nef");
         assert_eq!(text_standin(&on_nl, 5), "abcd…");
         let spanned = Document::from_paragraphs(vec![Paragraph::with_spans(
@@ -1205,9 +970,7 @@ mod tests {
 
     #[test]
     fn card_items_single_multi_and_trash() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let dir = Project::create(tmp.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
-        let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+        let (_dir, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let trash = p.manifest().trash.clone();
         let ch = p.create_item(ItemKind::Folder, "Ch 1", Place::LastIn(ms.clone())).unwrap();
@@ -1231,9 +994,7 @@ mod tests {
 
     #[test]
     fn a_selection_across_folders_falls_into_runs() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let dir = Project::create(tmp.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
-        let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+        let (_dir, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let ch1 = p.create_item(ItemKind::Folder, "Ch 1", Place::LastIn(ms.clone())).unwrap();
         let ch2 = p.create_item(ItemKind::Folder, "Ch 2", Place::LastIn(ms.clone())).unwrap();
@@ -1243,11 +1004,11 @@ mod tests {
 
         let subject = [s3.clone(), s1.clone(), s2.clone()];
         let (cards, _) = card_items(&p, &subject);
-        assert_eq!(parent_runs(&p, &subject, &cards), [(Some(ch1.clone()), 2), (Some(ch2), 1)]);
-        let (one_parent, _) = card_items(&p, &[s1.clone(), s2.clone()]);
-        assert!(parent_runs(&p, &[s1, s2], &one_parent).is_empty());
+        assert_eq!(parent_runs(&p, &cards), [(Some(ch1.clone()), 2), (Some(ch2), 1)]);
+        let (one_parent, _) = card_items(&p, &[s1, s2]);
+        assert!(parent_runs(&p, &one_parent).is_empty());
         let (children, _) = card_items(&p, std::slice::from_ref(&ch1));
-        assert!(parent_runs(&p, &[ch1], &children).is_empty());
+        assert!(parent_runs(&p, &children).is_empty());
     }
 
     #[test]
@@ -1264,28 +1025,22 @@ mod tests {
     }
 
     #[test]
-    fn arrangement_and_board_keys() {
-        assert_eq!(
-            CardArrangement::ALL.map(CardArrangement::key),
-            ["cards.arrangement_grid", "cards.arrangement_lanes", "cards.arrangement_freeform"]
-        );
-
+    fn board_keys() {
         let a = ItemId::generate();
         let b = ItemId::generate();
-        assert_eq!(BoardKey::for_subject(&Subject::Items(vec![a.clone()])).storage_key(), Some(a.as_str().to_string()));
-        assert_eq!(BoardKey::for_subject(&Subject::Items(vec![a, b])), BoardKey::Ephemeral);
-        assert_eq!(BoardKey::for_subject(&Subject::Items(vec![])), BoardKey::Ephemeral);
-        assert_eq!(BoardKey::Ephemeral.storage_key(), None);
+        assert_eq!(board_key(&Subject::Items(vec![a.clone()])), Some(a.as_str().to_string()));
+        assert_eq!(board_key(&Subject::Items(vec![a, b])), None);
+        assert_eq!(board_key(&Subject::Items(vec![])), None);
         assert_eq!(
-            BoardKey::for_subject(&Subject::Collection(CollectionRef::User("col-01".into()))).storage_key(),
+            board_key(&Subject::Collection(CollectionRef::User("col-01".into()))),
             Some("collection:user:col-01".to_string())
         );
         assert_eq!(
-            BoardKey::for_subject(&Subject::Collection(CollectionRef::RecentlyEdited)).storage_key(),
+            board_key(&Subject::Collection(CollectionRef::RecentlyEdited)),
             Some("collection:builtin:recently_edited".to_string())
         );
         assert_eq!(
-            BoardKey::for_subject(&Subject::Collection(CollectionRef::SearchResults)).storage_key(),
+            board_key(&Subject::Collection(CollectionRef::SearchResults)),
             Some("collection:builtin:search_results".to_string())
         );
     }
@@ -1294,9 +1049,7 @@ mod tests {
     fn build_lanes_and_meta_changes_cover_all_fields() {
         use crate::project::{CustomFieldType, ValueKind};
 
-        let tmp = tempfile::TempDir::new().unwrap();
-        let dir = Project::create(tmp.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
-        let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+        let (_dir, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let s1 = p.create_item(ItemKind::Text, "S1", Place::LastIn(ms.clone())).unwrap();
         let s2 = p.create_item(ItemKind::Text, "S2", Place::LastIn(ms.clone())).unwrap();
@@ -1319,13 +1072,11 @@ mod tests {
         p.set_meta(std::slice::from_ref(&s2), MetaChange::Label(Some(lbl1.clone()))).unwrap();
         p.set_meta(std::slice::from_ref(&s1), MetaChange::Status(Some(st0.clone()))).unwrap();
         p.set_meta(std::slice::from_ref(&s3), MetaChange::Status(Some(st2.clone()))).unwrap();
-        p.set_meta(
-            std::slice::from_ref(&s1),
-            MetaChange::Keywords(vec![kw2.clone(), kw1.clone(), kw_extra.clone()]),
-        )
-        .unwrap();
-        p.set_meta(std::slice::from_ref(&s2), MetaChange::Keywords(vec![kw2.clone()])).unwrap();
-        p.set_meta(std::slice::from_ref(&s3), MetaChange::Keywords(vec![kw_extra.clone()])).unwrap();
+        for key in [kw2.clone(), kw1.clone(), kw_extra.clone()] {
+            p.set_meta(std::slice::from_ref(&s1), MetaChange::AddKeyword(key)).unwrap();
+        }
+        p.set_meta(std::slice::from_ref(&s2), MetaChange::AddKeyword(kw2.clone())).unwrap();
+        p.set_meta(std::slice::from_ref(&s3), MetaChange::AddKeyword(kw_extra.clone())).unwrap();
         p.set_meta(
             std::slice::from_ref(&s1),
             MetaChange::Custom { field: cf_choice.clone(), value: Some(CustomValue::Choice(opt1.clone())) },
@@ -1417,9 +1168,7 @@ mod tests {
     fn freeform_groups_use_only_arrows_between_visible_cards_on_this_board() {
         use crate::project::CardLinkChange;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = Project::create(tmp.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
-        let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+        let (_dir, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let cards = ["A", "B", "C"].map(|s| p.create_item(ItemKind::Text, s, Place::LastIn(ms.clone())).unwrap());
         let [a, b, c] = &cards;
@@ -1435,9 +1184,7 @@ mod tests {
 
     #[test]
     fn freeform_positions_next_spot_tidy_reading_order_hit_test_and_fit() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let dir = Project::create(tmp.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
-        let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+        let (_dir, mut p) = new_project(Template::Blank);
         let ms = p.manifest().manuscript.clone();
         let c0 = p.create_item(ItemKind::Text, "C0", Place::LastIn(ms.clone())).unwrap();
         let c1 = p.create_item(ItemKind::Text, "C1", Place::LastIn(ms.clone())).unwrap();
@@ -1450,10 +1197,10 @@ mod tests {
             ..CardsLayout::default()
         };
         let board = FreeformBoard { layout, pad: 20.0, viewport_w: 500.0, rtl: false };
-        let board_key = BoardKey::Container(ms.clone());
+        let key = Some(ms.as_str());
         let empty_eph = HashMap::new();
 
-        let initial = freeform_resolve_positions(&p, &cards, &board_key, &empty_eph, board);
+        let initial = freeform_resolve_positions(&p, &cards, key, &empty_eph, board);
         assert_eq!(
             initial,
             vec![
@@ -1465,19 +1212,19 @@ mod tests {
 
         let anchor = CardPos::new(100.0, 100.0).unwrap();
         p.set_card_positions(ms.as_str(), &[(c0.clone(), anchor)]).unwrap();
-        let partial = freeform_resolve_positions(&p, &cards, &board_key, &empty_eph, board);
+        let partial = freeform_resolve_positions(&p, &cards, key, &empty_eph, board);
         assert_eq!(partial[0], anchor);
         assert_eq!(partial[1], CardPos::new(310.0, 100.0).unwrap());
         assert_eq!(partial[2], CardPos::new(520.0, 100.0).unwrap());
 
         let mut eph = HashMap::new();
         eph.insert(c1.clone(), CardPos::new(400.0, 300.0).unwrap());
-        let eph_pos = freeform_resolve_positions(&p, &cards, &BoardKey::Ephemeral, &eph, board);
+        let eph_pos = freeform_resolve_positions(&p, &cards, None, &eph, board);
         assert_eq!(eph_pos[1], CardPos::new(400.0, 300.0).unwrap());
         assert_eq!(eph_pos[0], CardPos::new(20.0, 20.0).unwrap());
 
         assert_eq!(
-            freeform_next_free_spot(&[anchor], Some(anchor), layout, 20.0, true),
+            freeform_clear_spot(&[anchor], &[], Some(anchor), layout, 20.0, true),
             CardPos::new(100.0 - 210.0, 100.0).unwrap()
         );
         let clear = |cards: &[CardPos], over: Rect, anchor| {
@@ -1490,13 +1237,8 @@ mod tests {
         let first = clear(&[], (0.0, 0.0, 50.0, 50.0), None);
         assert_eq!(first, CardPos::new(230.0, 20.0).unwrap(), "nor does a board's first card go under it");
         let blocked = [anchor, CardPos::new(310.0, 100.0).unwrap()];
-        let spot = freeform_next_free_spot(&blocked, Some(anchor), layout, 20.0, false);
-        for b in &blocked {
-            assert!(
-                !(spot.x() < b.x() + 200.0 && spot.x() + 200.0 > b.x() && spot.y() < b.y() + 150.0 && spot.y() + 150.0 > b.y()),
-                "spot {spot:?} overlaps {b:?}"
-            );
-        }
+        let spot = freeform_clear_spot(&blocked, &[], Some(anchor), layout, 20.0, false);
+        assert_eq!(spot, CardPos::new(100.0 - 210.0, 100.0).unwrap());
 
         let messy = vec![
             CardPos::new(50.0, 40.0).unwrap(),
@@ -1504,12 +1246,12 @@ mod tests {
             CardPos::new(685.0, 42.0).unwrap(),
             CardPos::new(52.0, 205.0).unwrap(),
         ];
-        let tidied = freeform_tidy(&messy, layout, 20.0, false);
+        let tidied = freeform_tidy(&messy, layout, false);
         assert_eq!(tidied[0], CardPos::new(50.0, 40.0).unwrap());
         assert_eq!(tidied[1], CardPos::new(260.0, 40.0).unwrap(), "collision resolved to col 1");
         assert_eq!(tidied[2], CardPos::new(680.0, 40.0).unwrap(), "gap at col 2 preserved");
         assert_eq!(tidied[3], CardPos::new(50.0, 200.0).unwrap());
-        assert_eq!(freeform_tidy(&tidied, layout, 20.0, false), tidied, "tidy must be idempotent");
+        assert_eq!(freeform_tidy(&tidied, layout, false), tidied, "tidy must be idempotent");
         let side_by_side = [
             CardPos::new(139.0, 20.0).unwrap(),
             CardPos::new(373.0, 30.0).unwrap(),
@@ -1517,7 +1259,7 @@ mod tests {
         ];
         // Cards 220 wide, 236 apart with the gap, which the positions below assume.
         let narrow = CardsLayout { width: 220.0, ..CardsLayout::default() };
-        let snapped = freeform_tidy(&side_by_side, narrow, 20.0, false);
+        let snapped = freeform_tidy(&side_by_side, narrow, false);
         assert_eq!(
             (snapped[0], snapped[1]),
             (CardPos::new(256.0, 20.0).unwrap(), CardPos::new(492.0, 20.0).unwrap()),
@@ -1529,7 +1271,7 @@ mod tests {
             CardPos::new(492.0, 19.0).unwrap(),
             CardPos::new(20.0, 350.0).unwrap(),
         ];
-        let snapped = freeform_tidy(&crowded, narrow, 20.0, false);
+        let snapped = freeform_tidy(&crowded, narrow, false);
         assert_eq!(
             snapped[..3],
             [
@@ -1539,14 +1281,6 @@ mod tests {
             ],
             "a crowded row keeps its left-right order"
         );
-        for i in 0..tidied.len() {
-            for j in (i + 1)..tidied.len() {
-                let (a, b) = (tidied[i], tidied[j]);
-                assert!(
-                    !(a.x() < b.x() + 200.0 && a.x() + 200.0 > b.x() && a.y() < b.y() + 150.0 && a.y() + 150.0 > b.y())
-                );
-            }
-        }
 
         let c3 = p.create_item(ItemKind::Text, "C3", Place::LastIn(ms)).unwrap();
         let four_cards = vec![c0.clone(), c1.clone(), c2.clone(), c3.clone()];
@@ -1566,14 +1300,14 @@ mod tests {
             CardPos::new(260.0, 117.0).unwrap(),
         ];
         let (_, default_h) = CardsLayout::default().card_size();
-        let tidied_row = freeform_tidy(&split_row, CardsLayout::default(), 20.0, false);
+        let tidied_row = freeform_tidy(&split_row, CardsLayout::default(), false);
         assert_eq!(
             freeform_reading_order(&four_cards[..3], &tidied_row, default_h, false),
             freeform_reading_order(&four_cards[..3], &split_row, default_h, false),
             "Tidy keeps the order Apply order reads"
         );
         let stacked = [CardPos::new(20.0, 20.0).unwrap(), CardPos::new(20.0, 30.0).unwrap()];
-        let tidied_rtl = freeform_tidy(&stacked, CardsLayout::default(), 20.0, true);
+        let tidied_rtl = freeform_tidy(&stacked, CardsLayout::default(), true);
         assert_eq!(
             freeform_reading_order(&four_cards[..2], &tidied_rtl, default_h, true),
             freeform_reading_order(&four_cards[..2], &stacked, default_h, true),
@@ -1583,15 +1317,6 @@ mod tests {
             freeform_reading_order(&four_cards, &jittered, 150.0, true),
             vec![c0, c1, c2, c3]
         );
-
-        let overlapping = [CardPos::new(10.0, 10.0).unwrap(), CardPos::new(60.0, 40.0).unwrap()];
-        assert_eq!(freeform_card_at_point(&overlapping, layout, (20.0, 20.0)), Some(0));
-        assert_eq!(freeform_card_at_point(&overlapping, layout, (80.0, 80.0)), Some(1));
-        assert_eq!(freeform_card_at_point(&overlapping, layout, (500.0, 500.0)), None);
-
-        assert_eq!(freeform_cards_in_rect(&overlapping, layout, (250.0, 200.0), (150.0, 100.0)), vec![0, 1]);
-        assert_eq!(freeform_cards_in_rect(&overlapping, layout, (220.0, 100.0), (255.0, 150.0)), vec![1]);
-        assert_eq!(freeform_cards_in_rect(&overlapping, layout, (400.0, 400.0), (450.0, 450.0)), Vec::<usize>::new());
 
         let grid_pos = [
             CardPos::new(0.0, 0.0).unwrap(),

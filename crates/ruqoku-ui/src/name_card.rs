@@ -1,4 +1,3 @@
-
 use std::time::{Duration, Instant};
 
 use gpui_kit::accesskit::Live;
@@ -11,16 +10,14 @@ use gpui_kit::{
 
 use ruqoku_core::cards::text_standin;
 use ruqoku_core::comments::{Comment, Kind, Target};
-use ruqoku_core::i18n::{self, Lang};
+use ruqoku_core::i18n::{self, Lang, quoted};
 use ruqoku_core::keymap::Platform;
 use ruqoku_core::links::Reach;
 use ruqoku_core::memos::{self, MemoRef};
 use ruqoku_core::project::{CustomValue, Item, ItemId, Manifest, TextKind, WritingMode, display_title};
-use ruqoku_core::timestamp;
 use ruqoku_editor::{Meant, NameAt, Translate, Typeface, Typeset};
 
 use crate::inspector::paper::{CarriedMemo, Lift, gist, sheet};
-use crate::inspector::quoted;
 use crate::project::ProjectModel;
 use crate::scale::TypeScale;
 use crate::theme::{chrome, parse_hex};
@@ -45,7 +42,6 @@ pub struct PageSummary {
     pub title: String,
     /// How the title reads.
     pub reading: Option<String>,
-    /// The page's other names.
     pub aliases: Vec<String>,
     /// The label's name and its `#RRGGBB` colour.
     pub label: Option<(String, String)>,
@@ -64,7 +60,6 @@ pub struct PageSummary {
 /// What stands for a page's text on its card.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PageText {
-    /// Still being read.
     Loading,
     Synopsis(String),
     /// The page has no synopsis: the first lines of its text.
@@ -87,12 +82,9 @@ impl PageSummary {
             .iter()
             .filter_map(|f| {
                 let value = match item.custom_value(f)? {
-                    CustomValue::Text(s) => s,
                     CustomValue::Number(n) => n.format_grouped(),
-                    CustomValue::Date(d) => timestamp::format_day(d),
                     CustomValue::Checkbox(true) => "✓".to_string(),
-                    CustomValue::Checkbox(false) => return None,
-                    CustomValue::Choice(id) => f.option(&id)?.name.clone(),
+                    value => value.into_text(f)?,
                 };
                 Some((f.name.clone(), value))
             })
@@ -204,7 +196,6 @@ impl NameCard {
         self.band = band;
     }
 
-    /// Whether the card is currently shown on screen.
     pub fn is_shown(&self) -> bool {
         matches!(self.state, State::Shown(_))
     }
@@ -212,22 +203,6 @@ impl NameCard {
     /// Whether the card is shown or waiting to appear.
     pub fn is_active(&self) -> bool {
         !matches!(self.state, State::Hidden)
-    }
-
-    /// What brought the card up and the pages on it, while it is up.
-    pub fn shown(&self) -> Option<(ShownBy, &[PageSummary])> {
-        match &self.state {
-            State::Shown(s) => Some((s.by, &s.pages)),
-            State::Hidden | State::Waiting { .. } => None,
-        }
-    }
-
-    /// Where the link the card is up for points.
-    pub fn link(&self) -> Option<&LinkEnd> {
-        match &self.state {
-            State::Shown(s) => s.link.as_ref(),
-            State::Hidden | State::Waiting { .. } => None,
-        }
     }
 
     /// The pointer came to rest on `at`, an underlined link or name, or
@@ -361,16 +336,11 @@ impl NameCard {
                 card.close(cx);
             }));
         let state = match note.kind {
-            Kind::Foreshadowing { paid_off: true } => Some(lang.t("inspector.paid_off_badge")),
+            Kind::Foreshadowing { paid_off: true } => Some(lang.t("inspector.comments_paid_off")),
             Kind::Foreshadowing { paid_off: false } => Some(lang.t("inspector.foreshadowing_open")),
             _ => None,
         };
-        let kind = match note.kind {
-            Kind::Foreshadowing { .. } => lang.t("comment.kind_foreshadowing"),
-            Kind::Revision { .. } => lang.t("comment.kind_revision"),
-            Kind::Link(_) => lang.t("inspector.link"),
-            Kind::Illustration(_) => lang.t("illustration.kind"),
-        };
+        let kind = lang.t(note.kind.label_key());
         let place = [Some(kind), state, Some(end.title.clone())].into_iter().flatten().collect::<Vec<_>>().join("　");
         let body = (!note.body.is_empty()).then(|| say("body", note.body.clone()).ui_body().line_clamp(6));
         Some(
@@ -402,24 +372,19 @@ impl NameCard {
             .map(|s| {
                 let id = &s.page;
                 let (synopsis, notes) = (p.plain_file(id, TextKind::Synopsis), p.plain_file(id, TextKind::Notes));
-                let (open, body) = match (p.is_document(id), m.open_doc(id)) {
-                    (false, _) => (None, None),
-                    (true, Some(doc)) => (Some(text_standin(doc.read(cx).doc(), OPENING_CHARS)), None),
-                    (true, None) => (None, Some(p.body_file(id))),
-                };
-                (id.clone(), synopsis, notes, open, body)
+                let body = p.is_document(id).then(|| m.text_now(id, cx));
+                (id.clone(), synopsis, notes, body)
             })
             .collect();
         let read = cx.background_spawn(async move {
             jobs.into_iter()
-                .map(|(id, synopsis, notes, open, body)| {
+                .map(|(id, synopsis, notes, body)| {
                     let memos = memos_in(&notes.read().unwrap_or_default(), lang);
                     let synopsis = synopsis.read().unwrap_or_default();
                     if !synopsis.trim().is_empty() {
                         return (id, PageText::Synopsis(synopsis.trim().to_string()), memos);
                     }
-                    let opening =
-                        open.or_else(|| body.and_then(|f| f.read().ok()).map(|b| text_standin(&b.doc, OPENING_CHARS)));
+                    let opening = body.and_then(|b| b.read().ok()).map(|doc| text_standin(&doc, OPENING_CHARS));
                     let text = opening.filter(|s| !s.trim().is_empty()).map_or(PageText::None, PageText::Opening);
                     (id, text, memos)
                 })
@@ -486,7 +451,7 @@ impl NameCard {
             let held = if widgets::key_platform(cx) == Platform::Mac { "⌘" } else { "Ctrl" };
             let hint = lang.t_args("name_card.hold", &[("key", held)]);
             let count = (n > 0).then(|| {
-                let count = lang.t_args("name_card.uses", &[("n", &i18n::format_int(n))]);
+                let count = lang.t_args("band.uses_short", &[("n", &i18n::format_int(n))]);
                 div().ui_small().text_color(c.muted).child(count)
             });
             widgets::text_link("trace", lang.t("name_card.on_band"), &c)
@@ -534,7 +499,6 @@ impl NameCard {
                     card.close(cx);
                 }))
         });
-        let slips: Vec<_> = slips.collect();
         Some(div().flex().flex_col().gap(px(6.0)).mt(px(2.0)).mb(px(4.0)).children(slips).into_any_element())
     }
 
@@ -635,10 +599,9 @@ impl Render for NameCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let holder = div().absolute();
         let State::Shown(s) = &self.state else { return holder };
-        let (at, by, link) = (s.at.clone(), s.by, s.link.clone());
-        let pages: Vec<PageSummary> = s.pages.clone();
+        let (at, by, link) = (&s.at, s.by, s.link.as_ref());
         let c = chrome(cx);
-        let label = match (&at, &link) {
+        let label = match (at, link) {
             (_, Some(end)) => {
                 let to = match &end.note {
                     Some(n) => {
@@ -670,11 +633,7 @@ impl Render for NameCard {
             }
         };
         let named = matches!(at, Meant::Name(_));
-        let mut shown = Vec::new();
-        for (i, p) in pages.iter().enumerate() {
-            shown.push(self.page(i, p, named, by, cx).into_any_element());
-        }
-        let link = link.and_then(|end| self.link_part(&end, by, cx));
+        let link = link.and_then(|end| self.link_part(end, by, cx));
         let panel = div()
             .id("name-card")
             .debug_selector(|| "name-card".into())
@@ -693,7 +652,7 @@ impl Render for NameCard {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|card, _, _, cx| card.close(cx)))
             .children(link)
-            .children(shown);
+            .children(s.pages.iter().enumerate().map(|(i, p)| self.page(i, p, named, by, cx)));
         let panel = widgets::lifted(panel, &c);
         holder.child(
             deferred(

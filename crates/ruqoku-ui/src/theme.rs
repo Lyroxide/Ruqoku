@@ -80,28 +80,13 @@ fn dye(t: &mut Theme, c: &Colors) {
     k.border = line;
     k.muted = hsla(c.board);
     k.muted_foreground = ink2;
-    k.sidebar = page;
-    k.sidebar_border = line;
-    k.sidebar_foreground = ink;
-    k.sidebar_accent = hover;
-    k.sidebar_accent_foreground = ink;
     k.title_bar = page;
-    k.title_bar_border = line;
-    k.status_bar = page;
-    k.status_bar_border = line;
     k.window_border = line;
     k.list = page;
     k.list_hover = hover;
     k.list_active = selected;
-    k.list_active_border = hsla(c.accent);
-    k.list_even = page;
-    k.list_head = page;
-    k.table = page;
     k.table_head = page;
     k.table_hover = hover;
-    k.table_active = selected;
-    k.table_active_border = hsla(c.accent);
-    k.table_row_border = hsla(c.line_faint);
     k.popover = raised;
     k.popover_foreground = ink;
     k.input = line;
@@ -145,10 +130,6 @@ fn dye(t: &mut Theme, c: &Colors) {
     k.tab_active = page;
     k.tab_foreground = ink2;
     k.tab_active_foreground = ink;
-    k.group_box = page;
-    k.group_box_foreground = ink;
-    k.skeleton = hover;
-    k.progress_bar = hsla(c.accent);
     k.slider_bar = primary;
     k.scrollbar_thumb = hsla(c.ink3.film(0.55));
     k.scrollbar_thumb_hover = hsla(c.ink3.film(0.8));
@@ -171,15 +152,9 @@ fn selection_ground(c: &Colors) -> Hsla {
     })
 }
 
-/// `top` painted over `under`, as one colour: opaque where `under` is.
+/// `top` painted over the opaque `under`.
 pub fn over(top: Hsla, under: Hsla) -> Hsla {
-    let (t, u) = (top.to_rgb(), under.to_rgb());
-    let a = t.a + u.a * (1.0 - t.a);
-    if a <= 0.0 {
-        return top;
-    }
-    let mix = |x: f32, y: f32| (x * t.a + y * u.a * (1.0 - t.a)) / a;
-    gpui_kit::Rgba { r: mix(t.r, u.r), g: mix(t.g, u.g), b: mix(t.b, u.b), a }.into()
+    under.blend(top)
 }
 
 fn grounds(c: &Colors) -> [Hsla; 5] {
@@ -233,8 +208,6 @@ pub struct Chrome {
     pub spine: Hsla,
     /// A surface raised above the page: a menu, a dialog, a card.
     pub raised: Hsla,
-    pub card: Hsla,
-    pub card_edge: Hsla,
     /// The ground of a field.
     pub well: Hsla,
     /// The recess a segmented control's segments sit in, and the place field.
@@ -253,8 +226,6 @@ pub struct Chrome {
     pub field_edge: Hsla,
     /// The ink line under a side panel's heading and round the page.
     pub edge: Hsla,
-    /// The ruled lines between lines of text.
-    pub rule: Hsla,
 
     /// Films, laid over whatever is under them.
     pub hover: Hsla,
@@ -279,8 +250,6 @@ pub struct Chrome {
     pub success: Hsla,
     pub danger: Hsla,
     pub warning: Hsla,
-    /// The line beside a name.
-    pub name: Hsla,
     pub seal: Hsla,
     pub seal_ink: Hsla,
 
@@ -320,8 +289,6 @@ impl Chrome {
             sidebar: page,
             spine: hsla(c.spine),
             raised,
-            card: raised,
-            card_edge: hsla(c.line),
             well: hsla(c.well),
             track: hsla(c.track),
             thumb: hsla(c.thumb),
@@ -332,7 +299,6 @@ impl Chrome {
             border_faint: hsla(c.line_faint),
             field_edge: hsla(c.line_firm),
             edge: hsla(c.edge),
-            rule: hsla(c.rule),
             hover,
             selected: hsla(c.selected),
             selected_hover: hsla(c.selected_hover),
@@ -348,7 +314,6 @@ impl Chrome {
             success: read(c.success),
             danger: read(c.danger),
             warning: read(c.warning),
-            name: hsla(c.name),
             seal: hsla(c.seal),
             seal_ink: hsla(c.seal_ink),
             memo: hsla(c.memo),

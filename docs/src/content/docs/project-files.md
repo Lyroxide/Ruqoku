@@ -33,7 +33,7 @@ The folders and documents in the tree are the folders and files you see on disk.
 
 Choose **File > Open project** (**Ctrl+O**) and select the folder or `project.toml`. You can also use **Open with** in your file manager to open that file in Ruqoku. Your prose lives in the `.txt` files, not in the project index. Right-click an item and choose **Show in file manager** to go straight to it.
 
-To open several projects together, select more than one in the file picker where supported, or pass their paths on the command line, for example `ruqoku "Book 1" "Book 2/project.toml"`. Each project folder opens in its own window.
+To open several projects together, select more than one in the file picker where supported, or pass their paths on the command line, for example `ruqoku "Book 1" "Book 2/project.toml"`. Each project folder opens in its own window. If `project.toml` cannot be read, check the detail below the message. It can identify a missing `[roots]` entry, an invalid item ID or a path used twice.
 
 ## Names and folders
 
@@ -98,14 +98,16 @@ target_note = "note-2026-12-15_14-30-00.000000Z"
 | `id` | The note's ID, which a link to it names. |
 | `start_para`, `start_off`, `end_para`, `end_off` | Where the phrase starts and ends: the paragraph, counted from 0, and the offset in it, in bytes of UTF-8. |
 | `quote` | The phrase, shortened if it is long. When the text changes outside Ruqoku, the note finds its phrase again by it. |
-| `body` | The note's text or an illustration's alternative text. A link has none. |
+| `body` | The note's text or an illustration's alternative text. A link has `body = ""`. |
 | `created` | When the note was made. |
-| `kind` | `"foreshadowing"`, `"link"` or `"illustration"`. A revision note has no `kind`. |
+| `kind` | `"revision"`, `"foreshadowing"`, `"link"` or `"illustration"`. |
 | `resolved` | `true` once a revision note is resolved or a foreshadowing note paid off. Left out otherwise. |
 | `target` | The ID of a link's document or an illustration's image item. |
 | `target_note` | The ID of the foreshadowing note a link points at, in that document. A link to a whole document has none. |
 
-A note of a kind Ruqoku doesn't know, or a link without a `target`, reads as a revision note. Ruqoku keeps a note's keys it doesn't know when it rewrites the file.
+Every note needs a `kind`, a `quote` and a `body`, even when the text is empty. Links and illustrations also need a `target`. If a required key is missing or the kind is unknown, the **Comments** tab reports that it can't read the file. Ruqoku keeps extra keys when it rewrites a note.
+
+If `comments.toml` becomes unreadable while the document is open, the warning appears above the last notes Ruqoku could read. Once you repair the file, Ruqoku reloads the notes unless you have edits of your own to resolve.
 
 ## Text notation
 
@@ -142,9 +144,9 @@ Before Ruqoku replaces a file that isn't valid UTF-8, it copies the original to 
 | `data/attachments/<key>/` | An item's `synopsis.txt`, `notes.txt`, `comments.toml`, snapshots and offline web pages (`page.html` and `assets/`). The key is the item's `id` in `project.toml`. Empty notes and synopses have no file. |
 | `data/memo-images/` | Pictures used in memos, the cover and the editor backdrop. |
 | `data/history/` | One writing history file per month. |
-| `data/layouts.json` | [Pane layouts](../panes/) saved by name in this project, including separate windows, independent of the last session. |
-| `originals/` | Text files that weren't valid UTF-8, as they were before Ruqoku rewrote them. A number is added when a name is taken. These copies aren't included in scheduled backups. You can delete them once you've checked the rewritten text. |
-| `workspace.json` | The last session's windows, panes, carets, expanded folders, inspector, import and export settings, [proofreading options and lists](../proofreading/), and which memos lie on the page or are tucked into the band. The memos' own text stays in `notes.txt`. |
+| `data/layouts.json` | [Pane layouts](../panes/) saved by name, independent of the last session. Each layout includes the side panel's top-level folder (`tree_root`) and any separate windows. |
+| `originals/` | Originals of files converted to UTF-8, and copies set aside during recovery or conflict resolution. A number is added when a name is taken. These copies aren't included in scheduled backups. You can delete them once you've checked the rewritten text. |
+| `workspace.json` | The last session's windows, panes, carets, expanded folders, inspector, import and export settings, [proofreading options and lists](../proofreading/), and which memos lie on the page or are tucked into the band. The memos' own text stays in `notes.txt`. Each saved caret includes its scroll position, and each outline column needs both a width and a visibility setting. |
 | `lock`, `journal/` and `recovery/` | The open-project lock, unfinished operations and text saved after a crash. See [Saving and recovery](../saving/). |
 | `files.json` and `cache/` | Local file information for detecting renames and cached thumbnails. |
 
@@ -154,15 +156,15 @@ In `notes.txt`, a line reading `<!-- memo -->` between blank lines separates mem
 
 - **Automatic ZIP backups** include `project.toml`, the tree folders, `.ruqoku/data/` and `.gitignore` when present. They omit temporary files, local window state, Git history and unrelated files at the top level. To make a manual copy, close the project and copy the whole folder, including hidden files.
 - **Sync** the visible folders, `project.toml` and `.ruqoku/data/` together. Close the project and let syncing finish before opening it on another computer. Archives made on a Mac and some network drives store the voicing mark of a kana such as が separately in file names. Ruqoku still matches those files to their notes and places in the tree.
-- **Git:** The supplied `.gitignore` leaves out local state but keeps `.ruqoku/data/`. If you have your own ignore rules, check that this folder is included. Ruqoku waits for Git to finish before reloading changes.
+- **Git:** The supplied `.gitignore` leaves out local state but keeps `.ruqoku/data/`. If you have your own ignore rules, check that this folder is included. Ruqoku waits for active Git locks before reloading changes. It ignores locks untouched for a minute.
 
-The inspector, outline and collections use the item's own modification time and the times of its body, synopsis and notes. Copying files without preserving timestamps may make them look recently edited.
+The inspector, outline and collections use the item's own modification time and the times of its body, synopsis and notes. Times are shown with the local clock offset for that date, including daylight saving time. Copying files without preserving timestamps may make them look recently edited.
 
 ## Edit files by hand
 
 You can edit the UTF-8 files in another editor. Ruqoku checks for changes after a second of quiet, and again when you open the project. If both editors changed the same text, you choose which version to keep.
 
-New folders and `.txt` files inside the tree appear automatically. PDFs and supported pictures outside **Manuscript** can also appear this way. A folder containing only unrelated files, such as `references.md`, stays outside the tree, as do files next to `project.toml`. Ruqoku skips inaccessible folders and does not follow symbolic links or junctions.
+New folders and `.txt` files inside the tree appear automatically. New files found together in a folder follow its existing items in filename order. PDFs and supported pictures outside **Manuscript** can also appear this way. If you move a folder containing known pictures or PDFs into **Manuscript** outside Ruqoku, those items appear under **Recovered** in **Research**. Their files stay where they are until you save the repairs. A folder containing only unrelated files, such as `references.md`, stays outside the tree, as do files next to `project.toml`. Ruqoku skips inaccessible folders and does not follow symbolic links or junctions.
 
 If a document or folder disappears during a sync, it leaves the tree but keeps its entry in `project.toml` with `missing = true`. Return it to the same place to get its notes, snapshots, order and collection memberships back, even if you've closed the project in the meantime. A missing entry is not a backup of the text.
 
@@ -183,6 +185,8 @@ Your settings belong to Ruqoku on each computer, not to a project. None of them 
 - `keymap.toml` holds the shortcuts you changed.
 - `fonts/` holds the fonts you imported.
 - `focus/` holds your focus-mode presets and their backdrop pictures.
-- `recent.json` holds the recent projects on the start screen: each one's title, folder, length and when you last opened it. It also keeps what the covers show without opening the project: when the book was begun, its target, deadline and writing days, the scene you were last in and the last line of that scene. If you had no scene open, it keeps the one before, or else the first scene of the book. **Remove from list** on the start screen removes a project's entry.
+- `recent.json` holds the recent projects on the start screen: each one's title, folder, length and when you last opened it. It also keeps what the covers show without opening the project: when the book was begun, its target, deadline and writing days, the scene you were last in and the last line of that scene. If you had no scene open, it keeps the one before, or else the first scene of the book. **Remove from list** on the start screen removes a project's entry. A folder whose path can't be represented as Unicode appears only for the current session; the other entries are still saved.
+
+Each entry in `recent.json` needs a character count and cover details. Ruqoku skips unreadable entries and keeps the rest. Open a missing project from its folder to put it back on the start screen. The project files aren't affected.
 
 On Linux, `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` take the place of `~/.config` and `~/.local/state` when they are set. The environment variables `RUQOKU_CONFIG_DIR` and `RUQOKU_STATE_DIR` move the two folders anywhere you like. To take your settings to another computer, copy the settings folder. [Fonts](../fonts/) explains what happens to a font that the other computer doesn't have. [Troubleshooting](../troubleshooting/) says where the log is.

@@ -1,7 +1,3 @@
-//! Writing history: the segments a project keeps
-//! in `history/YYYY-MM.jsonl`, and the days, streaks and chart the Writing
-//! history window shows from them.
-
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -176,7 +172,6 @@ pub fn latest(segments: impl IntoIterator<Item = Segment>) -> Vec<Segment> {
     out
 }
 
-/// One day of the history.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DayTotals {
     pub manuscript_net: DualCount,
@@ -290,7 +285,6 @@ impl Bucket {
     }
 }
 
-/// The history by day, built from segments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WritingHistory {
     days: BTreeMap<Day, DayTotals>,

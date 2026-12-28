@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use gpui_kit::component::{Disableable, Icon, IconName};
 use gpui_kit::{
-    Context, Div, ExternalPaths, InteractiveElement, ObjectFit, ParentElement, PathPromptOptions, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Task, div, img, prelude::*, px,
+    Context, Div, ExternalPaths, InteractiveElement, ObjectFit, ParentElement, PathPromptOptions, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Task, Window, div, img, prelude::*, px,
 };
 use ruqoku_core::project::{AssetName, ItemId, ItemKind, NewImage, Project, TextKind, display_title};
 use ruqoku_core::targets::TargetStatus;
@@ -15,7 +15,6 @@ use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use super::{CollectionsEvent, CollectionsPanel};
 use crate::popup::{ContextMenuExt, PopupMenuItem};
-use crate::project::Thumb;
 use crate::scale::{COUNT, TypeScale};
 use crate::theme::{Chrome, chrome, over};
 use crate::widgets::{self, IconButton};
@@ -32,7 +31,7 @@ pub(super) struct Artwork {
     pages: HashMap<ItemId, usize>,
     portraits: HashMap<ItemId, Option<AssetName>>,
     reading: HashMap<ItemId, Task<()>>,
-    thumbnails: HashMap<AssetName, Thumb>,
+    thumbnails: HashMap<AssetName, Option<PathBuf>>,
     importing: Option<Task<()>>,
 }
 
@@ -83,17 +82,10 @@ impl Artwork {
 }
 
 impl CollectionsPanel {
-    fn choose_cover(&mut self, cx: &mut Context<Self>) {
+    fn choose_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = Some(cx.t("collection.choose_cover").into());
-        let files = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = files.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| this.import_cover(path, cx));
-            }
-        })
-        .detach();
+        let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt };
+        widgets::ask_path(options, window, cx, |panel, path, _, cx| panel.import_cover(path, cx));
     }
 
     fn import_cover(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -110,16 +102,14 @@ impl CollectionsPanel {
     }
 
     fn thumbnail(&mut self, name: AssetName, cx: &mut Context<Self>) -> Option<PathBuf> {
-        match self.art.thumbnails.get(&name) {
-            Some(Thumb::Ready(path)) => return Some(path.clone()),
-            Some(_) => return None,
-            None => {}
+        if let Some(path) = self.art.thumbnails.get(&name) {
+            return path.clone();
         }
-        self.art.thumbnails.insert(name.clone(), Thumb::Pending);
+        self.art.thumbnails.insert(name.clone(), None);
         let source = self.project.read(cx).project().memo_image(&name);
         let read = cx.background_spawn(async move { source.thumbnail(256) });
         cx.spawn(async move |this, cx| {
-            let thumb = read.await.map(Thumb::Ready).unwrap_or_else(Thumb::Failed);
+            let thumb = read.await.ok();
             let _ = this.update(cx, |this, cx| {
                 this.art.thumbnails.insert(name, thumb);
                 cx.notify();
@@ -185,7 +175,7 @@ impl CollectionsPanel {
                         .h(px(COVER.1 - 2.0 * COVER_ROOM)),
                 ),
             })
-            .on_click(cx.listener(|this, _, _, cx| this.choose_cover(cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.choose_cover(window, cx)))
             .drag_over::<ExternalPaths>(move |d, _, _, cx| d.border_color(chrome(cx).accent_text))
             .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
                 if let Some(path) = files.paths().first() {
@@ -195,8 +185,8 @@ impl CollectionsPanel {
             .context_menu(move |menu, _, _| {
                 let choose = weak.clone();
                 let clear = weak.clone();
-                menu.item(PopupMenuItem::new(lang.t("collection.choose_cover")).on_click(move |_, _, cx| {
-                    let _ = choose.update(cx, |this, cx| this.choose_cover(cx));
+                menu.item(PopupMenuItem::new(lang.t("collection.choose_cover")).on_click(move |_, window, cx| {
+                    let _ = choose.update(cx, |this, cx| this.choose_cover(window, cx));
                 }))
                 .item(
                     PopupMenuItem::new(lang.t("collection.remove_cover")).disabled(cover.is_none()).on_click(
@@ -282,7 +272,6 @@ impl CollectionsPanel {
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(CollectionsEvent::Reveal(id.clone()))));
             let Some(people) = people else {
                 let row = row
-                    .when(item.kind != ItemKind::Root, |d| d.pl_5())
                     .child(Icon::new(icon).size(px(17.0)).flex_none().text_color(c.muted))
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .child(widgets::count_badge(p.children(folder).len(), c));

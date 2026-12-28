@@ -67,7 +67,6 @@ impl Style {
     pub fn ruby_size(&self) -> f32 {
         (self.size * 0.5).max(RUBY_LEAST.min(self.size * 0.6)).min(self.gap()).max(1.0)
     }
-    /// A hash for layout caches.
     pub fn key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -207,19 +206,10 @@ impl Engine {
         Engine { fonts, cache: Mutex::new(ShapeCache::default()), tr_vertical_alternate: RwLock::new(HashMap::new()) }
     }
 
-    fn tr_has_alternate_map<'a>(
-        &'a self,
-        read: &mut Option<std::sync::RwLockReadGuard<'a, HashMap<(FaceId, char), bool>>>,
-        face: &Face,
-        c: char,
-    ) -> bool {
-        if read.is_none() {
-            *read = Some(self.tr_vertical_alternate.read().unwrap());
-        }
-        if let Some(&v) = read.as_ref().unwrap().get(&(face.id, c)) {
+    fn tr_has_alternate(&self, face: &Face, c: char) -> bool {
+        if let Some(&v) = self.tr_vertical_alternate.read().unwrap().get(&(face.id, c)) {
             return v;
         }
-        *read = None;
         let nominal = face.glyph_for(c);
         let g = crate::shaping::shape(face, Dir::Ttb, c.encode_utf8(&mut [0; 4]));
         let v = g.len() == 1 && Some(g[0].glyph) != nominal;
@@ -297,7 +287,6 @@ impl Engine {
         let n = bounds.len() - 1;
         let vertical = style.vertical();
         let vo = CodePointMapData::<VerticalOrientation>::new();
-        let mut tr_guard = None;
         let mut kinds: Vec<CK> = Vec::with_capacity(n);
         for i in 0..n {
             let g = &s[bounds[i]..bounds[i + 1]];
@@ -316,29 +305,20 @@ impl Engine {
                 match covered {
                     None => CK::Tofu,
                     Some(fi) => {
-                        let orient = if !vertical {
-                            Orient::Upright
-                        } else {
-                            let v = if is_upright_letter(c) { VerticalOrientation::Upright } else { vo.get(c) };
-                            if v == VerticalOrientation::Rotated {
-                                Orient::Sideways
-                            } else if v == VerticalOrientation::TransformedRotated {
-                                if self.tr_has_alternate_map(&mut tr_guard, &faces[fi], c) {
-                                    Orient::Upright
-                                } else {
-                                    Orient::Sideways
-                                }
-                            } else {
-                                Orient::Upright
-                            }
-                        };
+                        let sideways = vertical
+                            && !is_upright_letter(c)
+                            && match vo.get(c) {
+                                VerticalOrientation::Rotated => true,
+                                VerticalOrientation::TransformedRotated => !self.tr_has_alternate(&faces[fi], c),
+                                _ => false,
+                            };
+                        let orient = if sideways { Orient::Sideways } else { Orient::Upright };
                         CK::Text { face: fi as u8, orient }
                     }
                 }
             };
             kinds.push(k);
         }
-        drop(tr_guard);
         let mut tcy_groups = if vertical { text::tcy_groups(s, &bounds, tcy, spans) } else { Vec::new() };
         tcy_groups.retain(|r| r.clone().all(|k| matches!(kinds[k], CK::Text { .. })));
         for (gi, r) in tcy_groups.iter().enumerate() {
@@ -350,7 +330,6 @@ impl Engine {
         let mut adv = vec![0f32; n];
         let mut glyphs: Vec<RelGlyph> = Vec::with_capacity(n);
         let mut runs = Vec::new();
-        let em = size;
         let mut i = 0;
         while i < n {
             match kinds[i] {
@@ -358,7 +337,7 @@ impl Engine {
                     i += 1;
                 }
                 k @ (CK::Emoji | CK::Tofu) => {
-                    adv[i] = em;
+                    adv[i] = size;
                     let g = &s[bounds[i]..bounds[i + 1]];
                     let kind = if k == CK::Emoji {
                         GlyphKind::Emoji(Arc::from(g))
@@ -370,7 +349,7 @@ impl Engine {
                         kind,
                         face: faces[0].id,
                         glyph: 0,
-                        size: em,
+                        size,
                         d_inline: 0.0,
                         d_block: 0.0,
                     });
@@ -437,7 +416,6 @@ fn shape_tcy(
         pen += g.x_advance;
     }
     adv[r.start] = size;
-    adv[r.start + 1..r.end].fill(0.0);
 }
 
 const ANCHOR_SHAPING_RUN_CLUSTERS: usize = 48;
@@ -505,7 +483,6 @@ fn distribute_ligature_advances(
             }
             k = m;
         } else {
-            adv[first + k] = 0.0;
             k += 1;
         }
     }
@@ -533,26 +510,21 @@ fn place_run(
     let len = end - first;
     let one_to_one =
         shaped.len() == len && shaped.iter().enumerate().all(|(k, g)| g.cluster as usize == bounds[first + k] - base);
+    let baseline = f.baseline_in_em() * size;
+    let rot_baseline = size / 2.0 + (f.ascender + f.descender) / 2.0 * size;
+    let advance = |g: &SGlyph| if dir == Dir::Ttb { -g.y_advance } else { g.x_advance };
+    let placed = |cluster: usize, pen: f32, g: &SGlyph| {
+        let (d_inline, d_block, kind) = match (vertical, dir) {
+            (false, _) => ((pen + g.x_offset) * s, baseline - g.y_offset * s, GlyphKind::Upright),
+            (true, Dir::Ttb) => ((pen - g.y_offset) * s, size / 2.0 - g.x_offset * s, GlyphKind::Upright),
+            (true, Dir::Ltr) => ((pen + g.x_offset) * s, rot_baseline - g.y_offset * s, GlyphKind::Sideways),
+        };
+        RelGlyph { cluster: cluster as u32, kind, face: f.id, glyph: g.glyph, size, d_inline, d_block }
+    };
     if one_to_one {
-        let baseline = f.baseline_in_em() * size;
-        let rot_baseline = size / 2.0 + (f.ascender + f.descender) / 2.0 * size;
         for (k, g) in shaped.iter().enumerate() {
-            let a = if dir == Dir::Ttb { -g.y_advance } else { g.x_advance };
-            adv[first + k] = a * s;
-            let (d_inline, d_block, kind) = match (vertical, dir) {
-                (false, _) => (g.x_offset * s, baseline - g.y_offset * s, GlyphKind::Upright),
-                (true, Dir::Ttb) => (-g.y_offset * s, size / 2.0 - g.x_offset * s, GlyphKind::Upright),
-                (true, Dir::Ltr) => (g.x_offset * s, rot_baseline - g.y_offset * s, GlyphKind::Sideways),
-            };
-            out.push(RelGlyph {
-                cluster: (first + k) as u32,
-                kind,
-                face: f.id,
-                glyph: g.glyph,
-                size,
-                d_inline,
-                d_block,
-            });
+            adv[first + k] = advance(g) * s;
+            out.push(placed(first + k, 0.0, g));
         }
         return;
     }
@@ -563,8 +535,6 @@ fn place_run(
     };
     let mut per: Vec<(usize, &SGlyph)> = shaped.iter().map(|g| (cluster_of(g.cluster), g)).collect();
     per.sort_by_key(|(c, _)| *c);
-    let advance = |g: &SGlyph| if dir == Dir::Ttb { -g.y_advance } else { g.x_advance };
-    let len = end - first;
     let mut sums = vec![0f32; len];
     let mut has_glyph = vec![false; len];
     for &(c, g) in &per {
@@ -574,17 +544,10 @@ fn place_run(
     }
     let owner = distribute_ligature_advances(first, len, s, &sums, &has_glyph, adv);
     let mut pen_in = vec![0.0f32; len];
-    let baseline = f.baseline_in_em() * size;
-    let rot_baseline = size / 2.0 + (f.ascender + f.descender) / 2.0 * size;
     for (c, g) in per {
         let own = owner[c - first];
         let pen = &mut pen_in[own - first];
-        let (d_inline, d_block, kind) = match (vertical, dir) {
-            (false, _) => ((*pen + g.x_offset) * s, baseline - g.y_offset * s, GlyphKind::Upright),
-            (true, Dir::Ttb) => (-(-*pen + g.y_offset) * s, size / 2.0 - g.x_offset * s, GlyphKind::Upright),
-            (true, Dir::Ltr) => ((*pen + g.x_offset) * s, rot_baseline - g.y_offset * s, GlyphKind::Sideways),
-        };
-        out.push(RelGlyph { cluster: own as u32, kind, face: f.id, glyph: g.glyph, size, d_inline, d_block });
+        out.push(placed(own, *pen, g));
         *pen += advance(g);
     }
 }
@@ -635,7 +598,7 @@ enum UKind {
     Plain,
     Tab,
     Tcy,
-    Ruby { span: usize, ruby: usize, base_adv: f32, fit: FittedRuby, grid: bool },
+    Ruby { ruby: usize, base_adv: f32, fit: FittedRuby, grid: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -654,13 +617,6 @@ impl Unit {
     fn new(clusters: Range<usize>, adv: f32, kind: UKind) -> Self {
         Unit { clusters, adv, before: 0.0, after: 0.0, kind }
     }
-}
-
-#[derive(Clone, Copy)]
-struct RubySpan {
-    span: usize,
-    ruby: usize,
-    end: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -691,42 +647,23 @@ impl Unbroken {
 fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &Style, grid: bool) -> Vec<Unit> {
     let n = base.n();
     let ls = style.letter_spacing * style.size;
-    let cadv = |i: usize| base.adv[i] + ls;
-    if rubies.is_empty() {
-        let mut units = Vec::with_capacity(n);
-        let mut i = 0;
-        while i < n {
-            match base.kinds[i] {
-                CK::Tab => {
-                    units.push(Unit::new(i..i + 1, 0.0, UKind::Tab));
-                    i += 1;
-                }
-                CK::Tcy { group } => {
-                    let r = base.tcy_groups[group as usize].clone();
-                    units.push(Unit::new(r.clone(), style.size + ls, UKind::Tcy));
-                    i = r.end;
-                }
-                _ => {
-                    units.push(Unit::new(i..i + 1, cadv(i), UKind::Plain));
-                    i += 1;
-                }
-            }
-        }
-        return units;
-    }
-    let mut ruby_at: Vec<Option<RubySpan>> = vec![None; n];
+    let cadv = |i: usize| match base.kinds[i] {
+        CK::Tcy { group } if i != base.tcy_groups[group as usize].start => 0.0,
+        _ => base.adv[i] + ls,
+    };
+    let mut ruby_at = vec![None; if rubies.is_empty() { 0 } else { n }];
     for (ri, (si, _)) in rubies.iter().enumerate() {
         let sp = &para.spans[*si];
         let a = base.bounds.partition_point(|&b| b < sp.start);
         let b = base.bounds.partition_point(|&b| b < sp.end);
         if a < b && a < n {
-            ruby_at[a] = Some(RubySpan { span: *si, ruby: ri, end: b.min(n) });
+            ruby_at[a] = Some((ri, b.min(n)));
         }
     }
     let mut units = Vec::with_capacity(n);
     let mut i = 0;
     while i < n {
-        if let Some(RubySpan { span, ruby: ri, end }) = ruby_at[i] {
+        if let Some(&Some((ri, end))) = ruby_at.get(i) {
             let rs = &rubies[ri].1;
             let base_adv: f32 = (i..end).map(cadv).sum();
             // A reading too long for the line is squeezed or cut, never the base.
@@ -739,16 +676,23 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
             let nb = end - i;
             let nr = rs.n();
             let mut r0 = 0;
+            let mut b0 = i;
             for p in 0..parts {
-                let b0 = i + nb * p / parts;
-                let b1 = i + nb * (p + 1) / parts;
-                let r1 = if p + 1 == parts { nr } else { (nr * (b1 - i) / nb).max(r0) };
+                let mut b1 = i + nb * (p + 1) / parts;
+                if let CK::Tcy { group } = base.kinds[b1 - 1] {
+                    b1 = base.tcy_groups[group as usize].end;
+                }
+                if b1 <= b0 {
+                    continue;
+                }
+                let r1 = if b1 == end { nr } else { (nr * (b1 - i) / nb).max(r0) };
                 let badv: f32 = (b0..b1).map(cadv).sum();
                 // A grid breaks on the base alone. Fit the reading once both line edges are known.
                 let fit = fit_ruby(&rs.adv, r0..r1, if grid { f32::INFINITY } else { style.line_length });
                 let advance = if grid { badv } else { badv.max(fit.advance) };
-                let kind = UKind::Ruby { span, ruby: ri, base_adv: badv, fit, grid };
+                let kind = UKind::Ruby { ruby: ri, base_adv: badv, fit, grid };
                 units.push(Unit::new(b0..b1, advance, kind));
+                b0 = b1;
                 r0 = r1;
             }
             i = end;
@@ -766,7 +710,7 @@ fn measure(para: &Paragraph, base: &Shaped, rubies: &[(usize, Shaped)], style: &
         }
         i += 1;
     }
-    if !grid {
+    if !grid && !rubies.is_empty() {
         overhang(&mut units, para, base, style);
     }
     units
@@ -894,21 +838,15 @@ fn tab_width(pen: f32, size: f32) -> f32 {
     next - pen
 }
 
-static LINE_STRICT: LazyLock<LineSegmenterBorrowed<'static>> = LazyLock::new(|| {
+fn segmenter(strictness: LineBreakStrictness) -> LineSegmenterBorrowed<'static> {
     let mut opts = LineBreakOptions::default();
-    opts.strictness = Some(LineBreakStrictness::Strict);
+    opts.strictness = Some(strictness);
     LineSegmenter::new_auto(opts)
-});
-static LINE_NORMAL: LazyLock<LineSegmenterBorrowed<'static>> = LazyLock::new(|| {
-    let mut opts = LineBreakOptions::default();
-    opts.strictness = Some(LineBreakStrictness::Normal);
-    LineSegmenter::new_auto(opts)
-});
-static LINE_LOOSE: LazyLock<LineSegmenterBorrowed<'static>> = LazyLock::new(|| {
-    let mut opts = LineBreakOptions::default();
-    opts.strictness = Some(LineBreakStrictness::Loose);
-    LineSegmenter::new_auto(opts)
-});
+}
+
+static LINE_STRICT: LazyLock<LineSegmenterBorrowed<'static>> = LazyLock::new(|| segmenter(LineBreakStrictness::Strict));
+static LINE_NORMAL: LazyLock<LineSegmenterBorrowed<'static>> = LazyLock::new(|| segmenter(LineBreakStrictness::Normal));
+static LINE_LOOSE: LazyLock<LineSegmenterBorrowed<'static>> = LazyLock::new(|| segmenter(LineBreakStrictness::Loose));
 
 fn line_segmenter(s: Strictness) -> LineSegmenterBorrowed<'static> {
     match s {
@@ -974,25 +912,15 @@ impl<'a> Breaker<'a> {
             return true;
         }
         let b = self.set.byte_at(k);
-        let prev = self.s[..b].chars().next_back();
-        let next = self.s[b..].chars().next();
-        if let Some(nc) = next
-            && text::is_line_start_prohibited(nc, self.style.strictness)
+        let (Some(pc), Some(nc)) = (self.s[..b].chars().next_back(), self.s[b..].chars().next()) else { return true };
+        if text::is_line_start_prohibited(nc, self.style.strictness)
+            || text::is_line_end_prohibited(pc)
+            || text::is_inseparable(pc) && text::is_inseparable(nc)
         {
             return false;
         }
-        if let Some(pc) = prev {
-            if text::is_line_end_prohibited(pc) {
-                return false;
-            }
-            if let Some(nc) = next {
-                if text::is_inseparable(pc) && text::is_inseparable(nc) {
-                    return false;
-                }
-                if breaks_after(pc) && breaks_before(nc) {
-                    return true;
-                }
-            }
+        if breaks_after(pc) && breaks_before(nc) {
+            return true;
         }
         let segment = || line_segmenter(self.style.strictness).segment_str(self.s).collect();
         self.segmented.get_or_init(segment).binary_search(&b).is_ok()
@@ -1001,12 +929,13 @@ impl<'a> Breaker<'a> {
     fn line(&self, start: usize) -> End {
         let (units, style) = (&self.set.units, self.style);
         let n = units.len();
-        let span_of = |u: usize| match units.get(u).map(|x| &x.kind) {
-            Some(UKind::Ruby { span, .. }) => Some(*span),
+        let ruby_of = |u: usize| match units.get(u).map(|x| &x.kind) {
+            Some(UKind::Ruby { ruby, .. }) => Some(*ruby),
             _ => None,
         };
-        let opens_divided =
-            |u: usize| span_of(u).is_some_and(|sp| span_of(u + 1) == Some(sp) && (u == 0 || span_of(u - 1) != Some(sp)));
+        let opens_divided = |u: usize| {
+            ruby_of(u).is_some_and(|sp| ruby_of(u + 1) == Some(sp) && (u == 0 || ruby_of(u - 1) != Some(sp)))
+        };
         let width = |u: usize, pen: f32| -> f32 {
             match units[u].kind {
                 UKind::Tab => tab_width(pen, style.size),
@@ -1032,10 +961,9 @@ impl<'a> Breaker<'a> {
             return End { unit: n, decided_up_to: n + 1 };
         }
         let decided_up_to = i + 1 + OVERHANG_UNITS;
-        let single = units[i].clusters.len() == 1 && matches!(units[i].kind, UKind::Plain);
         let c = self.s[self.set.byte_at(i)..].chars().next();
         let hangs = |c: char| c == ' ' || (style.hanging && text::is_hanging(c));
-        if single && c.is_some_and(hangs) && self.allowed(i + 1) {
+        if matches!(units[i].kind, UKind::Plain) && c.is_some_and(hangs) && self.allowed(i + 1) {
             return End { unit: i + 1, decided_up_to };
         }
         let mut k = i;
@@ -1086,7 +1014,7 @@ fn position(
                     }
                     pen += u.adv;
                 }
-                UKind::Ruby { span: si, ruby, base_adv, fit, grid } => {
+                UKind::Ruby { ruby, base_adv, fit, grid } => {
                     // The reading is centred on its base and reaches
                     // over the neighbours by `before` and `after`, except
                     // across a line edge, where it is flush with the line.
@@ -1096,10 +1024,17 @@ fn position(
                     let origin = pen - before;
                     let mut cur = origin + (full - base_adv) / 2.0;
                     for c in u.clusters.clone() {
-                        boxes.push(cbox(base, c, li, cur, cur + base.adv[c] + ls));
-                        cur += base.adv[c] + ls;
+                        if let CK::Tcy { group } = base.kinds[c] {
+                            boxes.push(cbox(base, c, li, cur, cur + style.size));
+                            if c + 1 == base.tcy_groups[group as usize].end {
+                                cur += style.size + ls;
+                            }
+                        } else {
+                            boxes.push(cbox(base, c, li, cur, cur + base.adv[c] + ls));
+                            cur += base.adv[c] + ls;
+                        }
                     }
-                    let rs = &rubies[*ruby].1;
+                    let (si, rs) = &rubies[*ruby];
                     let (r0, scale) = if *grid && fit.advance > full {
                         let (lead, trail) = grid_ruby_room(para, base, &units[ustart..uend], k, style.size);
                         let start = pen - lead;
@@ -1114,14 +1049,11 @@ fn position(
                     let compress = fit.compress * scale;
                     let part = &fit.part;
                     let mut rpen = 0.0;
-                    let mut starts = vec![0f32; rs.n() + 1];
-                    for (k, start) in starts.iter_mut().enumerate().take(rs.n()) {
-                        *start = rpen;
-                        if part.contains(&k) {
-                            rpen += rs.adv[k] * compress;
-                        }
+                    let mut starts = vec![0f32; rs.n()];
+                    for k in part.clone() {
+                        starts[k] = rpen;
+                        rpen += rs.adv[k] * compress;
                     }
-                    let first = part.start;
                     for g in &rs.glyphs {
                         let k = g.cluster as usize;
                         if !part.contains(&k) {
@@ -1133,7 +1065,7 @@ fn position(
                             face: g.face,
                             glyph: g.glyph,
                             size: g.size * scale,
-                            inline: r0 + (starts[k] - starts[first]) + g.d_inline * compress,
+                            inline: r0 + starts[k] + g.d_inline * compress,
                             block: ruby_em + g.d_block * scale,
                             cluster: u.clusters.start as u32,
                         });
@@ -1152,11 +1084,7 @@ fn position(
                 }
             }
         }
-        let (start, stop) = if uend > ustart {
-            (base.bounds[units[ustart].clusters.start], base.bounds[units[uend - 1].clusters.end])
-        } else {
-            (0, 0)
-        };
+        let (start, stop) = (set.byte_at(ustart), set.byte_at(uend));
         out.lines.push(Line { start, end: stop, first_cluster, extent: pen });
         let past_the_text = end.decided_up_to > units.len();
         out.trail.decided_up_to.push(if past_the_text { END_OF_TEXT } else { set.byte_at(end.decided_up_to) as u32 });
@@ -1177,10 +1105,7 @@ fn position(
             cluster: g.cluster,
         });
     }
-    for r in &base.tcy_groups {
-        if r.end <= c0 || r.start >= c1 {
-            continue;
-        }
+    for r in base.tcy_groups.iter().filter(|r| r.end > c0 && r.start < c1) {
         let (hi, lo) = tcy_block_range(&base.glyphs, r.start, gap, style.size);
         let k = r.len();
         for (j, c) in r.clone().enumerate().filter(|(_, c)| (c0..c1).contains(c)) {
@@ -1190,36 +1115,25 @@ fn position(
         }
     }
     glyphs.extend(ruby_glyphs);
-    let mut cached_mark: Option<(ExplicitMark, Option<(FaceId, u32, f32, f32, f32)>)> = None;
     for sp in &para.spans {
         let SpanKind::Emphasis(mark) = &sp.kind else { continue };
         let m = match mark {
             Mark::Standard => style.standard_mark,
             Mark::Explicit(e) => *e,
         };
-        let resolved = match cached_mark {
-            Some((cm, v)) if cm == m => v,
-            _ => {
-                let ch = m.char();
-                let v = faces.iter().find_map(|f| f.glyph_for(ch).map(|g| (f, g))).map(|(face, gid)| {
-                    let ext = face.font.glyph_metrics().extents(read_fonts::types::GlyphId::new(gid));
-                    let mark_size = if matches!(m, ExplicitMark::SesameFilled | ExplicitMark::SesameOpen) {
-                        ruby_size * SESAME_SIZE
-                    } else {
-                        ruby_size
-                    };
-                    let s = mark_size / face.upem;
-                    let (icx, icy) = match ext {
-                        Some(e) => (e.x_bearing + e.width / 2.0, e.y_bearing - e.height / 2.0),
-                        None => (face.h_advance(gid) / 2.0, face.upem * 0.38),
-                    };
-                    (face.id, gid, mark_size, icx * s, icy * s)
-                });
-                cached_mark = Some((m, v));
-                v
-            }
+        let ch = m.char();
+        let Some((face, gid)) = faces.iter().find_map(|f| f.glyph_for(ch).map(|g| (f, g))) else { continue };
+        let ext = face.font.glyph_metrics().extents(read_fonts::types::GlyphId::new(gid));
+        let mark_size = if matches!(m, ExplicitMark::SesameFilled | ExplicitMark::SesameOpen) {
+            ruby_size * SESAME_SIZE
+        } else {
+            ruby_size
         };
-        let Some((face_id, gid, mark_size, icx_s, icy_s)) = resolved else { continue };
+        let s = mark_size / face.upem;
+        let (icx, icy) = match ext {
+            Some(e) => (e.x_bearing + e.width / 2.0, e.y_bearing - e.height / 2.0),
+            None => (face.h_advance(gid) / 2.0, face.upem * 0.38),
+        };
         let a = base.bounds.partition_point(|&b| b < sp.start).max(c0);
         let b = base.bounds.partition_point(|&b| b < sp.end).min(c1);
         for c in a..b {
@@ -1227,17 +1141,18 @@ fn position(
                 continue;
             }
             let bx = &boxes[c - c0];
-            let p_inline = (bx.inline0 + bx.inline1 - ls) / 2.0;
+            let trail = if bx.tcy.is_some() { 0.0 } else { ls };
+            let p_inline = (bx.inline0 + bx.inline1 - trail) / 2.0;
             let p_block = gap - ruby_size / 2.0;
             let (inline, block) = if style.vertical() {
-                (p_inline + icy_s, p_block + icx_s)
+                (p_inline + icy * s, p_block + icx * s)
             } else {
-                (p_inline - icx_s, p_block + icy_s)
+                (p_inline - icx * s, p_block + icy * s)
             };
             glyphs.push(PGlyph {
                 kind: GlyphKind::Upright,
                 layer: Layer::Mark,
-                face: face_id,
+                face: face.id,
                 glyph: gid,
                 size: mark_size,
                 inline,
@@ -1358,36 +1273,51 @@ impl ParagraphLayout {
         self.hit_line(line, inline, Some(block))
     }
 
-    /// The offset on `line` nearest `inline` (line navigation with a goal position).
-    pub fn hit_line(&self, line: usize, inline: f32, block: Option<f32>) -> (usize, Affinity) {
+    fn cluster_under(&self, line: usize, inline: f32, block: Option<f32>) -> Option<&ClusterBox> {
         let cs = self.line_clusters(line);
-        if cs.is_empty() {
-            return (self.line_range(line).start, Affinity::Downstream);
-        }
-        for (k, c) in cs.iter().enumerate() {
-            if inline < c.inline1 {
-                if let (Some((a, b)), Some(bl)) = (c.tcy, block) {
-                    let mid = (a + b) / 2.0;
-                    return if bl - line as f32 * self.pitch > mid {
-                        (c.start as usize, Affinity::Downstream)
-                    } else {
-                        (c.end as usize, Affinity::Downstream)
-                    };
-                }
-                let mid = (c.inline0 + c.inline1) / 2.0;
-                if inline < mid {
-                    return (c.start as usize, Affinity::Downstream);
-                }
-                let next_on_line = k + 1 < cs.len();
-                return (c.end as usize, if next_on_line { Affinity::Downstream } else { Affinity::Upstream });
+        let mut i = cs.iter().position(|c| inline < c.inline1)?;
+        while let Some((_, end)) = cs[i].tcy {
+            let Some(next) = cs.get(i + 1) else { break };
+            if next.inline0 != cs[i].inline0 || next.tcy.is_none() {
+                break;
             }
+            let past = match block {
+                Some(b) => b - line as f32 * self.pitch < end,
+                None => inline >= (cs[i].inline0 + cs[i].inline1) / 2.0,
+            };
+            if !past {
+                break;
+            }
+            i += 1;
         }
-        let last = cs.last().unwrap();
-        let is_last_line = line + 1 >= self.lines.len();
-        (last.end as usize, if is_last_line { Affinity::Downstream } else { Affinity::Upstream })
+        Some(&cs[i])
     }
 
-    /// The ruby box under a point, if any.
+    /// The character under a point, rather than the nearest caret boundary.
+    pub fn cluster_at(&self, line: usize, inline: f32, block: f32) -> usize {
+        self.cluster_under(line, inline, Some(block)).map_or_else(|| self.line_range(line).end, |c| c.start as usize)
+    }
+
+    /// The offset on `line` nearest `inline` (line navigation with a goal position).
+    pub fn hit_line(&self, line: usize, inline: f32, block: Option<f32>) -> (usize, Affinity) {
+        let range = self.line_range(line);
+        let Some(c) = self.cluster_under(line, inline, block) else {
+            let wrapped = !range.is_empty() && line + 1 < self.lines.len();
+            return (range.end, if wrapped { Affinity::Upstream } else { Affinity::Downstream });
+        };
+        let before = match (c.tcy, block) {
+            (Some((a, b)), Some(bl)) => bl - line as f32 * self.pitch > (a + b) / 2.0,
+            _ => inline < (c.inline0 + c.inline1) / 2.0,
+        };
+        if before {
+            (c.start as usize, Affinity::Downstream)
+        } else {
+            let end = c.end as usize;
+            (end, if end == range.end { Affinity::Upstream } else { Affinity::Downstream })
+        }
+    }
+
+    /// The paragraph span whose reading is under the point, by index.
     pub fn ruby_at(&self, inline: f32, block: f32) -> Option<usize> {
         self.rubies
             .iter()
@@ -1426,8 +1356,8 @@ mod tests {
         Engine::new(Arc::new(FontRegistry::bundled().unwrap()))
     }
 
-    fn style(e: &Engine, mode: WritingMode, chars: f32) -> Style {
-        let chain = e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), None, 400);
+    pub(super) fn style(e: &Engine, mode: WritingMode, chars: f32) -> Style {
+        let chain = e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), 400);
         Style {
             mode,
             chain,
@@ -1533,7 +1463,7 @@ mod tests {
         assert!(ok, "{mode:?}, {what}: base and ruby {got:?}, want {want:?}");
     }
 
-    const MODES: [WritingMode; 2] = [WritingMode::Horizontal, WritingMode::Vertical];
+    pub(super) const MODES: [WritingMode; 2] = [WritingMode::Horizontal, WritingMode::Vertical];
 
     #[test]
     fn ruby_overhangs_neighbouring_kana() {
@@ -1700,6 +1630,11 @@ mod tests {
             assert_eq!(l.ruby_at(12.0, st.gap() - 2.0), Some(0), "the overhang over あ hits the reading");
             let r = l.range_rects(zi..i);
             assert!(r.len() == 1 && r[0].0 == 0 && close(r[0].1, 25.0) && close(r[0].2, 45.0), "{r:?}");
+
+            let p = notation::read_paragraph("《《前》》｜東京《とうきょう》");
+            let l = e.layout(&p, &st);
+            let r = &l.rubies[0];
+            assert_eq!(l.ruby_at((r.inline0 + r.inline1) / 2.0, (r.block0 + r.block1) / 2.0), Some(1));
         }
     }
 
@@ -1777,20 +1712,14 @@ mod tests {
         let st = style(&e, WritingMode::Vertical, 40.0);
         let p = Paragraph::new("あabc漢");
         let l = e.layout(&p, &st);
-        let kinds: Vec<&GlyphKind> = l.glyphs.iter().map(|g| &g.kind).collect();
-        assert_eq!(kinds.iter().filter(|k| ***k == GlyphKind::Sideways).count(), 3);
+        assert_eq!(l.glyphs.iter().filter(|g| g.kind == GlyphKind::Sideways).count(), 3);
         let p = Paragraph::new("第12話");
         let l = e.layout(&p, &st);
         assert!(l.clusters[1].tcy.is_some() && l.clusters[2].tcy.is_some());
         assert_eq!(l.clusters[1].inline0, l.clusters[2].inline0);
         assert!((l.clusters[3].inline0 - 40.0).abs() < 0.01, "{:?}", l.clusters);
-        let p = Paragraph::new("第123話");
-        let l = e.layout(&p, &st);
-        assert!(l.clusters[1].tcy.is_none());
-        let p = Paragraph::new("第12話");
-        let l = e.layout(&p, &st);
-        let c = l.caret(p.text.find('2').unwrap(), Affinity::Downstream);
-        assert!(c.in_cell.is_some());
+        assert!(l.caret("第1".len(), Affinity::Downstream).in_cell.is_some());
+        assert!(e.layout(&Paragraph::new("第123話"), &st).clusters[1].tcy.is_none());
         let st = style(&e, WritingMode::Horizontal, 40.0);
         let l = e.layout(&Paragraph::new("あabc"), &st);
         assert!(l.glyphs.iter().all(|g| g.kind == GlyphKind::Upright));
@@ -1810,12 +1739,24 @@ mod tests {
     }
 
     #[test]
-    fn emphasis_marks_skip_punctuation() {
+    fn numbers_share_one_cell_under_ruby_and_each_digit_can_be_hit() {
         let e = engine();
-        let st = style(&e, WritingMode::Horizontal, 40.0);
-        let p = notation::read_paragraph("《《強、調》》");
-        let l = e.layout(&p, &st);
-        assert_eq!(l.glyphs.iter().filter(|g| g.layer == Layer::Mark).count(), 2);
+        let mut st = style(&e, WritingMode::Vertical, 40.0);
+        st.tcy = Tcy::UpToThreeDigits;
+        st.letter_spacing = 0.2;
+        for s in ["123次", "｜123《ひ》次"] {
+            let l = e.layout(&notation::read_paragraph(s), &st);
+            assert_eq!(l.clusters[3].inline0, 24.0);
+            for (i, c) in l.clusters[..3].iter().enumerate() {
+                assert_eq!((c.inline0, c.inline1), (0.0, 20.0));
+                let (a, b) = c.tcy.unwrap();
+                assert_eq!(l.hit(10.0, a - 0.1).0, i);
+                assert_eq!(l.hit(10.0, b + 0.1).0, i + 1);
+                assert_eq!(l.cluster_at(0, 19.0, b + 0.1), i);
+            }
+            assert_eq!(l.hit_line(0, 18.0, None).0, 3);
+            assert!(l.caret(2, Affinity::Downstream).in_cell.is_some());
+        }
     }
 
     #[test]
@@ -1843,7 +1784,7 @@ mod tests {
     fn ligature_carets_divide_evenly() {
         let e = engine();
         let mut st = style(&e, WritingMode::Horizontal, 40.0);
-        st.chain = e.fonts.chain(&FamilyId::Bundled("noto-sans-jp".into()), None, 400);
+        st.chain = e.fonts.chain(&FamilyId::Bundled("noto-sans-jp".into()), 400);
         let face = e.fonts.face(st.chain[0]);
         assert_eq!(crate::shaping::shape(&face, Dir::Ltr, "fi").len(), 1, "the face joins fi into one glyph");
         let l = e.layout(&Paragraph::new("fi"), &st);

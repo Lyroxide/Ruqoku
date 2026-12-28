@@ -1,5 +1,9 @@
 use super::{Lexicon, han, katakana, numeral, predictor};
-use crate::{Part, Scene, text::Readings};
+use crate::{
+    Part, Scene,
+    context::{ends, starts},
+    text::Readings,
+};
 use aho_corasick::{AhoCorasick, MatchKind};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -76,14 +80,13 @@ fn particle(c: char) -> u8 {
 }
 
 fn kana_word(word: &str) -> bool {
-    let Ok(mut sentence) = Sentence::from_raw(word) else {
-        return false;
-    };
+    let mut sentence = Sentence::from_raw(word).expect("a hiragana run");
     predictor().predict(&mut sentence);
     sentence.iter_tokens().count() == 1
 }
 
 const MAX_PATTERNS: usize = 512;
+const MAX_LABELS: usize = 4096;
 const MAX_CANDIDATES: usize = 16384;
 
 fn title(right: &str) -> bool {
@@ -96,30 +99,12 @@ fn title(right: &str) -> bool {
 fn time_context(left: &str, right: &str) -> bool {
     left.ends_with(numeral)
         || right.starts_with(numeral)
-        || ["午前", "午後", "朝", "夜", "晩", "今日の", "明日の"].iter().any(|s| left.ends_with(s))
-        || [
-            "半",
-            "頃",
-            "ごろ",
-            "ころ",
-            "過ぎ",
-            "を過ぎ",
-            "を回",
-            "ちょうど",
-            "の鐘",
-            "前",
-            "から",
-            "まで",
-            "に集合",
-            "に出発",
-            "に出る",
-        ]
-        .iter()
-        .any(|s| right.starts_with(s))
+        || ends(left, "午前 午後 朝 夜 晩 今日の 明日の")
+        || starts(right, "半 頃 ごろ ころ 過ぎ を過ぎ を回 ちょうど の鐘 前 から まで に集合 に出発 に出る")
 }
 
-fn matcher(patterns: Vec<&str>, limit: usize) -> Option<AhoCorasick> {
-    if patterns.is_empty() || patterns.len() > limit {
+fn matcher(patterns: Vec<&str>) -> Option<AhoCorasick> {
+    if patterns.is_empty() {
         return None;
     }
     AhoCorasick::builder().match_kind(MatchKind::LeftmostLongest).build(patterns).ok()
@@ -128,7 +113,7 @@ fn matcher(patterns: Vec<&str>, limit: usize) -> Option<AhoCorasick> {
 fn word_matcher(mut patterns: Vec<&str>) -> Option<AhoCorasick> {
     let pairs: HashSet<_> = patterns.iter().copied().filter(|s| s.chars().nth(2).is_none()).collect();
     patterns.retain(|s| !s.strip_suffix(['殿', '様', '君']).is_some_and(|stem| pairs.contains(stem)));
-    matcher(patterns, 2 * MAX_PATTERNS)
+    matcher(patterns)
 }
 
 impl Lexicon {
@@ -141,14 +126,13 @@ impl Lexicon {
                 let c = bracket.chars().next().unwrap();
                 if c == '《' || c == '【' {
                     open = Some((i + c.len_utf8(), if c == '《' { '》' } else { '】' }));
-                } else if matches!(c, '》' | '】')
-                    && let Some((start, close)) = open.take()
+                } else if let Some((start, close)) = open.take()
                     && close == c
                     && i - start <= 96
-                    && labels.len() < 4096
                 {
                     let label = &line[start..i];
-                    if (2..=24).contains(&label.chars().count())
+                    if (labels.len() < MAX_LABELS || labels.contains_key(label))
+                        && (2..=24).contains(&label.chars().count())
                         && label.chars().all(|x| x.is_alphanumeric() || x == '・')
                         && label.contains(|x| han(x) || katakana(x) || super::upper(x))
                     {
@@ -164,7 +148,6 @@ impl Lexicon {
                     (count >= 2 && !self.common.contains(s) && !self.reserved.contains(s)).then_some(s)
                 })
                 .collect(),
-            MAX_PATTERNS,
         )
     }
 

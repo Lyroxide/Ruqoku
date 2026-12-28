@@ -76,17 +76,7 @@ pub enum StepKind {
 impl StepKind {
     /// Whether this edit counts as writing in session and history figures.
     pub fn counts_as_writing(self) -> bool {
-        matches!(
-            self,
-            StepKind::Typing
-                | StepKind::Ime
-                | StepKind::Delete
-                | StepKind::Break
-                | StepKind::Paste
-                | StepKind::Cut
-                | StepKind::Assist
-                | StepKind::Replace
-        )
+        !matches!(self, StepKind::Span | StepKind::Command)
     }
 }
 
@@ -121,7 +111,14 @@ pub fn undo_plan(tops: &[Option<Top>]) -> Vec<usize> {
 /// Redo mirrors undo: the step undone last, which has the lowest number
 /// among those redo would take.
 pub fn redo_plan(tops: &[Option<Top>]) -> Vec<usize> {
-    plan(tops, |a, b| a < b)
+    let indices = plan(tops, |a, b| a < b);
+    if let [i] = indices.as_slice()
+        && let Some((_, Some(group))) = tops[*i]
+        && group.members > 1
+    {
+        return Vec::new();
+    }
+    indices
 }
 
 fn plan(tops: &[Option<Top>], better: impl Fn(u64, u64) -> bool) -> Vec<usize> {
@@ -140,6 +137,14 @@ fn plan(tops: &[Option<Top>], better: impl Fn(u64, u64) -> bool) -> Vec<usize> {
     if members.len() == g.members as usize { members } else { vec![i] }
 }
 
+/// Undo declines an indent this step added. A different step can keep a
+/// provisional indent or move it to another paragraph without adding one.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Indent {
+    pub added: Option<usize>,
+    pub provisional: Option<usize>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Step {
     pub seq: u64,
@@ -148,17 +153,22 @@ pub struct Step {
     pub changes: Vec<Change>,
     pub before: Selection,
     pub after: Selection,
-    /// The paragraph whose indent this step added; undoing declines it.
-    pub added_indent: Option<usize>,
+    pub indent: Indent,
     at: Instant,
     open: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Undone {
+    step: Step,
+    redo_group: Option<Group>,
 }
 
 /// Undo and redo stacks for one document, shared by every view of it.
 #[derive(Clone, Default, Debug)]
 pub struct History {
     undo: Vec<Step>,
-    redo: Vec<Step>,
+    redo: Vec<Undone>,
     sequence: Sequence,
     group: Option<Group>,
 }
@@ -199,14 +209,20 @@ impl History {
         }
     }
 
-    /// What undo would take next.
     pub fn undo_top(&self) -> Option<Top> {
         self.undo.last().map(|s| (s.seq, s.group))
     }
 
-    /// What redo would take next.
     pub fn redo_top(&self) -> Option<Top> {
-        self.redo.last().map(|s| (s.seq, s.group))
+        let last = self.redo.last()?;
+        Some((last.step.seq, last.redo_group))
+    }
+
+    /// A sibling step of the same action can have a later sequence number
+    /// even when only this document was undone in a separate view.
+    pub fn redo_blocked_by(&self, other: &History) -> bool {
+        let (Some(next), Some(last)) = (self.redo.last(), other.undo.last()) else { return false };
+        last.seq > next.step.seq && !matches!((last.group, next.step.group), (Some(a), Some(b)) if a.id == b.id)
     }
 
     pub fn clear(&mut self) {
@@ -214,8 +230,12 @@ impl History {
         self.redo.clear();
     }
 
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+    pub(crate) fn provisional_indent(&self) -> Option<usize> {
+        self.undo.last()?.indent.provisional
+    }
+
+    pub(crate) fn discard_redo(&mut self) {
+        self.redo.clear();
     }
 
     /// Ends the open typing group (caret movement, focus change).
@@ -233,9 +253,9 @@ impl History {
         changes: Vec<Change>,
         before: Selection,
         after: Selection,
-        added_indent: Option<usize>,
+        indent: Indent,
     ) -> Option<u64> {
-        self.record_at(kind, changes, before, after, added_indent, Instant::now())
+        self.record_at(kind, changes, before, after, indent, Instant::now())
     }
 
     pub fn record_at(
@@ -244,7 +264,7 @@ impl History {
         changes: Vec<Change>,
         before: Selection,
         after: Selection,
-        added_indent: Option<usize>,
+        indent: Indent,
         now: Instant,
     ) -> Option<u64> {
         let changes: Vec<Change> = changes.into_iter().filter(|c| !c.is_noop()).collect();
@@ -257,7 +277,7 @@ impl History {
             && let Some(last) = self.undo.last_mut()
             && last.group.is_none()
             && last.open
-            && last.kind == StepKind::Typing
+            && self.sequence.0.load(Ordering::Relaxed) == last.seq + 1
             && now.duration_since(last.at) < GROUP_PAUSE
             && last.after == before
             && last.changes.len() == 1
@@ -266,6 +286,7 @@ impl History {
         {
             last.changes[0] = c;
             last.after = after;
+            last.indent = indent;
             last.at = now;
             return Some(last.seq);
         }
@@ -280,7 +301,7 @@ impl History {
             changes,
             before,
             after,
-            added_indent,
+            indent,
             at: now,
             open: kind == StepKind::Typing,
         });
@@ -288,17 +309,18 @@ impl History {
     }
 
     /// Undoes the latest step; returns it for the caller to restore state.
-    pub fn undo(&mut self, doc: &mut Document) -> Option<Step> {
+    pub fn undo(&mut self, doc: &mut Document, participants: usize) -> Option<Step> {
         let step = self.undo.pop()?;
         for c in step.changes.iter().rev() {
             c.revert(doc);
         }
-        self.redo.push(step.clone());
+        let redo_group = step.group.filter(|_| participants > 1);
+        self.redo.push(Undone { step: step.clone(), redo_group });
         Some(step)
     }
 
     pub fn redo(&mut self, doc: &mut Document) -> Option<Step> {
-        let mut step = self.redo.pop()?;
+        let mut step = self.redo.pop()?.step;
         for c in &step.changes {
             c.apply(doc);
         }
@@ -316,7 +338,6 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::Pos;
     use crate::edit::insert_text;
 
     #[test]
@@ -327,7 +348,7 @@ mod tests {
         let mut caret = Pos::new(0, 0);
         for (i, ch) in ["あ", "い", "う"].iter().enumerate() {
             let e = insert_text(&mut d, caret..caret, ch);
-            let after = e.inserted_end;
+            let after = e.replaced.inserted_end;
             h.record_at(
                 StepKind::Typing,
                 vec![e.change],
@@ -344,14 +365,14 @@ mod tests {
             StepKind::Typing,
             vec![e.change],
             Selection::caret(caret),
-            Selection::caret(e.inserted_end),
+            Selection::caret(e.replaced.inserted_end),
             Default::default(),
             t0 + Duration::from_secs(5),
         );
         assert_eq!(h.undo_len(), 2);
-        h.undo(&mut d);
+        h.undo(&mut d, 1);
         assert_eq!(d.plain_text(), "あいう");
-        h.undo(&mut d);
+        h.undo(&mut d, 1);
         assert_eq!(d.plain_text(), "");
         h.redo(&mut d);
         h.redo(&mut d);
@@ -382,6 +403,7 @@ mod tests {
         assert_eq!(undo_plan(&[Some((7, g)), Some((4, None))]), [0]);
         assert_eq!(undo_plan(&[Some((7, g)), Some((9, None))]), [1]);
         assert_eq!(redo_plan(&[Some((7, g)), Some((8, g)), Some((9, None))]), [0, 1]);
+        assert!(redo_plan(&[Some((7, g)), None]).is_empty());
         assert_eq!(redo_plan(&[Some((7, None)), Some((3, None))]), [1]);
         assert!(undo_plan(&[None, None]).is_empty());
     }
@@ -425,7 +447,7 @@ mod tests {
         assert_eq!(a.undo_top().unwrap().1, None);
         assert!(a.in_group(g.id));
         a.retag_group(g.id, 1);
-        a.undo(&mut d);
+        a.undo(&mut d, 1);
         assert_eq!(a.undo_top().unwrap().1, Some(Group { id: g.id, members: 1 }));
     }
 
@@ -439,17 +461,17 @@ mod tests {
             StepKind::Ime,
             vec![e.change],
             Selection::default(),
-            Selection::caret(e.inserted_end),
+            Selection::caret(e.replaced.inserted_end),
             Default::default(),
             now,
         );
-        let c = e.inserted_end;
+        let c = e.replaced.inserted_end;
         let e = insert_text(&mut d, c..c, "a");
         h.record_at(
             StepKind::Typing,
             vec![e.change],
             Selection::caret(c),
-            Selection::caret(e.inserted_end),
+            Selection::caret(e.replaced.inserted_end),
             Default::default(),
             now,
         );

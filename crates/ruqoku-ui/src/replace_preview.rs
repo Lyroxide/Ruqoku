@@ -1,7 +1,6 @@
 use std::ops::Range;
 
 use gpui_kit::component::Disableable;
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{
@@ -13,14 +12,12 @@ use gpui_kit::{
 use ruqoku_core::i18n;
 use ruqoku_core::project::ItemId;
 use ruqoku_core::search::{Field, ReplaceLine};
-use ruqoku_editor::keymap::context::CHOOSER;
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
 use crate::actions::*;
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome};
 use crate::widgets;
-use crate::widgets::Named;
 
 const ITEM: f32 = 40.0;
 const LINE: f32 = 40.0;
@@ -264,6 +261,8 @@ impl ReplacePreview {
         });
         let excerpt = div()
             .id(SharedString::from(format!("replace-text-{i}-{k}")))
+            .debug_selector(move || format!("replace-text-{i}-{k}"))
+            .whitespace_normal()
             .flex_1()
             .min_w_0()
             .ui_heading()
@@ -273,6 +272,7 @@ impl ReplacePreview {
             .when_some(own, |d, on| d.on_click(cx.listener(move |this, _, _, cx| this.set_line(i, k, !on, cx))))
             .child(StyledText::new(text).with_highlights(marks));
         div()
+            .w_full()
             .pl(px(20.0 + INDENT))
             .pr(px(20.0))
             .flex()
@@ -312,50 +312,23 @@ impl Render for ReplacePreview {
         let summary = lang.t_args(w.summary, &[("n", &i18n::format_int(n)), ("items", &items)]);
         let title = lang.t(w.title);
         let rows = list(self.scroll.clone(), cx.processor(|this, j: usize, _, cx| this.render_row(j, cx)));
-        let panel = widgets::dialog("replace-dialog", title.clone(), widgets::DIALOG_WIDE, &c)
-            .key_context(CHOOSER)
-            .track_focus(&self.focus)
-            .on_action(widgets::confirm_unless_button_focused(
-                &self.focus,
-                |this: &mut Self, _, cx| this.confirm(cx),
-                cx,
-            ))
-            .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(PreviewEvent::Cancel)))
-            .child(widgets::header(
-                &c,
-                title,
-                widgets::close_button("replace-close", cx, cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Cancel))),
-                cx,
-            ))
-            .child(
-                div()
-                    .relative()
-                    .h(px(self.tall))
-                    .min_h_0()
-                    .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.confirm(cx)))
-                    .child(rows.size_full().py(px(MARGIN)))
-                    .vertical_scrollbar(&self.scroll),
-            )
-            .child(widgets::footer(
-                &c,
-                summary,
-                false,
-                widgets::button("replace-cancel")
-                    .debug_selector(|| "replace-cancel".into())
-                    .named(lang.t("replace.cancel"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Cancel))),
-                widgets::button("replace-confirm")
-                    .debug_selector(|| "replace-confirm".into())
-                    .primary()
-                    .disabled(n == 0)
-                    .named(lang.t(w.confirm))
-                    .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
-            ));
-        widgets::centred_modal(
-            "replace-backdrop",
-            cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Cancel)),
-            panel,
-        )
+        let panel = widgets::dialog("replace-dialog", title.clone(), widgets::DIALOG_WIDE, &c);
+        let body = div()
+            .relative()
+            .h(px(self.tall))
+            .min_h_0()
+            .on_action(cx.listener(|this, _: &ChooserConfirm, _, cx| this.confirm(cx)))
+            .child(rows.size_full().py(px(MARGIN)))
+            .vertical_scrollbar(&self.scroll);
+        widgets::Form {
+            title,
+            focus: &self.focus,
+            cancel_id: "replace-cancel",
+            accept: widgets::primary_button("replace-confirm", lang.t(w.confirm)).disabled(n == 0),
+            confirm: |this: &mut Self, _, cx| this.confirm(cx),
+            cancel: |_, _, cx| cx.emit(PreviewEvent::Cancel),
+        }
+        .show("replace-backdrop", panel, body, (summary, false), &c, cx)
     }
 }
 
@@ -366,7 +339,6 @@ mod tests {
     fn item(lines: &[(&str, &str)]) -> PreviewItem {
         let line = |&(excerpt, with): &(&str, &str)| ReplaceLine {
             field: Field::Text,
-            para: 0,
             excerpt: excerpt.into(),
             highlight: 0..0,
             with: with.into(),

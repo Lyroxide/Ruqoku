@@ -39,12 +39,10 @@ pub(super) fn plain(markdown: &str) -> String {
             continue;
         }
         let rule = line.starts_with('|') && line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
-        if line.is_empty() || rule {
+        if rule {
             continue;
         }
-        if !out.is_empty() {
-            out.push(' ');
-        }
+        out.push(' ');
         if code { out.push_str(line) } else { inline(unmarked(line), &mut out) }
     }
     let words: Vec<&str> = out.split(' ').filter(|w| !w.is_empty()).collect();

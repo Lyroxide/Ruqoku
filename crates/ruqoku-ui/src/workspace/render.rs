@@ -1,24 +1,24 @@
-
 use std::rc::Rc;
 
 use gpui_kit::component::input as text_input;
 use gpui_kit::component::resizable::resize_handle;
 use gpui_kit::component::{InteractiveElementExt, Selectable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Axis, ClickEvent, Context, Div, DragMoveEvent, ElementId, Entity, InteractiveElement,
-    IntoElement, MouseButton, MouseMoveEvent, ParentElement, Render, Styled, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Axis, ClickEvent, Context, Div, DragMoveEvent, ElementId, Empty, Entity,
+    InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ParentElement, Render, Styled, Window, div,
+    prelude::*, px,
 };
 
 use ruqoku_core::export::Profile;
-use ruqoku_core::project::{ItemId, ItemKind, WritingMode};
-use ruqoku_core::layout::{self, Node};
 use ruqoku_core::keymap::Platform;
-use ruqoku_core::workspace::{INSPECTOR_WIDTHS, ViewKind, WorkspaceState};
+use ruqoku_core::layout::{self, Node};
+use ruqoku_core::project::{ItemId, ItemKind, WritingMode};
+use ruqoku_core::workspace::{INSPECTOR_WIDTHS, InspectorTab, ViewKind, WorkspaceState};
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::{self, context::WORKSPACE};
 
 use super::spine::SPINE;
-use super::{ResizeInspector, ResizeSplit, ResizeTree, Slot, TREE_WIDTHS, Workspace, WorkspaceEvent};
+use super::{ResizeInspector, ResizeSplit, ResizeTree, Slot, TREE_WIDTHS, Workspace};
 use crate::actions::*;
 use crate::finder::FinderKind;
 use crate::motion;
@@ -66,15 +66,14 @@ const GRAB_BEFORE_LINE: f32 = 4.0;
 const GRAB_RIGHT_OF_LINE: f32 = 8.0;
 const GRAB_ABOVE_PANE_BUTTONS: f32 = 4.0;
 
-fn resize_overlay<T: Clone + Render>(
+fn resize_overlay<T: 'static>(
     id: impl Into<ElementId>,
     axis: Axis,
     drag: T,
     reset: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let mut handle = resize_handle::<T, T>(id, axis)
-        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-        .on_double_click(reset);
+    let mut handle =
+        resize_handle::<T, Empty>(id, axis).on_drag(drag, |_, _, _, cx| cx.new(|_| Empty)).on_double_click(reset);
     // The kit's handle sets its own size and leaves no way to ask for more. A
     // least size outranks it.
     let least = &mut handle.interactivity().base_style.min_size;
@@ -112,10 +111,10 @@ impl Workspace {
                 .icon(gpui_kit::assets::IconName::ScrollText)
                 .selected(open)
                 .toggled(open)
-                .when(open, |b| b.bg(c.selected).text_color(widgets::chosen_ink(&c)))
+                .when(open, |b| b.bg(c.selected).text_color(c.selected_ink))
                 .map(|b| if alone { b.accessibility_label(word.clone()) } else { b.named(word.clone()) })
                 .on_click(cx.listener(|ws, _, window, cx| ws.toggle_inspector(&ToggleInspector, window, cx)))
-                .key_tip(cx.t("inspector.toggle"), "ruqoku::ToggleInspector", cx)
+                .key_tip(cx.t("cmd.toggle_inspector"), "ruqoku::ToggleInspector", cx)
         };
         let width = Ruler::new(window, cx).button(&word, true);
         Part::new(width, button(false, cx)).or(GiveWayOrder::Word, scale::CONTROL.as_f32(), button(true, cx))
@@ -124,15 +123,9 @@ impl Workspace {
     fn item_menu(&self, cx: &Context<Self>) -> ItemMenu {
         let (ws, tree, focus) = (cx.weak_entity(), self.tree.downgrade(), self.focus.clone());
         Rc::new(move |id: &ItemId, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
-            let on_workspace = |f: fn(&mut Workspace, &ItemId, &mut Window, &mut Context<Workspace>)| {
-                let (ws, id) = (ws.clone(), id.clone());
-                Rc::new(move |window: &mut Window, cx: &mut App| {
-                    let _ = ws.update(cx, |ws, cx| f(ws, &id, window, cx));
-                })
-            };
             let on_bar = OnSpine {
-                open: on_workspace(|ws, id, window, cx| ws.reveal_in_tree(id, window, cx)),
-                rename: on_workspace(|ws, _, window, cx| {
+                open: crate::workspace::on_item(&ws, id, Workspace::reveal_in_tree),
+                rename: crate::workspace::on_item(&ws, id, |ws, _, window, cx| {
                     ws.active_pane().clone().update(cx, |p, cx| p.edit_title(window, cx));
                 }),
                 focus: focus.clone(),
@@ -332,8 +325,7 @@ impl Render for Workspace {
         self.check_thread(window, cx);
         self.check_zoom(window, cx);
         self.step_writing(window, cx);
-        let searching =
-            self.focus_mode.is_none() && self.state.tree_visible && self.sidebar == SidebarTab::Search;
+        let searching = self.searching_project();
         for pane in self.panes() {
             pane.update(cx, |p, cx| p.set_search_beside(searching, window, cx));
         }
@@ -347,32 +339,20 @@ impl Render for Workspace {
         };
         let recovery = self.render_recovery(&c, cx);
         let compare = self.render_compare(&c, cx);
-        let finder = self.finder.as_ref().map(|(f, _)| f.clone());
-        let snapshot_prompt = self.snapshot_prompt.as_ref().map(|(p, _)| p.clone());
-        let web_prompt = self.web_prompt.as_ref().map(|(p, _)| p.clone());
-        let templates = self.templates.as_ref().map(|(p, _)| p.clone());
-        let import = self.import.as_ref().map(|p| p.dialog.clone());
-        let export = self.export.as_ref().map(|(d, _)| d.clone());
-        let history = self.history.as_ref().map(|(h, _)| h.clone());
         let stats = self.stats.as_ref().map(|(s, _)| s.clone());
         if let Some(stats) = &stats {
             let at_left_end = self.binding(cx) == WritingMode::Vertical;
             let band_height = if focused { super::focus_mode::BAR_ZONE } else { super::band::height(window, cx) };
             stats.update(cx, |s, _| s.stand(at_left_end, band_height));
         }
-        let chooser = self.chooser.as_ref().map(|(ch, _)| ch.clone());
-        let replace = self.replace.as_ref().map(|r| r.preview.clone());
-        let ruby_review = self.ruby_review().cloned();
         div()
             .key_context(WORKSPACE)
             .capture_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, window, cx| {
                 let dragging = ws.tile_preview.is_some() || ws.toolbar_takes_drop || ws.holds_memo();
                 if e.keystroke.key == "escape" && dragging {
                     cx.stop_active_drag(window);
-                    ws.tile_preview = None;
                     ws.put_memo_back(window, cx);
                     cx.stop_propagation();
-                    cx.notify();
                 }
             }))
             .on_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, window, cx| {
@@ -430,20 +410,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &SplitWithTitle, w, cx| ws.split_document(true, w, cx)))
             .on_action(cx.listener(|ws, _: &Merge, w, cx| ws.merge_documents(w, cx)))
             .on_action(cx.listener(|ws, _: &TakeSnapshot, w, cx| {
-                let items = ws.subject(false, w, cx);
+                let items = ws.subject(w, cx);
                 ws.take_snapshots(items, "", w, cx)
             }))
             .on_action(cx.listener(|ws, _: &TakeSnapshotTitled, w, cx| {
-                let items = ws.subject(false, w, cx);
+                let items = ws.subject(w, cx);
                 ws.ask_snapshot_title(items, w, cx)
             }))
             .on_action(cx.listener(Self::toggle_inspector))
-            .on_action(cx.listener(Self::open_comments))
-            .on_action(cx.listener(Self::open_snapshots))
-            .on_action(cx.listener(Self::open_related))
+            .on_action(cx.listener(|ws, _: &OpenComments, w, cx| ws.open_tab(InspectorTab::Comments, w, cx)))
+            .on_action(cx.listener(|ws, _: &OpenSnapshots, w, cx| ws.open_tab(InspectorTab::Snapshots, w, cx)))
+            .on_action(cx.listener(|ws, _: &OpenRelated, w, cx| ws.open_tab(InspectorTab::Related, w, cx)))
             .on_action(cx.listener(Self::show_foreshadowing))
             .on_action(cx.listener(|ws, _: &FollowForeshadowing, w, cx| ws.follow_at_caret(w, cx)))
-            .on_action(cx.listener(|_, _: &OpenTargets, _, cx| cx.emit(WorkspaceEvent::OpenTargets)))
             .on_action(cx.listener(|ws, _: &OpenStatistics, window, cx| ws.toggle_statistics(window, cx)))
             .on_action(cx.listener(|ws, _: &OpenWritingHistory, window, cx| ws.open_writing_history(window, cx)))
             .on_action(cx.listener(|ws, _: &ResetSession, _, cx| ws.reset_session(cx)))
@@ -454,24 +433,30 @@ impl Render for Workspace {
                 ws.with_active(w, cx, |p, _, cx| p.toggle_mode(cx))
             }))
             .on_action(cx.listener(|ws, _: &EmptyTrash, w, cx| ws.delete_for_good(None, w, cx)))
+            .on_action(cx.listener(|ws, _: &TreeTrash, w, cx| {
+                let items = ws.chosen_items(w, cx);
+                ws.trash_items(&items, w, cx);
+            }))
             .on_action(cx.listener(|ws, _: &Duplicate, w, cx| {
-                let items = ws.subject(false, w, cx);
+                let items = ws.subject(w, cx);
                 if !items.is_empty() {
                     ws.duplicate_items(items, w, cx);
                 }
             }))
             .on_action(cx.listener(|ws, _: &ConvertItem, w, cx| {
-                let items = ws.subject(false, w, cx);
+                let items = ws.subject(w, cx);
                 ws.convert_items(items, cx);
             }))
             .on_action(cx.listener(|ws, _: &ToggleModeLock, w, cx| {
                 ws.with_active(w, cx, |p, _, cx| p.toggle_mode_lock(cx))
             }))
             .on_action(cx.listener(|ws, _: &ToggleLockDocument, w, cx| {
-                let items = ws.subject(false, w, cx);
+                let items = ws.subject(w, cx);
                 ws.toggle_lock(&items, cx);
             }))
-            .on_action(cx.listener(|ws, _: &ToggleContinuous, w, cx| ws.toggle_continuous(w, cx)))
+            .on_action(
+                cx.listener(|ws, _: &ToggleContinuous, w, cx| ws.with_active(w, cx, |p, w, cx| p.toggle_view(w, cx))),
+            )
             .on_action(cx.listener(|ws, _: &ViewCards, w, cx| ws.view_board(ViewKind::Cards, w, cx)))
             .on_action(cx.listener(|ws, _: &ViewOutline, w, cx| ws.view_board(ViewKind::Outline, w, cx)))
             .on_action(cx.listener(|ws, _: &QuickOpen, w, cx| ws.open_finder(FinderKind::Items, w, cx)))
@@ -560,17 +545,17 @@ impl Render for Workspace {
                 d.child(above_bar.children(self.render_notices(cx)))
             })
             .when_some(stats, |d, s| d.child(s))
-            .when_some(chooser, |d, ch| d.child(ch))
-            .when_some(replace, |d, r| d.child(r))
-            .when_some(ruby_review, |d, r| d.child(r))
-            .when_some(finder, |d, f| d.child(f))
-            .when_some(snapshot_prompt, |d, p| d.child(p))
-            .when_some(web_prompt, |d, p| d.child(p))
+            .children(self.chooser.as_ref().map(|(ch, _)| ch.clone()))
+            .children(self.replace.as_ref().map(|r| r.preview.clone()))
+            .children(self.ruby_review().cloned())
+            .children(self.finder.as_ref().map(|(f, _)| f.clone()))
+            .children(self.snapshot_prompt.as_ref().map(|(p, _)| p.clone()))
+            .children(self.web_prompt.as_ref().map(|(p, _)| p.clone()))
             .child(self.collection_form.clone())
-            .when_some(templates, |d, p| d.child(p))
-            .when_some(import, |d, p| d.child(p))
-            .when_some(export, |d, p| d.child(p))
-            .when_some(history, |d, h| d.child(h))
+            .children(self.templates.as_ref().map(|(p, _)| p.clone()))
+            .children(self.import.as_ref().map(|p| p.dialog.clone()))
+            .children(self.export.as_ref().map(|(d, _)| d.clone()))
+            .children(self.history.as_ref().map(|(h, _)| h.clone()))
             .when_some(compare, |d, r| d.child(r))
             .when_some(recovery, |d, r| d.child(r))
     }

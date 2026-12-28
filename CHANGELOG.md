@@ -4,9 +4,9 @@ All notable changes to Ruqoku. The release workflow takes each release's notes f
 
 ## Unreleased
 
-**Updating from 0.1.1?** The colours of the paper now come from a theme, which you choose in **Settings > Appearance**. The light or dark choice and the accent colour have moved there from **General**. Palettes chosen in **Settings > Editor** or saved in a project no longer apply, but a project keeps its backdrop. If **Black** was your palette for the dark theme, **Pure black background in dark** is on.
+**File formats.** Ruqoku reads the current formats without converting earlier ones. Projects and templates require `project.toml` format 2. Every note in `comments.toml` needs a `kind`, including `kind = "revision"` for a revision note, and both `quote` and `body`. A named layout needs its side panel folder. If the recent list lacks cover details or character counts, open the projects from their folders to list them again.
 
-A few defaults are new: a line spacing of 2.2, ruled lines between the lines of text, an accent colour that follows the theme, rows of cards that start on the side the book is bound on, and BIZ UDゴシック for menus and buttons. Values still at the old defaults change with them, and anything else you set stays. You can change them all in **Settings**.
+**Settings.** Choose the theme, brightness and accent colour in **Settings > Appearance**. Ruqoku doesn't translate old palettes or replace saved values that happened to match an earlier default. New defaults include 2.2 line spacing, ruled lines, the theme's accent colour, card rows that follow the binding, and BIZ UDゴシック for menus and buttons. In the manuscript, converting `...` and `--` and adding a full-width space after `！` or `？` are now on by default.
 
 - **Window.** One toolbar above the page holds the tools of the document you are in. On Windows and Linux, the menus open from Ruqoku's seal at its left end. **Details** opens the inspector, on the side away from the spine.
 - **Spine and side panel.** The top-level folders, Collections, Search, Proofread, Trash and Settings are tabs on the spine. It stands on the right in vertical writing and on the left in horizontal writing. Click a tab to open its panel beside the spine, and click it again to close it.
@@ -20,7 +20,7 @@ A few defaults are new: a line spacing of 2.2, ruled lines between the lines of 
 - **Windows and layouts.** Open several projects side by side, each in its own window. Move a pane to a window of its own, on another screen if you like. **Window > Save workspace layout…** keeps the arrangement of a project's panes and panels under a name, so that you can go back to it later.
 - **Files in Shift_JIS.** Documents, notes and synopses saved in Shift_JIS now open as readable text. To edit such a document, choose **Rewrite as UTF-8**. Until then no command changes its text, and Ruqoku keeps the original in `.ruqoku/originals` when it rewrites a file. Importing a Shift_JIS file with Windows line endings no longer garbles it.
 - **Files changed by other programs.** When a Mac archive or a network drive spells a file's name another way, the document keeps its notes, synopsis and snapshots. If a sync tool changes notes while you work, Ruqoku notices it everywhere and asks before it replaces them. A replace in the whole project leaves out the items that changed after its preview and says how many. Typing in a document that another program changed no longer crashes Ruqoku when the document is open in two panes. A change made while Ruqoku is reading, merging, duplicating or counting documents is no longer lost, even when the file keeps its size and date.
-- **Settings and backups.** One value that can't be read no longer puts every setting back to its default. Ruqoku keeps the settings it can read, and says so if the project isn't being backed up automatically.
+- **Backups.** Automatic backups use only the current project ID and folder. Check the schedule in **Settings > General** and set it again if needed. Existing ZIPs are unchanged. A setting that can't be read no longer resets the others.
 - **Search.** Matches are easier to see in the manuscript, in saved web pages and in PDFs. **Tab** goes straight from the search field to the replacement field. Searching and replacing no longer matches part of a character that is written with a combining mark.
 - **Trash and undo.** Ruqoku asks again if something else goes into the trash before you confirm deleting its contents for good. **Undo** in a notice takes back only the change the notice is about.
 - **Command palette.** **Rename**, **Move to trash** and the other commands for items act on the document you are writing in, or on what is selected where the keyboard is. They used to act on whatever was last selected in the tree, even with the tree closed.
@@ -32,7 +32,7 @@ A few defaults are new: a line spacing of 2.2, ruled lines between the lines of 
 - **Lists in Settings.** The mouse wheel moves only the list of fonts or focus-mode presets under the pointer. The page follows once the list is at its end.
 - **Export and Copy for posting.** The **Document** scope is the document in the pane, without the items under it.
 - **Speed on Linux.** The window opens sooner and Ruqoku takes up less memory, because it no longer starts an OpenGL driver that it doesn't draw with.
-- **Project format.** Projects and project templates now require the current `project.toml` format. A project that 0.1.1 converted keeps its automatic backup settings. Existing ZIPs are unchanged.
+- **Motion on Linux.** Ruqoku reads the desktop portal's standard reduced-motion preference at startup.
 
 ## 0.1.1
 

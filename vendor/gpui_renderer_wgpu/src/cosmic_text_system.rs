@@ -1,3 +1,4 @@
+// Changed from the published gpui_renderer_wgpu 0.3.0. vendor/README.md says how.
 use anyhow::{Context as _, Ok, Result};
 use cosmic_text::{
     Attrs, AttrsList, Ellipsize, Family, Font as CosmicTextFont,
@@ -129,19 +130,7 @@ impl CosmicTextSystem {
     }
 
     pub fn new(system_font_fallback: &str) -> Self {
-        let font_system = FontSystem::new();
-
-        Self(RwLock::new(CosmicTextSystemState {
-            font_system,
-            scratch: ShapeBuffer::default(),
-            swash_scale_context: ScaleContext::new(),
-            pending_glyph_images: FxHashMap::default(),
-            loaded_fonts: Vec::new(),
-            loaded_font_ids_by_key: FxHashMap::default(),
-            font_ids_by_family_cache: FxHashMap::default(),
-            system_font_fallback: system_font_fallback.to_string(),
-            missing_glyph_sink: None,
-        }))
+        Self::with_fonts(FontSystem::new(), system_font_fallback)
     }
 
     pub fn new_without_system_fonts(system_font_fallback: &str) -> Self {
@@ -150,6 +139,10 @@ impl CosmicTextSystem {
             cosmic_text::fontdb::Database::new(),
         );
 
+        Self::with_fonts(font_system, system_font_fallback)
+    }
+
+    fn with_fonts(font_system: FontSystem, system_font_fallback: &str) -> Self {
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
             scratch: ShapeBuffer::default(),
@@ -701,27 +694,14 @@ impl CosmicTextSystemState {
                 .map(|(font_id, family_name)| properties.attributes(*font_id, family_name))
                 .collect();
 
-            let spans = if properties.fallback_chain.is_empty() {
-                let mut spans = SmallVec::<[RunSpan; 4]>::new();
-                spans.push(RunSpan {
-                    start: offs,
-                    end: run_end,
-                    slot: None,
-                    font_id: run.font_id,
-                });
-                spans
-            } else {
-                let loaded_fonts = &self.loaded_fonts;
-                let covers = |id: FontId, ch: char| charmap_covers(loaded_fonts, id, ch);
-                compute_run_spans(
-                    text,
-                    offs,
-                    run.len,
-                    run.font_id,
-                    &properties.fallback_chain,
-                    &covers,
-                )
-            };
+            let spans = compute_run_spans(
+                text,
+                offs,
+                run.len,
+                run.font_id,
+                &properties.fallback_chain,
+                &|id, ch| charmap_covers(&self.loaded_fonts, id, ch),
+            );
 
             for span in spans {
                 let attrs = match span.slot {
@@ -852,12 +832,6 @@ impl CosmicTextSystemState {
         let mut missing_index = 0;
         for (grapheme_start, grapheme) in text.grapheme_indices(true) {
             let grapheme_end = grapheme_start + grapheme.len();
-            while missing_text_indices
-                .get(missing_index)
-                .is_some_and(|text_index| *text_index < grapheme_start)
-            {
-                missing_index += 1;
-            }
             let Some(&text_index) = missing_text_indices.get(missing_index) else {
                 break;
             };
@@ -867,17 +841,10 @@ impl CosmicTextSystemState {
 
             while font_run_end <= text_index && font_run_index + 1 < font_runs.len() {
                 font_run_index += 1;
-                let Some(font_run) = font_runs.get(font_run_index) else {
-                    break;
-                };
-                font_run_end += font_run.len;
+                font_run_end += font_runs[font_run_index].len;
             }
-            let font_class = self.fallback_font_class(
-                font_runs
-                    .get(font_run_index)
-                    .or_else(|| font_runs.last())
-                    .map(|font_run| font_run.font_id),
-            );
+            let font_class =
+                self.fallback_font_class(font_runs.get(font_run_index).map(|run| run.font_id));
             missing_glyphs.push(MissingGlyph::new(grapheme.into(), font_class));
             while missing_text_indices
                 .get(missing_index)
@@ -1107,14 +1074,10 @@ fn pick_covering_slot(
     fallback_chain: &[(FontId, SharedString)],
     covers: &impl Fn(FontId, char) -> bool,
 ) -> Option<usize> {
-    if (ch as u32) <= 0x7F {
+    if ch.is_ascii() || covers(primary, ch) {
         return None;
     }
-    if covers(primary, ch) {
-        return None;
-    }
-    let current_id = slot_font_id(current, primary, fallback_chain);
-    if covers(current_id, ch) {
+    if current.is_some_and(|ix| covers(fallback_chain[ix].0, ch)) {
         return current;
     }
 
@@ -1299,6 +1262,10 @@ mod tests {
         ids.iter()
             .map(|&i| (fid(i), SharedString::from(format!("fb{i}"))))
             .collect()
+    }
+
+    fn ascii_coverage(primary: FontId) -> impl Fn(FontId, char) -> bool {
+        move |id, ch| (id == primary) == ch.is_ascii()
     }
 
     fn span(start: usize, end: usize, slot: Option<usize>, font_id: FontId) -> RunSpan {
@@ -1777,12 +1744,21 @@ mod tests {
     }
 
     #[test]
+    fn ascii_skips_coverage_checks_even_in_a_fallback_run() {
+        let covers = |_: FontId, _: char| panic!("ASCII should not query font coverage");
+        assert_eq!(
+            pick_covering_slot('a', Some(0), fid(0), &chain(&[1]), &covers),
+            None
+        );
+    }
+
+    #[test]
     fn primary_wins_over_current_fallback_when_primary_covers() {
         let primary = fid(0);
         let fb = chain(&[1, 2]);
         let covers = |id: FontId, _: char| id == fid(0) || id == fid(1);
         assert_eq!(
-            pick_covering_slot('a', Some(0), primary, &fb, &covers),
+            pick_covering_slot('字', Some(0), primary, &fb, &covers),
             None
         );
     }
@@ -1792,7 +1768,7 @@ mod tests {
         let primary = fid(0);
         let fb = chain(&[1]);
         let covers = |_: FontId, _: char| true;
-        assert_eq!(pick_covering_slot('a', None, primary, &fb, &covers), None);
+        assert_eq!(pick_covering_slot('字', None, primary, &fb, &covers), None);
     }
 
     #[test]
@@ -1825,7 +1801,7 @@ mod tests {
         let primary = fid(0);
         let fb: SmallVec<[(FontId, SharedString); 4]> = SmallVec::new();
         let covers = |_: FontId, _: char| false;
-        assert_eq!(pick_covering_slot('a', None, primary, &fb, &covers), None);
+        assert_eq!(pick_covering_slot('字', None, primary, &fb, &covers), None);
     }
 
     #[test]
@@ -1852,13 +1828,7 @@ mod tests {
         let primary = fid(0);
         let fb = chain(&[1]);
         // primary covers ascii. fallback covers cjk.
-        let covers = |id: FontId, ch: char| {
-            if id == primary {
-                ch.is_ascii()
-            } else {
-                !ch.is_ascii()
-            }
-        };
+        let covers = ascii_coverage(primary);
         let text = "a字b";
         let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers);
         // '字' is 3 bytes so split is at 1 then 4.
@@ -1876,13 +1846,7 @@ mod tests {
     fn run_spans_respect_run_offset() {
         let primary = fid(0);
         let fb = chain(&[1]);
-        let covers = |id: FontId, ch: char| {
-            if id == primary {
-                ch.is_ascii()
-            } else {
-                !ch.is_ascii()
-            }
-        };
+        let covers = ascii_coverage(primary);
         // outer text has a prefix that is not part of this run.
         let text = "xx字y";
         let run_offset = 2;
@@ -1930,13 +1894,7 @@ mod tests {
     fn run_spans_collapse_adjacent_same_slot() {
         let primary = fid(0);
         let fb = chain(&[1]);
-        let covers = |id: FontId, ch: char| {
-            if id == primary {
-                ch.is_ascii()
-            } else {
-                !ch.is_ascii()
-            }
-        };
+        let covers = ascii_coverage(primary);
         let text = "字字字";
         let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers);
         assert_eq!(spans.as_slice(), &[span(0, text.len(), Some(0), fid(1))]);

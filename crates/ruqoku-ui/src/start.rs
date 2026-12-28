@@ -61,7 +61,6 @@ struct Book {
     chars: usize,
     opened: Timestamp,
     here: bool,
-    created: Option<Timestamp>,
     details: Details,
 }
 
@@ -73,8 +72,7 @@ impl Book {
             chars: p.manuscript_chars,
             opened: p.last_opened,
             here: RecentList::exists(p),
-            created: p.created(),
-            details: p.details.clone().unwrap_or_else(|| Details { vertical: true, ..Details::default() }),
+            details: p.details.clone(),
         }
     }
 
@@ -172,7 +170,7 @@ impl StartScreen {
         match (&self.form, self.front()) {
             (Some(f), _) => Some(unwritten(f.begun, "続き")),
             (None, Some(b)) => Some(Label {
-                number: BookNumber::new(b.created?),
+                number: BookNumber::new(b.details.created?),
                 chars: b.chars,
                 price_plus: blurb::extra(b.chars, &b.details.targets),
                 book: Some(b.path.clone()),
@@ -223,19 +221,14 @@ impl StartScreen {
 
     fn find_folder(&mut self, lost: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = Some(cx.t("cover.find_folder").into());
-        let asked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut chosen))) = asked.await else { return };
-            let Some(folder) = chosen.pop() else { return };
-            let _ = this.update_in(cx, |s, window, cx| match Project::resolve(&folder) {
-                Some(found) => {
-                    s.restore_focus(window, cx);
-                    menus::update_recent(cx, |recent| recent.relocate(&lost, &found));
-                }
-                None => window.push_notification(cx.t("open.not_a_project"), cx),
-            });
-        })
-        .detach();
+        let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt };
+        widgets::ask_path(options, window, cx, move |s, folder, window, cx| match Project::resolve(&folder) {
+            Some(found) => {
+                s.restore_focus(window, cx);
+                menus::update_recent(cx, |recent| recent.relocate(&lost, &found));
+            }
+            None => window.push_notification(cx.t("open.not_a_project"), cx),
+        });
     }
 
     fn language(&mut self, lang: Lang, cx: &mut Context<Self>) {
@@ -269,7 +262,7 @@ impl Render for StartScreen {
         };
         let (view, edges) = (window.viewport_size(), window_paddings(window));
         let view = size(view.width - edges.left - edges.right, view.height - edges.top - edges.bottom);
-        let room = Room::new(view, self.form.is_some());
+        let room = Room::new(view, self.form.as_ref().map(new_project::NewForm::height));
         let narrowed = std::mem::replace(&mut self.front_only, room.front_only()) != room.front_only();
         if narrowed && self.on_a_button(window, cx) {
             let focus = self.focus.clone();

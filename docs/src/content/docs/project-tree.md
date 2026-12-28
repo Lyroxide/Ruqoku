@@ -11,7 +11,7 @@ Click a tab on the spine to open its panel. Click the same tab again, press **Ct
 
 At the top of the panel is the folder's name, which you can click to open the folder itself. Beside it are buttons for **Filter by title**, **New document** and **New folder**.
 
-When the window is too low for every tab, the last folders go under **More**. Click it and choose a folder.
+When the window is too low for every tab, the last folders go under **More**. Click it and choose a folder. You can also use **Tab** to reach **More** or the project title, then press **Enter** to open the menu.
 
 To see icons instead of names on the spine, right-click a tab and choose **Show the spine as icons**. A folder without an icon of its own shows a character from its name.
 
@@ -110,7 +110,7 @@ Changing a title also renames the file or folder on disk. A chapter takes its do
 
 Drag a row to a new place. A line or a frame shows where it lands.
 
-- Drop on the upper or lower edge of a row to place the item before or after it.
+- Drop on the upper or lower edge of a row to place the item before or after it. Drop in the space below the last row to place it after that row.
 - Drop on the middle of a folder or document to put the item inside it, at the end.
 - A picture, PDF or web page row only takes items before or after it.
 - To move an item to another top-level folder, drop it on that folder's tab. Hold it over the tab for a moment to open the folder's panel and choose the exact place.
@@ -134,8 +134,8 @@ Other tree keys:
 |---|---|
 | **Up**, **Down** | Previous or next row |
 | **Right** | Expand, or go to the first item inside |
-| **Left** | Collapse, or go to the folder above |
-| **Enter** | Open, or expand a row that doesn't open |
+| **Left** | Collapse an open row, or select the parent of a closed or empty row |
+| **Enter** | Open |
 
 ### Where items can't go
 
@@ -184,7 +184,7 @@ Labels, statuses and collections are covered in [Planning](../planning/).
 
 Choose **Duplicate** from the context menu or **Document > Duplicate**. The copy appears directly after the original and is named like "赤鉛筆の印 (copy)". Everything under the item is copied too, with the same titles.
 
-The copies keep the icon, label, status, keywords, custom fields and export setting, but not a lock. Snapshots stay with the original. Pictures, PDFs and web pages can't be duplicated.
+Copies keep the icon, label, status, keywords, custom fields, comments, target, writing direction and export setting. They are unlocked for editing. Snapshots stay with the original. Pictures, PDFs and web pages can't be duplicated.
 
 ## Change a folder into a document
 
@@ -204,7 +204,7 @@ To unlock it, choose **Unlock** from the context menu, or click the lock on the 
 2. Press **Ctrl+K** or choose **Document > Split at caret**.
 3. Type a title for the new document and press **Enter**.
 
-The text from the caret onward moves into a new document directly after the original, at the same level. Its title starts as the old title followed by " 2".
+The text from the caret onward moves into a new document directly after the original, at the same level. Its title starts as the old title followed by " 2". Both parts keep the original export setting. Comments move with the start of their passage. A comment spanning the split stays on the first part.
 
 To title the new part with words from the text, select those words and press **Ctrl+Shift+K** or choose **Document > Split with selection as title**. The split happens at the start of the selection, and the selected words stay at the top of the new document.
 
@@ -219,7 +219,11 @@ The first document keeps everything. The texts are joined in tree order with one
 
 The other documents go to the trash with their text unchanged. Ruqoku also takes a snapshot of every document first. If the documents are not at the same level, the command says **Only documents at the same level can be merged**.
 
-In the Cards and Outline views, **Ctrl+Shift+M** merges the selected cards or rows. Elsewhere it merges the document in the active pane with the next one.
+Select at least two rows in a filtered tree, Cards or Outline. In Continuous view, select the documents in the tree. In an unfiltered tree or a single document you can still merge with the next sibling. The documents must have the same export setting.
+
+Comments follow their passages into the merged document. Split and merge results open in an unlocked pane.
+
+If you edited the text in another app and Ruqoku found a comment's passage in a new position, you can still undo a split or merge in the tree. **Undo** and **Redo** stop if they would hide newer writing or overwrite a later change to a comment.
 
 ## Leave documents out of export
 
@@ -227,9 +231,13 @@ Choose **Exclude from export with descendants** to keep a part of **Manuscript**
 
 ## Delete items and empty the trash
 
-With the tree focused, press **Delete** or choose **Document > Move to trash** to move the selected items to the trash. On a Mac, **Command+Backspace** also works. You can also choose **Move to trash** from the context menu, or drag the items onto the trash at the foot of the spine.
+Choose **Document > Move to trash** to move the current document or selected items to the trash. With the tree focused, you can also press **Delete** (**Command+Backspace** also works on a Mac). You can also choose **Move to trash** from the context menu, or drag the items onto the trash at the foot of the spine.
+
+To put the items straight back, click **Undo** in the **Moved to the trash** notice.
 
 ### Restore an item
+
+An open document marked **In Trash** is read-only, even after you reopen the project. Restore it to edit the text. Any lock you set before moving it to the trash stays in place.
 
 Click the trash at the foot of the spine to open it. Click the **Restore** button on an item at the top level, or choose **Restore from trash** from the context menu. The item goes back to where it was. If that place is gone, it goes to **Research**. To put it somewhere else, drag it onto another tab of the spine.
 
@@ -243,12 +251,12 @@ Files Ruqoku doesn't manage, such as `references.md`, stay on disk. A folder lef
 
 ## Undo changes to the tree
 
-The tree has its own undo history, separate from the text. With the tree or the spine focused, press **Ctrl+Z** to undo the last change to the project's structure, and **Ctrl+Shift+Z** or **Ctrl+Y** to redo it.
+The tree has its own undo history, separate from the text. With the tree or the spine focused, press **Ctrl+Z** to undo the last change to the project's structure, and **Ctrl+Shift+Z** or **Ctrl+Y** to redo it. The **Undo** button in a notice applies only to the latest change. After another change the button disappears and the notice closes on its own.
 
 The history covers creating, renaming, moving, deleting and restoring items, splitting and merging, duplicating, importing, and changes to labels, statuses, locks and other fields. **Ctrl+Z** in the Cards and Outline views uses the same history. It keeps the last 200 changes.
 
 - Undoing the creation of an item moves the item to the trash.
-- If an item has changed since, Ruqoku keeps it and says **The item has changed since, so this step cannot be undone**.
+- If undo or redo would discard later edits, Ruqoku keeps the edits and says **The item has changed, so this step can't be applied**.
 - Emptying the trash or deleting an item for good clears the history.
 - The history ends when you close the project.
 

@@ -2,7 +2,7 @@
 //!
 //! Text is handed over as an immutable [`Document`] snapshot (cheap: paragraphs
 //! are shared) and serialised on the background thread, so typing is never
-//! blocked by a save. Every write goes through [`fsx::write_atomic_with`].
+//! blocked by a save.
 //!
 //! Writes to different files are independent and land in no particular order,
 //! except that writes which create their folder go first. The latest content
@@ -33,7 +33,6 @@ use crate::notation;
 use crate::project::originals;
 use crate::timestamp::{Day, Timestamp};
 
-/// Timing of the queue.
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
     /// Write after this long without changes.
@@ -124,16 +123,15 @@ impl Content {
         }
     }
 
-    fn same_text(&self, other: &Content) -> bool {
+    pub(crate) fn same_text(&self, other: &Content) -> bool {
         match (self, other) {
             (Content::Text { doc: a, blank: x }, Content::Text { doc: b, blank: y }) => a == b && x == y,
             (Content::Bytes(a), Content::Bytes(b)) => a == b,
-            (Content::Absent, Content::Absent) => true,
             _ => self.bytes() == other.bytes(),
         }
     }
 
-    pub(crate) fn recoverable(&self) -> Option<Vec<u8>> {
+    pub fn recoverable(&self) -> Option<Vec<u8>> {
         match self {
             Content::Absent => None,
             c => Some(c.bytes()),
@@ -223,9 +221,7 @@ impl ProjectRevision {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Seen {
     Absent,
-    /// A read failed. A pending replacement must not hide this, and a
-    /// rescan must notice even a repair that removes the file.
-    Unreadable,
+    Unconfirmed,
     Present { len: u64, modified: Option<SystemTime>, hash: [u8; 32], utf8: bool },
 }
 
@@ -393,7 +389,7 @@ impl Fingerprints {
         let Ok(modified) = meta.modified() else { return false };
         matches!(
             self.lock().seen.get(path),
-            Some(Seen::Present { len, modified: Some(m), utf8: true, .. }) if *len == meta.len() && *m == modified
+            Some(Seen::Present { len, modified: Some(m), .. }) if *len == meta.len() && *m == modified
         )
     }
 
@@ -450,8 +446,7 @@ impl Fingerprints {
         }
     }
 
-    /// The files [`Self::looked`] found changed since the last call, for
-    /// a rescan to look at.
+    /// The files found changed since the last call, for a rescan to look at.
     pub fn take_changed(&self) -> HashSet<PathBuf> {
         std::mem::take(&mut self.lock().changed)
     }
@@ -464,12 +459,12 @@ impl Fingerprints {
         self.lock().identities.get(path).copied()
     }
 
-    pub(crate) fn note_unreadable(&self, path: &Path) {
-        self.set(path, Some(Seen::Unreadable));
+    pub(crate) fn invalidate(&self, path: &Path) {
+        self.set(path, Some(Seen::Unconfirmed));
     }
 
-    pub(crate) fn unreadable(&self, path: &Path) -> bool {
-        matches!(self.lock().seen.get(path), Some(Seen::Unreadable))
+    pub(crate) fn unconfirmed(&self, path: &Path) -> bool {
+        matches!(self.lock().seen.get(path), Some(Seen::Unconfirmed))
     }
 
     fn holds(&self, path: &Path, bytes: &[u8]) -> bool {
@@ -478,7 +473,7 @@ impl Fingerprints {
                 *len == bytes.len() as u64 && blake3::hash(bytes).as_bytes() == hash
             }
             Some(Seen::Absent) => bytes.is_empty(),
-            Some(Seen::Unreadable) | None => false,
+            Some(Seen::Unconfirmed) | None => false,
         }
     }
 
@@ -492,14 +487,18 @@ impl Fingerprints {
         matches!(self.lock().seen.get(path), Some(Seen::Absent | Seen::Present { utf8: true, .. }))
     }
 
-    /// Notes a file never read as missing, as Ruqoku found it.
-    pub fn note_absent_unless_seen(&self, path: &Path) {
-        if !self.lock().seen.contains_key(path) {
-            self.set(path, Some(Seen::Absent));
-        }
+    pub(crate) fn baseline(&self, path: &Path) -> io::Result<Option<journal::Stamp>> {
+        let seen = match self.last_seen(path) {
+            Some(known) => known,
+            None => self.peek(path)?.map_or(Seen::Absent, |f| f.seen),
+        };
+        Ok(match seen {
+            Seen::Present { len, hash, .. } => Some((len, hash)),
+            Seen::Absent | Seen::Unconfirmed => None,
+        })
     }
 
-    fn note_written(&self, path: &Path, bytes: Option<&[u8]>) {
+    pub(crate) fn note_written(&self, path: &Path, bytes: Option<&[u8]>) {
         let seen = match bytes {
             Some(b) => {
                 let meta = std::fs::metadata(path).ok();
@@ -525,12 +524,6 @@ impl Fingerprints {
         self.set(to, old);
     }
 
-    /// Forgets a file: the next write goes ahead whatever is on disk (the
-    /// writer chose "Keep mine").
-    pub fn forget(&self, path: &Path) {
-        self.set(path, None);
-    }
-
     /// A counter that moves on whenever a file is noted or forgotten.
     pub fn epoch(&self) -> u64 {
         self.lock().epoch
@@ -551,12 +544,7 @@ impl Fingerprints {
     }
 
     pub(crate) fn peek_quickly(&self, path: &Path) -> io::Result<Option<Found>> {
-        let known = self.last_seen(path);
-        if let Some(Seen::Present { len, modified: Some(modified), .. }) = known
-            && let Ok(meta) = std::fs::metadata(path)
-            && meta.len() == len
-            && meta.modified().is_ok_and(|m| m == modified)
-        {
+        if std::fs::metadata(path).is_ok_and(|meta| self.seems_unchanged(path, &meta)) {
             return Ok(None);
         }
         self.peek(path)
@@ -581,7 +569,6 @@ impl Fingerprints {
         Ok(Some(Found { path: path.to_path_buf(), bytes: read.map(|(b, _)| b), seen, identity }))
     }
 
-    /// Whether Ruqoku has ever recorded a fingerprint for `path`.
     pub fn is_tracked(&self, path: &Path) -> bool {
         self.lock().seen.contains_key(path)
     }
@@ -594,30 +581,37 @@ impl Fingerprints {
         self.set(&found.path, Some(found.seen.clone()));
     }
 
+    pub(crate) fn ensure_unchanged(&self, path: &Path) -> Result<(), WriteError> {
+        match self.check(path)? {
+            OnDisk::Unchanged => Ok(()),
+            OnDisk::Changed => Err(WriteError::Conflict),
+        }
+    }
+
     /// Whether the file is as Ruqoku last saw it. A file never seen counts
     /// as unchanged. The content decides: a tool that rewrites a file as it
     /// was is not taken for an edit, and an edit that leaves the size and
     /// the time as they were still is one.
-    pub fn check(&self, path: &Path) -> OnDisk {
-        let Some(seen) = self.last_seen(path) else { return OnDisk::Unchanged };
+    pub fn check(&self, path: &Path) -> io::Result<OnDisk> {
+        let Some(seen) = self.last_seen(path) else { return Ok(OnDisk::Unchanged) };
         let meta = match std::fs::metadata(path) {
             Ok(m) => Some(m),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(_) => return OnDisk::Unchanged,
+            Err(e) => return Err(e),
         };
-        match (&seen, meta) {
-            (Seen::Absent | Seen::Unreadable, None) => OnDisk::Unchanged,
-            (Seen::Absent | Seen::Unreadable, Some(_)) | (Seen::Present { .. }, None) => OnDisk::Changed,
+        Ok(match (&seen, meta) {
+            (Seen::Absent | Seen::Unconfirmed, None) => OnDisk::Unchanged,
+            (Seen::Absent | Seen::Unconfirmed, Some(_)) | (Seen::Present { .. }, None) => OnDisk::Changed,
             (Seen::Present { len, .. }, Some(m)) if *len != m.len() => OnDisk::Changed,
             (Seen::Present { .. }, Some(_)) => {
                 let (bytes, meta) = match fsx::read_with_meta(path) {
                     Ok(r) => r,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => return OnDisk::Changed,
-                    Err(_) => return OnDisk::Unchanged,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(OnDisk::Changed),
+                    Err(e) => return Err(e),
                 };
                 let found = seen_of(Some((&bytes, &meta)));
                 if !seen.same_content(&found) {
-                    return OnDisk::Changed;
+                    return Ok(OnDisk::Changed);
                 }
                 if seen != found
                     && let Some(known) = self.lock().seen.get_mut(path).filter(|known| known.same_content(&found))
@@ -626,7 +620,7 @@ impl Fingerprints {
                 }
                 OnDisk::Unchanged
             }
-        }
+        })
     }
 }
 
@@ -639,12 +633,12 @@ struct OpJob {
 #[derive(Default)]
 struct State {
     jobs: HashMap<PathBuf, Job>,
-    in_flight: Vec<PathBuf>,
     writing: HashMap<PathBuf, Content>,
     failures: HashMap<PathBuf, WriteError>,
     conflicts: HashMap<PathBuf, Job>,
     ops: VecDeque<OpJob>,
-    op_running: bool,
+    op_running: Option<PathBuf>,
+    kept_outside: bool,
     moving: Vec<(PathBuf, PathBuf)>,
     vacating_dirs: Vec<PathBuf>,
     shutdown: bool,
@@ -702,10 +696,10 @@ impl State {
             for jobs in [&mut self.jobs, &mut self.conflicts] {
                 if let Some(job) = jobs.remove(from) {
                     jobs.insert(to.to_owned(), job);
+                    if let Some(failure) = self.failures.remove(from) {
+                        self.failures.insert(to.to_owned(), failure);
+                    }
                 }
-            }
-            if let Some(failure) = self.failures.remove(from) {
-                self.failures.insert(to.to_owned(), failure);
             }
         }
         self.ops.push_back(OpJob { op, retry_at: None, held: Vec::new() });
@@ -740,15 +734,19 @@ impl State {
         })
     }
 
+    fn operation_path(op: &Operation) -> PathBuf {
+        op.paths().next().map(Path::to_owned).unwrap_or_else(|| PathBuf::from(op.name()))
+    }
+
     fn take_op(&mut self, now: Instant) -> Option<Operation> {
-        if self.op_running {
+        if self.op_running.is_some() {
             return None;
         }
         let first = self.ops.front()?;
         if first.retry_at.is_some_and(|r| r > now) || !first.held.is_empty() {
             return None;
         }
-        self.op_running = true;
+        self.op_running = Some(Self::operation_path(&first.op));
         let op = self.ops.pop_front().expect("the first operation was just read").op;
         self.moving = op.moves().map(|(a, b)| (a.to_owned(), b.to_owned())).collect();
         self.vacating_dirs = op
@@ -763,18 +761,6 @@ impl State {
             self.writing.insert(path, content);
         }
         Some(op)
-    }
-
-    fn hold_op(&mut self, op: Operation, changed: Vec<PathBuf>) {
-        tracing::warn!(op = op.name(), "a file changed outside Ruqoku; the operation is held");
-        self.op_running = false;
-        self.moving.clear();
-        self.vacating_dirs.clear();
-        self.version += 1;
-        for p in op.paths() {
-            self.writing.remove(p);
-        }
-        self.ops.push_front(OpJob { op, retry_at: None, held: changed });
     }
 
     fn held_op(&mut self, path: &Path) -> Option<&mut OpJob> {
@@ -816,6 +802,17 @@ impl State {
         self.failures.remove(index);
         self.version += 1;
         true
+    }
+
+    fn discard_writes_until_move(&mut self, path: &Path) {
+        for job in &mut self.ops {
+            job.op.drop_path(path);
+            if job.op.moves().any(|(from, _)| from == path) {
+                break;
+            }
+        }
+        self.jobs.remove(path);
+        self.failures.remove(path);
     }
 
     fn before_queued_moves<'a>(&'a self, mut path: &'a Path) -> &'a Path {
@@ -872,16 +869,12 @@ impl State {
         due.sort_by_key(|w| !w.folder.creates());
         for w in &due {
             self.jobs.remove(&w.path);
-            self.in_flight.push(w.path.clone());
             self.writing.insert(w.path.clone(), w.content.clone());
         }
         (due, next)
     }
 
     fn finish(&mut self, mut w: Write, result: Result<(), WriteError>, now: Instant, timing: &Timing) {
-        if let Some(i) = self.in_flight.iter().position(|p| *p == w.path) {
-            self.in_flight.swap_remove(i);
-        }
         self.writing.remove(&w.path);
         self.version += 1;
         let e = match result {
@@ -894,30 +887,30 @@ impl State {
             }
             Err(e) => e,
         };
-        if let Some(o) = self.ops.iter_mut().find(|o| o.op.touches(&w.path)) {
-            o.op.inherit_folder(&w.path, w.folder);
-            self.failures.remove(&w.path);
-            return;
-        }
-        for o in &self.ops {
+        for o in &mut self.ops {
+            if o.op.touches(&w.path) {
+                o.op.inherit_folder(&w.path, w.folder);
+                self.failures.remove(&w.path);
+                return;
+            }
             if let Some((_, to)) = o.op.moves().find(|(from, _)| *from == w.path) {
                 w.path = to.to_owned();
             }
         }
+        let job = Job {
+            content: w.content,
+            folder: w.folder,
+            first: now,
+            last: now,
+            immediate: true,
+            retry_at: None,
+            generation: w.generation,
+        };
         if e == WriteError::Conflict {
             tracing::warn!("a file changed outside Ruqoku; the write is held");
             let newer = self.jobs.remove(&w.path).filter(|n| n.generation > w.generation);
-            let held = newer.unwrap_or(Job {
-                content: w.content,
-                folder: w.folder,
-                first: now,
-                last: now,
-                immediate: true,
-                retry_at: None,
-                generation: w.generation,
-            });
             self.failures.remove(&w.path);
-            self.conflicts.insert(w.path, held);
+            self.conflicts.insert(w.path, newer.unwrap_or(job));
             return;
         }
         tracing::warn!(error = %e, "write failed");
@@ -929,53 +922,44 @@ impl State {
                 newer.folder = w.folder.then(newer.folder);
             }
             _ => {
-                let job = Job {
-                    content: w.content,
-                    folder: w.folder,
-                    first: now,
-                    last: now,
-                    immediate: true,
-                    retry_at: Some(retry_at),
-                    generation: w.generation,
-                };
-                self.jobs.insert(w.path, job);
+                self.jobs.insert(w.path, Job { retry_at: Some(retry_at), ..job });
             }
         }
     }
 
     fn finish_op(&mut self, op: Operation, result: Result<(), OpError>, now: Instant, timing: &Timing) {
-        self.op_running = false;
+        self.op_running = None;
         self.moving.clear();
         self.vacating_dirs.clear();
         self.version += 1;
-        let paths: Vec<PathBuf> = op.paths().map(Path::to_path_buf).collect();
-        for p in &paths {
+        self.kept_outside |= op.kept_outside;
+        for p in op.paths() {
             self.writing.remove(p);
+            self.failures.remove(p);
         }
-        match result {
+        let error = match result {
             Ok(()) => {
                 self.project_revision = ProjectRevision { version: self.version, saved_at: Some(Timestamp::now()) };
-                for p in &paths {
-                    self.failures.remove(p);
-                }
+                return;
             }
-            Err(e) => {
-                let error = match e {
-                    OpError::Failed(e) => e,
-                    OpError::Crashed => WriteError::Io { kind: io::ErrorKind::Interrupted, message: "stopped".into() },
-                };
-                tracing::warn!(op = op.name(), error = %error, "an operation stopped short");
-                if let Some(p) = paths.first() {
-                    self.failures.insert(p.clone(), error);
-                }
-                self.ops.push_front(OpJob { op, retry_at: Some(now + timing.retry), held: Vec::new() });
+            Err(OpError::Conflicts(held)) => {
+                tracing::warn!(op = op.name(), "a file changed outside Ruqoku; the operation is held");
+                self.ops.push_front(OpJob { op, retry_at: None, held });
+                return;
             }
+            Err(OpError::Failed(e)) => e,
+            Err(OpError::Crashed) => WriteError::Io { kind: io::ErrorKind::Interrupted, message: "stopped".into() },
+        };
+        tracing::warn!(op = op.name(), error = %error, "an operation stopped short");
+        if let Some(p) = op.paths().next() {
+            self.failures.insert(p.to_owned(), error);
         }
+        self.ops.push_front(OpJob { op, retry_at: Some(now + timing.retry), held: Vec::new() });
     }
 
     fn attempted(&self) -> bool {
-        self.in_flight.is_empty()
-            && !self.op_running
+        self.writing.is_empty()
+            && self.op_running.is_none()
             && self.ops.front().is_none_or(|o| !o.held.is_empty() || o.retry_at.is_some())
             && self
                 .jobs
@@ -984,7 +968,7 @@ impl State {
     }
 
     fn idle(&self) -> bool {
-        self.jobs.is_empty() && self.in_flight.is_empty() && self.ops.is_empty() && !self.op_running
+        self.jobs.is_empty() && self.writing.is_empty() && self.ops.is_empty() && self.op_running.is_none()
     }
 
     fn status(&self) -> SaveStatus {
@@ -1118,11 +1102,9 @@ impl SaveQueue {
         self.shared.cv.notify_all();
     }
 
-    /// Writes everything pending now and waits until each write has been
-    /// attempted. Returns the failures. It blocks for as long as
-    /// the writes take, up to `timeout`: the UI thread calls it only through
-    /// the background executor, or [`Self::flush_soon`] instead.
-    /// Writes held as conflicts are not failures; they wait for the writer.
+    /// Writes everything pending and waits for each attempt, up to `timeout`.
+    /// Use [`Self::flush_soon`] to avoid blocking. Returns the failures,
+    /// including a held operation but not individual writes held as conflicts.
     pub fn flush(&self, timeout: Duration) -> Result<(), Vec<Failure>> {
         let deadline = Instant::now() + timeout;
         let mut st = self.shared.state();
@@ -1140,9 +1122,10 @@ impl SaveQueue {
         } else {
             let mut f: Vec<Failure> =
                 st.failures.iter().map(|(p, e)| Failure { path: p.clone(), error: e.clone() }).collect();
-            let pending = st.jobs.keys().chain(st.in_flight.iter()).cloned().collect::<Vec<_>>();
-            let ops = st.ops.iter().filter_map(|o| o.op.paths().next().map(Path::to_path_buf));
-            for p in pending.into_iter().chain(ops) {
+            let batch = st.writing.keys().filter(|_| st.op_running.is_none());
+            let pending = st.jobs.keys().chain(batch).chain(&st.op_running).cloned();
+            let ops = st.ops.iter().map(|o| State::operation_path(&o.op));
+            for p in pending.chain(ops) {
                 if !f.iter().any(|x| x.path == p) {
                     f.push(Failure { path: p, error: WriteError::TimedOut });
                 }
@@ -1159,6 +1142,10 @@ impl SaveQueue {
     /// A counter that changes whenever the status may have changed.
     pub fn version(&self) -> u64 {
         self.shared.state().version
+    }
+
+    pub fn take_kept_outside(&self) -> bool {
+        std::mem::take(&mut self.shared.state().kept_outside)
     }
 
     /// Identifies the last submitted write or file operation. Unlike
@@ -1184,7 +1171,6 @@ impl SaveQueue {
     pub fn is_pending(&self, path: &Path) -> bool {
         let st = self.shared.state();
         st.jobs.contains_key(path)
-            || st.in_flight.iter().any(|p| p == path)
             || st.conflicts.contains_key(path)
             || st.held_by_op(path)
             || st.ops.iter().any(|o| o.op.moves().any(|(from, _)| from == path))
@@ -1192,7 +1178,6 @@ impl SaveQueue {
             || st.writing.contains_key(path)
     }
 
-    /// The pending content for a failing path, for "Save a copy elsewhere…".
     pub fn pending_bytes(&self, path: &Path) -> Option<Vec<u8>> {
         self.pending(path).map(|c| c.bytes())
     }
@@ -1240,22 +1225,29 @@ impl SaveQueue {
             && [path, &self.source_path(path)].into_iter().any(|p| self.shared.seen.not_utf8(p))
     }
 
-    pub fn failing_paths(&self) -> Vec<PathBuf> {
+    /// Failed writes whose content can be saved elsewhere. Moves and
+    /// removals have no bytes of their own.
+    pub fn copyable_failures(&self) -> Vec<(PathBuf, Content)> {
         let st = self.shared.state();
-        let mut v: Vec<PathBuf> = st.failures.keys().cloned().collect();
-        v.sort();
-        v
+        let mut failures: Vec<_> = st
+            .failures
+            .keys()
+            .filter_map(|path| {
+                let content = st.pending(path)?;
+                (!matches!(content, Content::Absent)).then(|| (path.clone(), content))
+            })
+            .collect();
+        failures.sort_by(|a, b| a.0.cmp(&b.0));
+        failures
     }
 
     /// Gives up on every failing write (the user chose to discard).
     pub fn discard_failing(&self) {
         let mut st = self.shared.state();
-        let failing: Vec<PathBuf> = st.failures.keys().cloned().collect();
-        for p in failing {
+        for p in std::mem::take(&mut st.failures).into_keys() {
             st.jobs.remove(&p);
             st.ops.retain(|o| o.op.paths().next() != Some(p.as_path()));
         }
-        st.failures.clear();
         st.version += 1;
     }
 
@@ -1269,12 +1261,15 @@ impl SaveQueue {
     }
 
     /// "Keep mine": the held content is written over the other version.
-    pub fn keep_mine(&self, path: &Path) {
+    #[cfg(test)]
+    pub(crate) fn keep_mine(&self, path: &Path) {
+        self.shared.seen.set(path, None);
         self.settle(path, true, Operation::ordered("keep_mine"));
     }
 
     /// Returns false if dropping the index would also discard unsaved files.
-    pub fn use_theirs(&self, path: &Path) -> bool {
+    #[cfg(test)]
+    pub(crate) fn use_theirs(&self, path: &Path) -> bool {
         self.settle(path, false, Operation::ordered("use_theirs"))
     }
 
@@ -1282,7 +1277,7 @@ impl SaveQueue {
     /// the held content over theirs (`keep_mine`) or drops it. `first`, such
     /// as the snapshot of the version given up, is written before anything
     /// else happens to the file.
-    pub fn settle(&self, path: &Path, keep_mine: bool, first: Operation) -> bool {
+    pub(crate) fn settle(&self, path: &Path, keep_mine: bool, first: Operation) -> bool {
         let mut st = self.shared.state();
         if !keep_mine
             && self.shared.root.get().is_some_and(|root| path == root.join(crate::project::MANIFEST))
@@ -1294,7 +1289,6 @@ impl SaveQueue {
         } else if let Some(j) = st.conflicts.remove(path) {
             let mut op = first;
             if keep_mine {
-                self.shared.seen.forget(path);
                 match j.content {
                     Content::Absent => op.remove(path.to_path_buf()),
                     content => op.write(path.to_path_buf(), j.folder, content),
@@ -1306,12 +1300,8 @@ impl SaveQueue {
             st.version += 1;
         } else if let Some(o) = st.held_op(path) {
             o.held.retain(|p| p != path);
-            if keep_mine {
-                self.shared.seen.forget(path);
-            } else {
-                o.op.drop_path(path);
-                st.jobs.remove(path);
-                st.failures.remove(path);
+            if !keep_mine {
+                st.discard_writes_until_move(path);
             }
             if !first.is_empty() {
                 st.ops.push_front(OpJob { op: first, retry_at: None, held: Vec::new() });
@@ -1394,17 +1384,23 @@ fn op_contents(op: &Operation) -> Vec<(PathBuf, Content)> {
         .collect()
 }
 
-fn changed_targets(op: &Operation, seen: &Fingerprints) -> Vec<PathBuf> {
+fn changed_targets(op: &Operation, s: &Shared) -> Result<Vec<PathBuf>, WriteError> {
+    if s.root.get().is_some_and(|root| op.paths().any(|p| fsx::redirected_in(root, p))) {
+        return Err(WriteError::Redirected);
+    }
+    if op.committed() {
+        return Ok(Vec::new());
+    }
     let mut v: Vec<PathBuf> = Vec::new();
-    for s in op.steps() {
-        if let journal::OpStep::Write { path, .. } | journal::OpStep::Remove { path } = s
+    for step in op.steps() {
+        if let OpStep::Write { path, .. } | OpStep::Remove { path } = step
             && !v.contains(path)
-            && seen.check(path) == OnDisk::Changed
+            && s.seen.check(path)? == OnDisk::Changed
         {
             v.push(path.clone());
         }
     }
-    v
+    Ok(v)
 }
 
 enum NextWork {
@@ -1444,29 +1440,23 @@ fn worker(s: Arc<Shared>) {
             }
             NextWork::Op(mut op) => {
                 drop(st);
-                let changed = if op.committed() { Vec::new() } else { changed_targets(&op, &s.seen) };
-                if !changed.is_empty() {
-                    st = s.state();
-                    st.hold_op(op, changed);
-                    s.done.notify_all();
-                    continue;
-                }
-                let mut written = Vec::new();
-                let r = if s.root.get().is_some_and(|root| op.paths().any(|p| fsx::redirected_in(root, p))) {
-                    Err(OpError::Failed(WriteError::Redirected))
-                } else if let Err(e) = keep_replaced(&op, &s) {
-                    Err(OpError::Failed(e))
-                } else {
-                    journal::run(&mut op, s.committer.as_ref(), &mut written)
+                let r = match changed_targets(&op, &s) {
+                    Err(e) => Err(OpError::Failed(e)),
+                    Ok(changed) if !changed.is_empty() => Err(OpError::Conflicts(changed)),
+                    Ok(_) => keep_replaced(&op, &s)
+                        .map_err(OpError::Failed)
+                        .and_then(|()| journal::run(&mut op, s.committer.as_ref(), &s.seen)),
                 };
-                for (p, bytes) in written {
-                    s.seen.note_written(&p, bytes.as_deref());
-                }
                 if r.is_ok() {
                     for (from, to) in op.moves() {
                         s.seen.moved(from, to);
                     }
                     for step in op.steps() {
+                        if let OpStep::Move { to, missing: journal::MissingSource::EmptyDocument, .. } = step
+                            && matches!(s.seen.last_seen(to), Some(Seen::Absent) | None)
+                        {
+                            s.seen.note_written(to, Some(b""));
+                        }
                         if let OpStep::MakeDir { path } = step
                             && let Ok(meta) = std::fs::symlink_metadata(path)
                         {
@@ -1483,11 +1473,7 @@ fn worker(s: Arc<Shared>) {
                 let results: Vec<_> = due
                     .into_iter()
                     .map(|w| {
-                        let r = if s.root.get().is_some_and(|root| fsx::redirected_in(root, &w.path)) {
-                            Err(WriteError::Redirected)
-                        } else {
-                            write(&w, &s)
-                        };
+                        let r = write(&w, &s);
                         (w, r)
                     })
                     .collect();
@@ -1510,10 +1496,9 @@ fn keep_original(path: &Path, s: &Shared) -> Result<(), WriteError> {
     if !import::is_text_file(path) || s.seen.is_utf8(path) {
         return Ok(());
     }
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        // Nothing to keep, or the writer chose to replace an unreadable file.
-        Err(e) if e.kind() == io::ErrorKind::NotFound || !s.seen.not_utf8(path) => return Ok(()),
+    let bytes = match fsx::read_with_meta(path) {
+        Ok((b, _)) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
     if std::str::from_utf8(&bytes).is_ok() {
@@ -1527,7 +1512,7 @@ fn keep_replaced(op: &Operation, s: &Shared) -> Result<(), WriteError> {
         return Ok(());
     }
     op.steps().iter().try_for_each(|step| match step {
-        OpStep::Write { path, .. } => keep_original(path, s),
+        OpStep::Write { path, .. } | OpStep::Remove { path } => keep_original(path, s),
         _ => Ok(()),
     })
 }
@@ -1535,26 +1520,33 @@ fn keep_replaced(op: &Operation, s: &Shared) -> Result<(), WriteError> {
 fn write(w: &Write, s: &Shared) -> Result<(), WriteError> {
     let (path, seen) = (w.path.as_path(), &s.seen);
     let dir = fsx::parent_dir(path);
-    if w.folder.redirected(dir) {
+    let redirected = || w.folder.redirected(dir) || s.root.get().is_some_and(|root| fsx::redirected_in(root, path));
+    if redirected() {
         return Err(WriteError::Redirected);
     }
-    if seen.check(path) == OnDisk::Changed {
-        return Err(WriteError::Conflict);
+    let check = || {
+        if redirected() {
+            return Err(WriteError::Redirected);
+        }
+        seen.ensure_unchanged(path)
+    };
+    if !seen.is_utf8(path) {
+        check()?;
+        keep_original(path, s)?;
     }
-    keep_original(path, s)?;
     if let Content::Absent = w.content {
+        check()?;
         fsx::remove_durable(path)?;
         seen.note_written(path, None);
         return Ok(());
     }
     if !dir.is_dir() {
+        check()?;
         w.folder.create(dir)?;
     }
     let bytes = w.content.bytes();
-    match w.folder {
-        Folder::Private => fsx::write_private_with(path, &bytes, s.committer.as_ref())?,
-        _ => fsx::write_atomic_with(path, &bytes, s.committer.as_ref())?,
-    }
+    let publish = if w.folder == Folder::Private { fsx::Publish::Private } else { fsx::Publish::Replace };
+    fsx::write_file(path, &bytes, publish, s.committer.as_ref(), check)?;
     seen.note_written(path, Some(&bytes));
     Ok(())
 }
@@ -1681,6 +1673,43 @@ mod timing_tests {
     }
 
     #[test]
+    fn a_failed_write_cannot_revive_a_moved_then_purged_item() {
+        let (now, t) = (Instant::now(), timing());
+        let mut st = State::default();
+        st.submit(&path("a"), Folder::Existing, text("old"), true, now);
+        let write = st.take_due(now, &t).0.pop().unwrap();
+        let mut trash = Operation::ordered("trash");
+        trash.move_file(path("a"), path("trash/a"), journal::MissingSource::Required);
+        st.submit_op(trash);
+        let mut purge = Operation::ordered("purge");
+        purge.remove_dir(path("trash"));
+        st.submit_op(purge);
+        st.finish(write, Err(WriteError::TimedOut), now, &t);
+        assert!(st.jobs.is_empty() && st.failures.is_empty());
+    }
+
+    #[test]
+    fn an_operation_error_stays_with_the_operation_and_yields_to_a_conflict() {
+        let (now, t) = (Instant::now(), timing());
+        let mut st = State::default();
+        let mut create = Operation::ordered("create");
+        create.write(path("a"), Folder::Existing, text("a"));
+        create.write(path("index"), Folder::Existing, text("one"));
+        st.submit_op(create);
+        let op = st.take_op(now).unwrap();
+        st.finish_op(op, Err(OpError::Failed(WriteError::TimedOut)), now, &t);
+        let mut rename = Operation::ordered("rename");
+        rename.move_file(path("a"), path("b"), journal::MissingSource::Required);
+        st.submit_op(rename);
+        assert!(st.failures.contains_key(&path("a")));
+        st.kick();
+        let op = st.take_op(now).unwrap();
+        st.finish_op(op, Err(OpError::Conflicts(vec![path("index")])), now, &t);
+        assert!(st.failures.is_empty());
+        assert!(st.held_op(&path("index")).is_some());
+    }
+
+    #[test]
     fn a_flush_waits_for_the_import_before_writing_its_memo() {
         let (now, t) = (Instant::now(), timing());
         let mut st = State::default();
@@ -1726,7 +1755,6 @@ mod timing_tests {
 mod tests {
     use super::*;
     use crate::fsx::Step;
-    use crate::journal::Operation;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tempfile::TempDir;
 
@@ -1818,7 +1846,7 @@ mod tests {
             let r = q.flush(Duration::from_secs(5));
             assert!(r.is_err(), "{step:?}");
             assert!(matches!(q.status(), SaveStatus::Failed(_)));
-            assert!(!q.failing_paths().is_empty());
+            assert!(!q.copyable_failures().is_empty());
             assert_eq!(std::fs::read_to_string(&p).unwrap(), "old\n");
             wait_until(&format!("{step:?}: text not kept"), || q.pending_bytes(&p).is_some_and(|b| b == b"new\n"));
             q.text_changed(&p, Folder::Existing, notation::read_document("newer"), vec![]);
@@ -1917,8 +1945,23 @@ mod tests {
         q.flush(Duration::from_secs(5)).unwrap();
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "newest\n");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "tail\n");
-        assert!(!crate::journal::journal_dir(d.path()).join("x").exists());
         assert_eq!(std::fs::read_dir(crate::journal::journal_dir(d.path())).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_move_with_no_pending_text_can_be_retried_but_not_copied() {
+        let d = TempDir::new().unwrap();
+        let from = d.path().join("a.txt");
+        let to = d.path().join("b.txt");
+        let q = SaveQueue::with(fast(), Box::new(fsx::Real));
+        let mut op = Operation::ordered("rename");
+        op.move_file(from.clone(), to.clone(), journal::MissingSource::Required);
+        q.run_op(op);
+        assert!(q.flush(Duration::from_secs(5)).is_err());
+        assert!(q.copyable_failures().is_empty());
+        std::fs::write(from, "story").unwrap();
+        q.flush(Duration::from_secs(5)).unwrap();
+        assert_eq!(std::fs::read_to_string(to).unwrap(), "story");
     }
 
     #[test]
@@ -1929,6 +1972,7 @@ mod tests {
         let q = SaveQueue::with(fast(), Box::new(gate.clone()));
         let mut op = Operation::journaled(d.path(), "split");
         op.write(a.clone(), Folder::Existing, Content::Bytes(Arc::new(b"from op\n".to_vec())));
+        op.write(d.path().join("b.txt"), Folder::Existing, Content::Bytes(Arc::new(vec![])));
         q.run_op(op);
         let started = Instant::now();
         while q.shared.state().ops.len() == 1 && started.elapsed() < Duration::from_secs(5) {
@@ -1936,11 +1980,122 @@ mod tests {
         }
         let taken = q.shared.state().ops.is_empty();
         let pending = q.is_pending(&a);
+        let timeout = q.flush(Duration::ZERO);
         gate.open();
+        assert!(matches!(timeout.unwrap_err().as_slice(),
+            [Failure { path, error: WriteError::TimedOut }] if path == &a
+        ));
         assert!(taken, "the operation was not started");
         assert!(pending);
         q.flush(Duration::from_secs(5)).unwrap();
         assert!(!q.is_pending(&a));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_fingerprint_read_does_not_authorize_a_write() {
+        let d = TempDir::new().unwrap();
+        let p = d.path().join("text.txt");
+        std::fs::write(&p, "").unwrap();
+        let fp = Fingerprints::default();
+        let (bytes, meta) = fsx::read_with_meta(&p).unwrap();
+        fp.note_read(&p, Some((&bytes, &meta)));
+        std::fs::remove_file(&p).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &p).unwrap();
+        assert!(fp.check(&p).is_err(), "same length, not a readable regular file");
+    }
+
+    struct OutsideEdit(Mutex<Option<PathBuf>>);
+
+    impl OutsideEdit {
+        fn inject(&self) -> io::Result<()> {
+            if let Some(path) = self.0.lock().unwrap().take() {
+                std::fs::write(path, "theirs\n")?;
+            }
+            Ok(())
+        }
+    }
+
+    impl Committer for OutsideEdit {
+        fn before(&self, step: Step) -> io::Result<()> {
+            if step == Step::Rename {
+                self.inject()?;
+            }
+            Ok(())
+        }
+
+        fn before_op_step(&self, _: usize) -> io::Result<()> {
+            self.inject()
+        }
+    }
+
+    fn racing_save(p: &Path, exists: bool) -> SaveQueue {
+        let q = SaveQueue::with(fast(), Box::new(OutsideEdit(Mutex::new(Some(p.to_owned())))));
+        if exists {
+            std::fs::write(p, "before\n").unwrap();
+            let (bytes, meta) = fsx::read_with_meta(p).unwrap();
+            q.fingerprints().note_read(p, Some((&bytes, &meta)));
+        } else {
+            q.fingerprints().note_read(p, None);
+        }
+        q
+    }
+
+    #[test]
+    fn outside_edit_during_save_is_held_after_the_temp_file_is_flushed() {
+        for exists in [true, false] {
+            let d = TempDir::new().unwrap();
+            let p = d.path().join("scene.txt");
+            let q = racing_save(&p, exists);
+            q.write_now(&p, Folder::Existing, b"mine\n".to_vec());
+            q.flush(Duration::from_secs(5)).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), b"theirs\n");
+            assert_eq!(q.pending_bytes(&p).unwrap(), b"mine\n");
+            assert_eq!(q.status(), SaveStatus::Conflict(p));
+            assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn outside_edit_during_save_after_compare_holds_writes_and_deletions() {
+        for remove in [true, false] {
+            let d = TempDir::new().unwrap();
+            let p = d.path().join("scene.txt");
+            let snapshot = d.path().join("snapshot.txt");
+            let q = racing_save(&p, true);
+            let mut op = Operation::ordered("conflict");
+            op.write(snapshot.clone(), Folder::Existing, Content::Bytes(Arc::new(b"before\n".to_vec())));
+            if remove {
+                op.remove(p.clone());
+            } else {
+                op.write(p.clone(), Folder::Existing, Content::Bytes(Arc::new(b"mine\n".to_vec())));
+            }
+            q.run_op(op);
+            assert!(q.flush(Duration::from_secs(5)).is_err());
+            assert_eq!(q.status(), SaveStatus::Conflict(p.clone()));
+            assert_eq!(std::fs::read(snapshot).unwrap(), b"before\n");
+            assert_eq!(std::fs::read(&p).unwrap(), b"theirs\n");
+            q.use_theirs(&p);
+            q.flush(Duration::from_secs(5)).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), b"theirs\n");
+            assert_eq!(q.status(), SaveStatus::Saved);
+        }
+    }
+
+    #[test]
+    fn outside_edit_during_save_does_not_become_the_journal_baseline() {
+        for exists in [true, false] {
+            let d = TempDir::new().unwrap();
+            let p = d.path().join("scene.txt");
+            let q = racing_save(&p, exists);
+            let mut op = Operation::journaled(d.path(), "split");
+            op.write(p.clone(), Folder::Existing, Content::Bytes(Arc::new(b"mine\n".to_vec())));
+            q.run_op(op);
+            q.flush(Duration::from_secs(5)).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), b"mine\n");
+            assert!(q.take_kept_outside());
+            assert_eq!(std::fs::read(d.path().join(originals::DIR).join("scene.txt")).unwrap(), b"theirs\n");
+        }
     }
 
     #[test]
@@ -1994,6 +2149,7 @@ mod tests {
         };
         q.run_op(op("head\n"));
         let mut later = Operation::ordered("later");
+        later.write(a.clone(), Folder::Existing, Content::Bytes(Arc::new(b"a second version\n".to_vec())));
         later.write(d.path().join("c.txt"), Folder::Existing, Content::Bytes(Arc::new(b"c\n".to_vec())));
         q.run_op(later);
         assert!(q.flush(Duration::from_secs(5)).is_err(), "held, not written");

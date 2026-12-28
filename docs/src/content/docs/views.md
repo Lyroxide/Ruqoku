@@ -37,10 +37,12 @@ Press **Alt+Page Down** to show the next document in tree order and **Alt+Page U
 
 The Continuous view shows every document in a folder or a selection as one text, in tree order. It includes documents nested under others and folders that have text. You can read and edit across scene breaks, and each document keeps its own file.
 
+If a selection crosses a locked or read-only document, typing or deleting leaves the entire selection unchanged. A message names the locked document. If moving or removing a document would change which passages are selected, the selection collapses to a caret.
+
 - Click a document's title to select the document in the tree.
 - Double-click a title to open that document alone in the editor.
 - Press **Alt+Page Down** or **Alt+Page Up** to move the caret to the start of the next or previous document.
-- The place field names the document the caret is in, and the band shows how many documents the view holds.
+- The place field names the document the caret is in, and the band shows how many documents the view holds. When you select text, the band counts only the documents in that selection.
 
 In [Settings](../settings/), on the **Views** tab under **Continuous**, **Show document titles between documents** turns the titles on or off, and **Boundary between documents** draws a **Line** or leaves **Extra space only**.
 
@@ -60,7 +62,7 @@ Open the menu labelled **Grid**, **Lanes** or **Freeform** on the toolbar and ch
 
 Custom values share one line in project settings order. Rest the pointer on it to read the whole line. Empty fields and unchecked boxes stay off the card. To change a value, use the [inspector](../planning/) or Outline.
 
-If you select several items in the tree and open Cards, you see those items grouped under their folders. You can't reorder or add cards in that case. A collection shows its members as cards. See [Planning](../planning/) for synopses, labels, keywords and collections.
+If you select several items in the tree and open Cards, you see those items grouped under their folders. Each group includes the text inside its folder cards in its character count. A document shown twice counts only in the first group. You can't reorder or add cards in that case. A collection shows its members as cards. See [Planning](../planning/) for synopses, labels, keywords and collections.
 
 ### Select and open cards
 
@@ -84,6 +86,8 @@ Opening the card of a folder, or of a document with items under it, shows the ca
 A new card is a new document placed after the selected card, or at the end if nothing is selected. Type its title and press **Enter** to start the synopsis. When you rename an existing card, **Enter** finishes the rename. **Tab** moves from either title to the synopsis. Even if the new title no longer matches a filter, the card stays until you finish editing the synopsis.
 
 You write on a wide card where it lies. Over a slip, or a card too small to read, a sheet opens with a field for the title and one for the synopsis, both in horizontal writing.
+
+Switching to another app leaves the field open. If another program changes an open synopsis before you start typing, the new text appears in the field. If you've already made changes, [resolve the conflict](../saving/) when you save.
 
 In the synopsis, **Enter** starts another line. Press **Ctrl+Enter** or click elsewhere to keep the synopsis, or **Esc** to cancel it. Back on the board, press **Enter** to start the next card.
 
@@ -133,7 +137,7 @@ Drag a card to another lane to change its value. Moving it to **Unassigned** cle
 | See every card | Click **Fit**, the four corners beside **+** |
 | Line up the cards | **Tidy**, or **Tidy cards** in the command palette |
 
-**Tidy** snaps the cards to a grid and keeps them in the same reading order. Dragging items from the tree onto the board moves them into the folder at that spot.
+**Tidy** snaps the cards to a grid and keeps them in the same reading order. Drag an item from the tree onto the board to move it into this folder. If it's already here, you move only its card, not its place in the manuscript. You can scroll while dragging; the card lands where you let go.
 
 ### Connect cards with arrows
 
@@ -196,7 +200,7 @@ If you select several items in the tree and open Outline, you see those items an
 Fields you add in project settings appear as columns too. At first, Outline shows **Title**, **Label**, **Status**, **Chars**, **Target** and **Progress**.
 
 - Click **Columns** on the toolbar to choose which columns to show. The same menu has **Show synopsis**, which shows each synopsis under its title, and **Reset columns**.
-- Drag a column's header to move the column. Drag the edge of a header to resize it, and double-click the edge to reset its width.
+- Drag a column's header to move the column. Drag the edge of a header to resize it, and double-click the edge to reset its width. Count, target and upper limit columns stay wide enough to show every digit, including the total.
 - Click a header to sort by that column. Click again to reverse the order, and a third time to return to manuscript order.
 
 While the rows are sorted, a line above the table names the column, and you can't reorder rows by dragging. Click **Restore manuscript order** there to go back.
@@ -205,16 +209,16 @@ Column choices apply to every pane in the project.
 
 ### Edit fields in place
 
-- Click the synopsis under a title. To start one, press **Shift+F2** or right-click the row and choose **Edit synopsis**. As in the inspector, changes save as you type. **Enter** adds a line. Press **Esc** or click elsewhere to close the editor.
+- Click the single-line synopsis under a title to edit the full text, including line breaks and anything after the ellipsis. To start one, press **Shift+F2** or right-click the row and choose **Edit synopsis**. As in the inspector, changes save as you type. **Enter** adds a line. Press **Esc** or click elsewhere to close the editor.
 - Click a **Label** or **Status** cell and choose a value, or **None**.
-- Click a **Keywords** cell to open **Edit keywords**. Click a keyword to add or remove it. Type a new keyword and press **Enter** to create it.
+- Click a **Keywords** cell to open **Edit keywords**. Check the full title at the top to see which item you're editing. Click a keyword to add or remove it. Type a new keyword and press **Enter** to create it.
 - Click a **Target** cell, type a number and press **Enter**. To set a maximum, turn on **Columns > Upper limit** and edit that cell. An empty limit or one below the target clears the limit.
 - Click the **Export** box to include or exclude the document.
 - Fields of your own take text, numbers, dates, check boxes or choices in the same way.
 
 In a title, target, upper limit, or custom text or number field, **Up** and **Down** save changes and move to the next editable row in the same column. **Esc** cancels the current edit.
 
-When you edit a selected row, the change applies to all selected rows. A synopsis changes only on its own row. An upper limit applies only to rows with a target.
+When you edit a selected row, the change applies to all selected rows. Press **Enter** to copy the current value to the selection even if you haven't changed it. Saving or leaving an unchanged field keeps each row's own value. If the field changes on any of those rows while you type, Ruqoku skips the whole edit. Check the new values before trying again. A synopsis changes only on its own row. An upper limit applies only to rows with a target.
 
 Right-click a row for **Open row**, **Open in other pane**, **Expand** or **Collapse**, **Rename row**, **Edit synopsis**, the label and status menus, **Edit keywords**, **Clear target** and **Move row to trash**. In a manual collection, the menu also has **Remove from collection**.
 
@@ -228,8 +232,8 @@ In Cards or Outline, click **Filter** on the toolbar or press **Ctrl+F** to narr
 
 Press **Enter** to return to the matches. The filter stays active if you switch between Cards and Outline for the same items in that pane. Press **Esc** in the field or close the filter bar to clear it; opening another folder or collection, leaving these views, or adding a card also clears it.
 
-In Outline, parent rows stay visible whenever a nested row matches, even inside collapsed folders. Match counts and **Select all** cover only matching rows, while the summary totals still cover the whole folder or collection. Cards keep their Freeform positions. Clear the filter before dragging or reordering items.
+In Outline, parent rows stay visible whenever a nested row matches, even inside collapsed folders. Match counts and **Select all** cover only matching rows, while each folder's figures and the summary totals still include hidden items. Cards keep their Freeform positions. Clear the filter before dragging or reordering items.
 
 ## Open selections in another pane
 
-In Cards and Outline, the **…** menu on the toolbar has **Open selection in other pane**. With it on, selecting a single card or row opens it in another pane, so you can plan in one pane and read in the next. See [Panes](../panes/).
+In Cards and Outline, the **…** menu on the toolbar has **Open selection in other pane**. With it on, selecting a single card or row opens it in another pane, so you can plan in one pane and read in the next. **Open row** also goes to the other pane. **Open card** opens the card in place; use **Open in other pane** to keep the board visible. See [Panes](../panes/).

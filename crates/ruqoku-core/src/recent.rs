@@ -2,15 +2,13 @@
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::blurb;
 use crate::doc::Document;
-use crate::fsx;
 use crate::i18n::Lang;
-use crate::project::{ItemId, MANIFEST, Project, WritingMode};
+use crate::project::{ItemId, Project, WritingMode};
 use crate::settings::paths;
 use crate::targets::{ProjectTargets, WeekdaySet};
 use crate::timestamp::{self, Timestamp};
@@ -22,19 +20,15 @@ pub struct RecentProject {
     pub path: PathBuf,
     pub title: String,
     pub last_opened: Timestamp,
-    #[serde(default)]
     pub manuscript_chars: usize,
-    /// None for a book not opened since the list began to keep them.
-    #[serde(default, deserialize_with = "if_readable", skip_serializing_if = "Option::is_none")]
-    pub details: Option<Details>,
+    pub details: Details,
 }
 
 /// What a cover says about a book without opening it, as it was when the book
 /// was last open here.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct Details {
-    #[serde(with = "begun")]
+    #[serde(serialize_with = "with_offset")]
     pub created: Option<Timestamp>,
     /// The manuscript's. A session's target says nothing once it is over.
     #[serde(with = "targets")]
@@ -73,27 +67,14 @@ impl Details {
     }
 }
 
-fn if_readable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Details>, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
-}
-
-mod begun {
-    use super::*;
-
-    pub fn serialize<S: Serializer>(t: &Option<Timestamp>, s: S) -> Result<S::Ok, S::Error> {
-        t.map(Timestamp::with_offset).serialize(s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Timestamp>, D::Error> {
-        Option::deserialize(d)
-    }
+fn with_offset<S: Serializer>(t: &Option<Timestamp>, s: S) -> Result<S::Ok, S::Error> {
+    t.map(Timestamp::with_offset).serialize(s)
 }
 
 mod targets {
     use super::*;
 
-    #[derive(Default, Serialize, Deserialize)]
-    #[serde(default)]
+    #[derive(Serialize, Deserialize)]
     struct Stored {
         chars: Option<NonZeroUsize>,
         deadline: Option<String>,
@@ -124,22 +105,20 @@ mod targets {
     }
 }
 
-impl RecentProject {
-    /// When the book was begun. One listed before the list kept it says so in
-    /// its own folder.
-    pub fn created(&self) -> Option<Timestamp> {
-        if let Some(details) = &self.details {
-            return details.created;
-        }
-        let file = Project::resolve(&self.path)?.join(MANIFEST);
-        let manifest = toml_edit::DocumentMut::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
-        Timestamp::from_toml(manifest.get("created"))
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentList {
+    #[serde(serialize_with = "saveable", deserialize_with = "readable")]
     pub projects: Vec<RecentProject>,
+}
+
+fn readable<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<RecentProject>, D::Error> {
+    let entries = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(entries.into_iter().filter_map(|v| serde_json::from_value(v).ok()).take(MAX_RECENT).collect())
+}
+
+// A native path that JSON cannot represent must not prevent saving the other books.
+fn saveable<S: Serializer>(projects: &[RecentProject], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(projects.iter().filter(|p| p.path.to_str().is_some()))
 }
 
 impl RecentList {
@@ -155,19 +134,8 @@ impl RecentList {
         Self::load_from(&Self::path())
     }
 
-    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        fsx::write_private(path, &self.bytes()?)
-    }
-
     pub fn bytes(&self) -> std::io::Result<Vec<u8>> {
         Ok(serde_json::to_vec_pretty(self)?)
-    }
-
-    pub fn save(&self) -> std::io::Result<()> {
-        self.save_to(&Self::path())
     }
 
     fn index(&self, path: &Path) -> Option<usize> {
@@ -190,7 +158,7 @@ impl RecentList {
                 title: title.to_string(),
                 last_opened: Timestamp::now(),
                 manuscript_chars: chars,
-                details: known.and_then(|p| p.details),
+                details: known.map(|p| p.details).unwrap_or_default(),
             },
         );
         self.projects.truncate(MAX_RECENT);
@@ -207,12 +175,12 @@ impl RecentList {
     }
 
     pub fn scene(&self, path: &Path) -> Option<&ItemId> {
-        self.projects[self.index(path)?].details.as_ref()?.scene.as_ref()
+        self.projects[self.index(path)?].details.scene.as_ref()
     }
 
     pub fn update_details(&mut self, path: &Path, details: Details) {
         if let Some(i) = self.index(path) {
-            self.projects[i].details = Some(details);
+            self.projects[i].details = details;
         }
     }
 
@@ -220,7 +188,7 @@ impl RecentList {
     /// already listed there stays as it is, and only the lost entry goes.
     pub fn relocate(&mut self, lost: &Path, found: &Path) {
         let Some(at) = self.projects.iter().position(|p| p.path == lost) else { return };
-        if self.index(found).is_some() {
+        if self.index(found).is_some_and(|i| i != at) {
             self.projects.remove(at);
         } else {
             self.projects[at].path = found.to_path_buf();
@@ -233,7 +201,7 @@ impl RecentList {
 
     /// Whether the project's folder still exists (missing ones are greyed).
     pub fn exists(p: &RecentProject) -> bool {
-        crate::project::Project::resolve(&p.path).is_some()
+        Project::resolve(&p.path).is_some()
     }
 }
 
@@ -263,7 +231,7 @@ mod tests {
         assert_eq!(recent.projects[0].title, "Revised");
 
         let path = dir.path().join("recent.json");
-        recent.save_to(&path).unwrap();
+        std::fs::write(&path, recent.bytes().unwrap()).unwrap();
         assert_eq!(RecentList::load_from(&path), recent);
     }
 
@@ -281,27 +249,47 @@ mod tests {
         recent.relocate(lost, found);
         assert_eq!(listed(&recent), [Path::new("/p/other"), found]);
         recent.relocate(lost, found);
+        recent.relocate(found, found);
+        assert_eq!(listed(&recent), [Path::new("/p/other"), found]);
+        assert_eq!(recent.projects[1].manuscript_chars, 7);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_unicode_folder_does_not_stop_the_rest_of_the_list_being_saved() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut recent = RecentList::default();
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/p/\xff"));
+        recent.touch(path, "a", None);
+        recent.touch(Path::new("/p/b"), "b", Some(5));
+        let saved: RecentList = serde_json::from_slice(&recent.bytes().unwrap()).unwrap();
         assert_eq!(recent.projects.len(), 2);
+        assert_eq!(saved.projects, recent.projects[..1]);
     }
 
     #[test]
-    fn a_cover_is_remembered_and_a_file_without_one_still_reads() {
+    fn a_broken_cover_does_not_erase_the_other_recent_projects() {
+        let mut recent = RecentList::default();
+        recent.touch(Path::new("a"), "A", Some(10));
+        recent.touch(Path::new("b"), "B", Some(15));
+        let mut file = serde_json::to_value(&recent).unwrap();
+        let incomplete = serde_json::json!({"path": "bad", "title": "Missing fields"});
+        file["projects"].as_array_mut().unwrap().insert(1, incomplete);
+        let path = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(path.path(), serde_json::to_vec(&file).unwrap()).unwrap();
+        let mut read = RecentList::load_from(path.path());
+        assert_eq!(read, recent);
+        read.touch(Path::new("c"), "C", Some(20));
+        std::fs::write(path.path(), read.bytes().unwrap()).unwrap();
+        assert_eq!(RecentList::load_from(path.path()).projects[1..], recent.projects);
+    }
+
+    #[test]
+    fn the_cover_keeps_its_quote_and_local_creation_time() {
         let dir = tempfile::tempdir().unwrap();
         let (at, stored) = (dir.path().join("book"), dir.path().join("recent.json"));
-        let old = serde_json::json!({ "projects": [
-            { "path": at, "title": "灯台", "last_opened": "2026-12-01T09:00:00Z" },
-            { "path": "/p/2", "title": "海", "last_opened": "2026-12-01T09:00:00Z", "manuscript_chars": 7,
-              "details": { "targets": "written by another version" } },
-        ] });
-        std::fs::write(&stored, old.to_string()).unwrap();
-        let mut recent = RecentList::load_from(&stored);
-        assert_eq!((recent.projects.len(), recent.projects[0].manuscript_chars), (2, 0));
-        assert_eq!((&recent.projects[0].details, &recent.projects[1].details), (&None, &None));
-        assert_eq!(recent.projects[0].created(), None);
-        std::fs::create_dir(&at).unwrap();
-        std::fs::write(at.join(MANIFEST), "created = 2026-11-30T21:00:00Z\n").unwrap();
-        assert_eq!(recent.projects[0].created(), Timestamp::parse("2026-11-30T21:00:00Z"));
-
+        let mut recent = RecentList::default();
+        recent.touch(&at, "灯台", Some(7));
         let details = Details {
             created: Timestamp::parse("2026-12-01T06:00:00+09:00"),
             targets: ProjectTargets {
@@ -318,13 +306,18 @@ mod tests {
         recent.update_details(&at, details.clone());
         recent.update_details(Path::new("/p/3"), Details::default());
         recent.touch(&at, "灯台", None);
-        assert_eq!(recent.projects[0].details.as_ref(), Some(&details), "opening it again keeps what is known");
+        assert_eq!(recent.projects[0].details, details, "opening it again keeps what is known");
         assert_eq!((recent.scene(&at), recent.scene(Path::new("/p/2"))), (details.scene.as_ref(), None));
-        recent.save_to(&stored).unwrap();
+        std::fs::write(&stored, recent.bytes().unwrap()).unwrap();
         let read = RecentList::load_from(&stored);
         assert_eq!(read, recent);
-        let begun = read.projects[0].created().unwrap();
+        let begun = read.projects[0].details.created.unwrap();
         assert_eq!(begun.with_offset(), "2026-12-01T06:00:00+09:00", "its number is read from the clock there");
+        for key in ["details", "manuscript_chars"] {
+            let mut entry = serde_json::to_value(&read.projects[0]).unwrap();
+            entry.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<RecentProject>(entry).is_err(), "{key} is required");
+        }
     }
 
     #[test]
@@ -360,15 +353,5 @@ mod tests {
         r.update_count(Path::new("/p/10"), "ten", Some(1));
         assert_eq!(r.projects[0].manuscript_chars, 1);
         assert_eq!(r.projects.iter().filter(|p| p.path == Path::new("/p/10")).count(), 1);
-        let d = tempfile::TempDir::new().unwrap();
-        let path = d.path().join("state").join("recent.json");
-        r.save_to(&path).unwrap();
-        assert_eq!(RecentList::load_from(&path), r);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600, "it quotes the writer");
-        }
     }
 }

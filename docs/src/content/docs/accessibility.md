@@ -71,7 +71,7 @@ Ruqoku follows your system's setting for reduced motion:
 
 - Windows: **Animation effects**, turned off.
 - macOS: **Reduce motion**, turned on.
-- Linux: animations turned off in GNOME, or the animation speed set to instant in KDE Plasma.
+- Linux: **Reduce motion** as reported by the desktop portal. If your desktop doesn't publish this preference, you can use the **E-paper** theme instead.
 
 With reduced motion, Ruqoku shows the end of each animation at once. That covers the fades between views and panels, the fade of the focus mode bar, the movements on the start screen, and those of menus, dialogs and other controls. The caret doesn't blink either. The **E-paper** theme does the same, whatever your system's setting.
 

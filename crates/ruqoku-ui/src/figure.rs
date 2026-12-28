@@ -85,17 +85,8 @@ fn shape(text: String, size: Pixels, font: Font, window: &Window) -> ShapedLine 
     window.text_system().shape_line(SharedString::from(text), size, &[run], None)
 }
 
-struct KanjiDrop {
-    ratio: f32,
-    whole: fn(f32) -> f32,
-}
-
-const NOTO_SANS_JP: KanjiDrop = KanjiDrop { ratio: 0.08, whole: f32::ceil };
-const OTHER_FACES: KanjiDrop = KanjiDrop { ratio: 0.085, whole: f32::round };
-
 fn kanji_drop(size: f32, face: &str) -> f32 {
-    let KanjiDrop { ratio, whole } = if face == "noto-sans-jp" { NOTO_SANS_JP } else { OTHER_FACES };
-    whole(size * ratio)
+    if face == "noto-sans-jp" { (size * 0.08).ceil() } else { (size * 0.085).round() }
 }
 
 fn baseline(text: &ShapedLine, height: Pixels) -> Pixels {

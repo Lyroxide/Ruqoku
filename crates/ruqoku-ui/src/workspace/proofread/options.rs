@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -181,20 +179,10 @@ struct Pack {
 const MAX_PACK_BYTES: u64 = 32 * 1024 * 1024;
 
 fn read_pack(path: &Path) -> Result<Pack, &'static str> {
-    let meta = path.metadata().map_err(|_| "proofread.pack_unreadable")?;
-    if !meta.is_file() {
-        return Err("proofread.pack_unreadable");
-    }
-    if meta.len() > MAX_PACK_BYTES {
-        return Err("proofread.pack_too_large");
-    }
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_PACK_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|_| "proofread.pack_unreadable")?;
-    if bytes.len() as u64 > MAX_PACK_BYTES {
-        return Err("proofread.pack_too_large");
-    }
+    let bytes = ruqoku_core::fsx::read_capped(path, MAX_PACK_BYTES).map_err(|e| match e.kind() {
+        std::io::ErrorKind::FileTooLarge => "proofread.pack_too_large",
+        _ => "proofread.pack_unreadable",
+    })?;
     let text = String::from_utf8(bytes).map_err(|_| "proofread.pack_invalid")?;
     let groups = validate_pack(&text).map_err(|_| "proofread.pack_invalid")?;
     let name = path.file_name().ok_or("proofread.pack_unreadable")?.to_string_lossy().into_owned();
@@ -202,23 +190,19 @@ fn read_pack(path: &Path) -> Result<Pack, &'static str> {
 }
 
 impl Panel {
-    fn choose_pack(&mut self, cx: &mut Context<Self>) {
+    fn choose_pack(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.options.loading() {
             return;
         }
         let prompt = Some(cx.t("proofread.add_pack").into());
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt });
-        let task = cx.spawn(async move |panel, cx| {
-            let pack = match rx.await {
-                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
-                    Some(path) => cx
-                        .background_spawn(async move { read_pack(&path) })
-                        .await
-                        .map_or_else(PackState::Failed, PackState::Ready),
-                    None => PackState::Empty,
-                },
-                Ok(Ok(None)) => PackState::Empty,
-                _ => PackState::Failed("proofread.pack_unreadable"),
+        let task = cx.spawn_in(window, async move |panel, cx| {
+            let pack = match crate::widgets::file_choice(rx.await, cx).and_then(|mut paths| paths.pop()) {
+                Some(path) => cx
+                    .background_spawn(async move { read_pack(&path) })
+                    .await
+                    .map_or_else(PackState::Failed, PackState::Ready),
+                None => PackState::Empty,
             };
             let _ = panel.update(cx, |panel: &mut Self, cx| {
                 panel.options.pack = pack;
@@ -265,7 +249,7 @@ impl Panel {
                 .disabled(loading)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.focus.focus(window, cx);
-                    this.choose_pack(cx);
+                    this.choose_pack(window, cx);
                 })),
         );
         if let PackState::Failed(key) = self.options.pack {
@@ -387,7 +371,7 @@ mod tests {
         assert_eq!(read_pack(&file).err(), Some("proofread.pack_invalid"));
         std::fs::write(&file, [0xff]).unwrap();
         assert_eq!(read_pack(&file).err(), Some("proofread.pack_invalid"));
-        File::create(&file).unwrap().set_len(MAX_PACK_BYTES + 1).unwrap();
+        std::fs::File::create(&file).unwrap().set_len(MAX_PACK_BYTES + 1).unwrap();
         assert_eq!(read_pack(&file).err(), Some("proofread.pack_too_large"));
     }
 }

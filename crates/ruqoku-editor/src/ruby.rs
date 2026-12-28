@@ -13,6 +13,8 @@ use crate::config::{EditorConfig, Translate};
 use crate::keymap::context;
 use crate::scale::TypeScale;
 
+pub(crate) const WIDTH: f32 = 260.0;
+
 pub enum RubyPopoverEvent {
     /// Apply this ruby text to the target; empty removes the ruby.
     Confirm(RubyTarget, String),
@@ -46,20 +48,13 @@ impl RubyPopover {
     ) -> Self {
         let existing = target.existing.clone().unwrap_or_default();
         let placeholder = cx.t("ruby.placeholder");
-        let input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(placeholder);
-            if !existing.is_empty() {
-                s = s.default_value(existing.clone());
-            }
-            s
-        });
-        let mut subs = Vec::new();
-        subs.push(cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _window, cx| match ev {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(existing));
+        let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.confirm(cx),
             InputEvent::Change => cx.notify(),
-            InputEvent::Blur => this.cancel(cx),
-            InputEvent::Focus => {}
-        }));
+            InputEvent::Blur if window.is_window_active() => this.cancel(cx),
+            InputEvent::Blur | InputEvent::Focus => {}
+        })];
         RubyPopover { target, base, input, anchor, done: false, _subs: subs }
     }
 
@@ -68,6 +63,10 @@ impl RubyPopover {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
+    }
+
+    pub(crate) fn keep_open(&mut self) {
+        self.done = false;
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
@@ -95,23 +94,11 @@ impl Render for RubyPopover {
         let ruby = self.input.read(cx).value().trim().to_string();
         let colors = *cx.global::<EditorConfig>().colors();
         let advisory = if ruby.is_empty() { Vec::new() } else { export::ruby_advisory(&self.base, &ruby) };
-        let mut panel = div()
+        let mut panel = crate::comment::popover_panel(&colors, WIDTH)
             .key_context(context::RUBY_POPOVER)
             .on_action(cx.listener(|this, _: &CancelPopover, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.cancel(cx)))
             .on_action(cx.listener(Self::stay_open_on_tab))
-            .w(px(260.0))
-            .p_2()
-            .gap_2()
-            .flex()
-            .flex_col()
-            .bg(hsla(colors.raised))
-            .text_color(hsla(colors.ink))
-            .map(|d| match colors.eink {
-                true => d.border(px(1.5)).border_color(hsla(colors.ink)),
-                false => d.border_1().border_color(hsla(colors.line)).shadow_lg(),
-            })
-            .rounded_md()
             .child(div().ui_small().text_color(hsla(colors.ink2)).child(cx.t("ruby.title")))
             .child(
                 div()
@@ -129,7 +116,7 @@ impl Render for RubyPopover {
                 div()
                     .ui_small()
                     .text_color(hsla(colors.warning))
-                    .child(cx.t_args("ruby.advisory", &[("sites", &names.join("、"))])),
+                    .child(cx.t_args("ruby.advisory", &[("sites", &names.join(&cx.t("common.list_sep")))])),
             );
         }
         if self.target.existing.is_some() {

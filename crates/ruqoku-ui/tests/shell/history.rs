@@ -1,13 +1,8 @@
 use super::*;
-use ruqoku_core::targets::{self, DualCount, DualUnsigned};
+use ruqoku_core::targets::{DualCount, DualUnsigned};
 use ruqoku_core::timestamp::{Day, Month, Timestamp};
 use ruqoku_core::writing_history::{self, Period, Segment, Span, Squares};
 use ruqoku_ui::history_dialog::HistoryDialog;
-
-fn today(cx: &mut TestAppContext) -> Day {
-    let day_start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
-    targets::history_day(Timestamp::now(), day_start)
-}
 
 fn days_before(today: Day, days: u64) -> Day {
     today - Duration::from_secs(days * 24 * 60 * 60)

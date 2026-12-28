@@ -15,17 +15,14 @@ pub const DEFAULT_SIZE: (f32, f32) = (1280.0, 820.0);
 /// The window's place now. For a maximised or full-screen window, the place
 /// it is restored to.
 pub fn state_of(window: &Window) -> WindowState {
-    let (b, maximized) = match window.window_bounds() {
-        WindowBounds::Windowed(b) => (b, false),
-        WindowBounds::Maximized(b) => (b, true),
-        WindowBounds::Fullscreen(b) => (b, false),
-    };
+    let bounds = window.window_bounds();
+    let b = bounds.get_bounds();
     WindowState {
         x: b.origin.x.as_f32(),
         y: b.origin.y.as_f32(),
         width: b.size.width.as_f32(),
         height: b.size.height.as_f32(),
-        maximized,
+        maximized: matches!(bounds, WindowBounds::Maximized(_)),
     }
 }
 
@@ -66,7 +63,7 @@ fn bounds_for(saved: Option<WindowState>, default: (f32, f32), min: (f32, f32), 
 /// maximised or full screen stays so: not every platform can take a window
 /// out of either from here.
 pub fn restore_size(saved: WindowState, window: &mut Window, cx: &App) {
-    let Some(s) = saved.sanitized() else { return };
+    let Some(s) = saved.sanitized_for(MIN_WINDOW) else { return };
     if window.is_maximized() || window.is_fullscreen() {
         return;
     }

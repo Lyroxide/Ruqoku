@@ -7,7 +7,7 @@ use gpui_kit::base::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::input::{Enter, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle, InteractiveElement,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, Role, StatefulInteractiveElement, StyleRefinement, Styled,
     StyledText, Subscription, Window, div, prelude::*, px, relative, rems, transparent_black,
 };
@@ -68,6 +68,12 @@ struct Topic {
     sections: Vec<Section>,
 }
 
+fn front_matter(source: &str) -> (&str, &str) {
+    let newline = if source.starts_with("---\r\n") { "\r\n" } else { "\n" };
+    let (_, rest) = source.split_once(newline).expect("guide front matter");
+    rest.split_once(&format!("{newline}---{newline}")).expect("guide front matter")
+}
+
 fn topics(lang: Lang) -> Vec<Topic> {
     let mut topics = Vec::new();
     for (chapter, group) in CHAPTERS.iter().enumerate() {
@@ -76,8 +82,7 @@ fn topics(lang: Lang) -> Vec<Topic> {
                 Lang::En => en,
                 Lang::Ja => ja,
             };
-            let (front, body) =
-                source.strip_prefix("---\n").and_then(|s| s.split_once("\n---\n")).expect("front matter");
+            let (front, body) = front_matter(source);
             let field = |key: &str| front.lines().find_map(|l| l.strip_prefix(key)).expect("guide metadata").trim();
             let (lead, sections) = text::split(body);
             topics.push(Topic {
@@ -152,7 +157,6 @@ pub(crate) struct Guide {
     project: bool,
     lead: Option<Entity<TextViewState>>,
     sections: Vec<Entity<TextViewState>>,
-    full_stroke_length: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -160,8 +164,7 @@ impl Guide {
     pub fn new(project: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let lang = cx.lang();
         let topics = topics(lang);
-        let tabs: Vec<_> = CHAPTERS.iter().map(|_| cx.focus_handle()).collect();
-        tabs[0].focus(window, cx);
+        let tabs = CHAPTERS.iter().map(|_| cx.focus_handle()).collect();
         let search = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             widgets::placeholder(&search, "guide.search", window, cx),
@@ -174,7 +177,6 @@ impl Guide {
                 }
             }),
         ];
-        let longest = topics.iter().flat_map(|t| &t.sections).map(|s| s.plain.len()).max().unwrap_or(1);
         let mut guide = Self {
             lang,
             topics,
@@ -186,10 +188,10 @@ impl Guide {
             project,
             lead: None,
             sections: Vec::new(),
-            full_stroke_length: longest as f32 / 2.0,
             _subscriptions: subscriptions,
         };
         guide.set_type(cx);
+        guide.focus(window, cx);
         guide
     }
 
@@ -208,6 +210,14 @@ impl Guide {
         self.set_type(cx);
         if self.results.is_some() {
             self.results = Some(search(&self.topics, &self.search.read(cx).value()));
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if self.results.is_some() {
+            self.search.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            self.tabs[self.chapter()].focus(window, cx);
         }
     }
 
@@ -243,7 +253,7 @@ impl Guide {
             self.search.update(cx, |s, cx| s.set_value("", window, cx));
         }
         self.results = None;
-        self.tabs[self.chapter()].focus(window, cx);
+        self.focus(window, cx);
         self.body.top(false, cx);
         cx.notify();
     }
@@ -307,16 +317,20 @@ impl Guide {
         cx.stop_propagation();
     }
 
-    fn strokes(&self, chapter: usize) -> Vec<StrokeGroup> {
-        let group = |(t, topic): (usize, &Topic)| {
+    fn strokes(&self) -> Vec<Vec<StrokeGroup>> {
+        let longest = self.topics.iter().flat_map(|t| &t.sections).map(|s| s.plain.len()).max().unwrap_or(1);
+        let full = (longest as f32 / 2.0).max(1.0);
+        let mut chapters: Vec<_> = CHAPTERS.iter().map(|c| Vec::with_capacity(c.pages.len())).collect();
+        let mut hits = self.results.iter().flatten().peekable();
+        for (t, topic) in self.topics.iter().enumerate() {
             let strokes = topic.sections.iter().enumerate().map(|(s, section)| Stroke {
-                length: (section.plain.len() as f32 / self.full_stroke_length).sqrt().min(1.0),
+                length: (section.plain.len() as f32 / full).sqrt().min(1.0),
                 changed: false,
-                found: self.results.iter().flatten().filter(|h| (h.topic, h.section) == (t, s)).count(),
+                found: usize::from(hits.next_if(|h| (h.topic, h.section) == (t, s)).is_some()),
             });
-            StrokeGroup { name: topic.title.to_string(), strokes: strokes.collect() }
-        };
-        self.pages(chapter).map(group).collect()
+            chapters[topic.chapter].push(StrokeGroup { name: topic.title.to_string(), strokes: strokes.collect() });
+        }
+        chapters
     }
 
     fn found(&self, hits: &[Hit], c: &Chrome, cx: &mut Context<Self>) -> Div {
@@ -391,9 +405,7 @@ impl Guide {
                     .items_baseline()
                     .gap(px(16.0))
                     .child(div().flex_1().min_w_0().ui_body().child(heading))
-                    .when(!hit.lead, |d| {
-                        d.child(div().flex_none().ui_small().text_color(c.muted).child(topic.title))
-                    }),
+                    .when(!hit.lead, |d| d.child(div().flex_none().ui_small().text_color(c.muted).child(topic.title))),
             )
             .child(
                 div()
@@ -445,10 +457,8 @@ impl Guide {
                     .border_1()
                     .border_color(transparent_black())
                     .focus_visible(move |s| s.border_color(accent))
-                    .when(selected, |d| d.bg(c.selected).text_color(widgets::chosen_ink(c)))
-                    .when(!selected, |d| {
-                        d.text_color(widgets::off_ink(c)).hover(move |s| s.bg(hover).text_color(fg))
-                    })
+                    .when(selected, |d| d.bg(c.selected).text_color(c.selected_ink))
+                    .when(!selected, |d| d.text_color(c.muted).hover(move |s| s.bg(hover).text_color(fg)))
                     .child(topic.title)
                     .on_click(cx.listener(move |this, _, window, cx| this.show(i, None, window, cx))),
             );
@@ -502,6 +512,8 @@ impl Guide {
             .gap(px(12.0))
             .child(title)
             .children(self.lead.as_ref().map(|lead| Self::prose(lead, &style, cx)));
+        let ready_to_jump =
+            self.body.is_waiting() && self.lead.iter().chain(&self.sections).all(|text| !text.read(cx).is_parsing());
         let sections = topic.sections.iter().zip(&self.sections).enumerate().map(|(i, (section, text))| {
             let heading = div()
                 .id(("guide-section", i))
@@ -511,16 +523,10 @@ impl Guide {
                 .pb(px(8.0))
                 .child(section.heading);
             let section = div().child(heading).child(Self::prose(text, &style, cx));
-            self.body.stop(start + i, self.body.row(start + i, section, c, cx))
+            let row = self.body.row(start + i, section, c, cx);
+            if ready_to_jump { self.body.stop(start + i, row) } else { row }
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(BETWEEN))
-            .ui_body()
-            .line_height(px(28.0))
-            .child(top)
-            .children(sections)
+        div().flex().flex_col().gap(px(BETWEEN)).ui_body().line_height(px(28.0)).child(top).children(sections)
     }
 }
 
@@ -532,7 +538,7 @@ impl Render for Guide {
         let remaining = if self.body.is_waiting() { 0.0 } else { remaining };
         let c = chrome(cx);
         let chapter = self.chapter();
-        let strokes: Vec<_> = (0..CHAPTERS.len()).map(|i| self.strokes(i)).collect();
+        let strokes = self.strokes();
         let (label, ground, column) = match &self.results {
             Some(hits) => {
                 self.body.begin(0, window, cx);
@@ -553,8 +559,7 @@ impl Render for Guide {
             .border_1()
             .border_color(transparent_black())
             .focus_visible(move |s| s.border_color(accent));
-        let topics =
-            (self.results.is_none() && CHAPTERS[chapter].pages.len() > 1).then(|| self.topic_row(&c, cx));
+        let topics = (self.results.is_none() && CHAPTERS[chapter].pages.len() > 1).then(|| self.topic_row(&c, cx));
         let shade = topics.is_none().then(|| page::shade(&c)).flatten();
         let tabs = CHAPTERS
             .iter()
@@ -567,8 +572,7 @@ impl Render for Guide {
                 groups,
             })
             .collect();
-        let band =
-            page::Band { title: cx.t("guide.title"), tabs, open: chapter, searching: self.results.is_some() };
+        let band = page::Band { title: cx.t("guide.title"), tabs, open: chapter, searching: self.results.is_some() };
         let band = page::band(band, &self.body, Self::go, window, cx);
         let back = widgets::tool("guide-back")
             .debug_selector(|| "guide-back".into())
@@ -594,10 +598,7 @@ impl Render for Guide {
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusSettingsSearch, window, cx| {
-                this.search.update(cx, |s, cx| {
-                    s.focus(window, cx);
-                    s.select_all(window, cx);
-                });
+                widgets::focus_all(&this.search, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextSettingsTab, window, cx| this.step(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousSettingsTab, window, cx| this.step(-1, window, cx)))
@@ -654,6 +655,11 @@ mod tests {
     }
 
     #[test]
+    fn windows_line_endings_leave_the_guide_body_intact() {
+        assert_eq!(front_matter("---\r\ntitle: Test\r\n---\r\n## Start\r\n"), ("title: Test", "## Start\r\n"));
+    }
+
+    #[test]
     fn what_a_page_says_before_its_first_section_is_found_too() {
         let mut topics = topics(Lang::Ja);
         topics[0].intro = "銀木犀の香り".to_string();
@@ -663,16 +669,7 @@ mod tests {
     }
 
     fn open(cx: &mut gpui_kit::TestAppContext) -> gpui_kit::WindowHandle<Guide> {
-        use ruqoku_core::settings::AppSettings;
-        use ruqoku_editor::{EditorConfig, keymap};
-        use ruqoku_text::FontRegistry;
-
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            let settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
-            cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
-            keymap::install_defaults(cx);
-        });
+        cx.update(|cx| crate::app::install_test_ui(cx, Some(Lang::En)));
         let size = gpui_kit::size(px(1000.), px(640.));
         let window = cx.open_window(size, |window, cx| Guide::new(false, window, cx));
         cx.update_window(window.into(), |_, w, cx| {
@@ -686,8 +683,7 @@ mod tests {
     #[gpui_kit::test]
     fn opening_a_search_result_returns_to_the_article_and_its_chapter(cx: &mut gpui_kit::TestAppContext) {
         let window = open(cx);
-        cx.update_window(window.into(), |_, w, cx| w.dispatch_action(Box::new(FocusSettingsSearch), cx)).unwrap();
-        cx.run_until_parked();
+        focus_search(cx, window);
         cx.simulate_input(window.into(), "fonts");
         cx.simulate_keystrokes(window.into(), "enter");
         window
@@ -696,6 +692,32 @@ mod tests {
                 assert!(guide.results.is_none());
                 assert!(guide.search.read(cx).value().is_empty());
                 assert!(guide.tabs[guide.chapter()].is_focused(w));
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_first_search_reaches_its_section_after_the_markdown_loads(cx: &mut gpui_kit::TestAppContext) {
+        let window = open(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let section = window
+            .update(cx, |guide, w, cx| {
+                let hits = search(&guide.topics, "comments.toml");
+                let (topic, Some(section)) = hits[0].place() else { panic!("expected a section") };
+                guide.show(topic, Some(section), w, cx);
+                section
+            })
+            .unwrap();
+        draw(cx, window);
+        cx.run_until_parked();
+        draw(cx, window);
+        draw(cx, window);
+        window
+            .update(cx, |guide, _, cx| {
+                let view = guide.body.scroll.bounds();
+                let text = guide.sections[section].read(cx).bounds();
+                assert!(view.top() <= text.top() && text.top() < view.bottom(), "text {text:?} outside {view:?}");
+                assert!(!guide.body.is_waiting());
             })
             .unwrap();
     }
@@ -710,8 +732,7 @@ mod tests {
                 assert_eq!(guide.topics[guide.active].slug, "writing");
                 guide.go(Go::Group(2), w, cx);
                 assert_eq!(guide.topics[guide.active].slug, "views");
-                let before: usize =
-                    guide.topics[1..guide.active].iter().map(|topic| topic.sections.len()).sum();
+                let before: usize = guide.topics[1..guide.active].iter().map(|topic| topic.sections.len()).sum();
                 assert_eq!(guide.start(guide.active), before);
                 assert_eq!(guide.sections.len(), guide.topics[guide.active].sections.len());
                 assert!(!guide.body.is_waiting(), "a page opens at its top");
@@ -719,13 +740,18 @@ mod tests {
                 assert!(guide.body.is_waiting());
             })
             .unwrap();
-        cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx)).unwrap();
+        cx.run_until_parked();
+        draw(cx, window);
         window
             .update(cx, |guide, _, _| {
                 assert!(!guide.body.is_waiting());
                 assert!(guide.body.scroll.offset().y < px(0.), "the page scrolled to the section");
             })
             .unwrap();
+    }
+
+    fn draw(cx: &mut gpui_kit::TestAppContext, window: gpui_kit::WindowHandle<Guide>) {
+        cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx)).unwrap();
     }
 
     fn focus_search(cx: &mut gpui_kit::TestAppContext, window: gpui_kit::WindowHandle<Guide>) {
@@ -764,6 +790,8 @@ mod tests {
                 let hits = guide.results.as_ref().unwrap();
                 let hit = hits.iter().find(|hit| guide.topics[hit.topic].chapter == next).unwrap();
                 let (topic, section) = hit.place();
+                let mark = guide.strokes()[next].iter().flat_map(|g| &g.strokes).position(|s| s.found != 0);
+                assert_eq!(mark, Some(guide.start(topic) + hit.section));
                 assert!(section.is_some_and(|section| section > 0), "further down than the chapter's start");
                 guide.step(1, w, cx);
                 assert_eq!((guide.active, guide.results.is_none()), (topic, true));
@@ -812,10 +840,8 @@ mod tests {
     fn the_open_page_turns_into_the_language_chosen_in_another_window(cx: &mut gpui_kit::TestAppContext) {
         let window = open(cx);
         window.update(cx, |guide, w, cx| guide.show(3, None, w, cx)).unwrap();
-        cx.update(|cx| {
-            cx.global_mut::<ruqoku_editor::EditorConfig>().update_settings(|s| s.language = Some(Lang::Ja))
-        });
-        cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx)).unwrap();
+        cx.update(|cx| cx.global_mut::<ruqoku_editor::EditorConfig>().update_settings(|s| s.language = Some(Lang::Ja)));
+        draw(cx, window);
         window
             .update(cx, |guide, _, _| {
                 let ja = &topics(Lang::Ja)[3];

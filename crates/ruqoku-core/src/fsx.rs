@@ -4,7 +4,7 @@
 //! a write after any step.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The steps of one atomic replacement, in order.
@@ -45,7 +45,7 @@ pub trait Committer: Send + Sync {
         }
         #[cfg(windows)]
         {
-            windows_move(from, to, false)
+            windows_move(from, to, false, || Ok(()))
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
@@ -118,13 +118,16 @@ fn rand_u32() -> u32 {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code, reason = "fcntl(F_FULLFSYNC) has no safe wrapper")]
 pub(crate) fn full_flush(f: &File) -> io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-    // F_FULLFSYNC reaches the physical device.
-    // SAFETY: `f` keeps the descriptor open for the call, and F_FULLFSYNC takes no argument.
-    let r = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_FULLFSYNC) };
-    if r == -1 { f.sync_all() } else { Ok(()) }
+    use rustix::io::retry_on_intr;
+
+    let Err(err) = retry_on_intr(|| rustix::fs::fcntl_fullfsync(f)) else { return Ok(()) };
+    let error = io::Error::from(err);
+    if !unsupported(&error) && !matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::ENOTTY)) {
+        return Err(error);
+    }
+    // File::sync_all would ask for F_FULLFSYNC again on macOS.
+    retry_on_intr(|| rustix::fs::fsync(f)).map_err(Into::into)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -134,13 +137,7 @@ pub(crate) fn full_flush(f: &File) -> io::Result<()> {
 
 #[cfg(unix)]
 pub(crate) fn flush_dir(dir: &Path) -> io::Result<()> {
-    let d = File::open(dir)?;
-    #[cfg(target_os = "macos")]
-    {
-        return full_flush(&d);
-    }
-    #[cfg(not(target_os = "macos"))]
-    d.sync_all()
+    full_flush(&File::open(dir)?)
 }
 
 #[cfg(windows)]
@@ -151,18 +148,28 @@ pub(crate) fn flush_dir(_dir: &Path) -> io::Result<()> {
 
 #[cfg(unix)]
 #[allow(clippy::disallowed_methods, reason = "this is the write path the lint points to")]
-fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
-    fs::rename(temp, target)
+fn replace_file<E: From<io::Error>>(
+    temp: &Path,
+    target: &Path,
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
+    check()?;
+    fs::rename(temp, target).map_err(E::from)
 }
 
 #[cfg(windows)]
-fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
-    windows_move(temp, target, true)
+fn replace_file<E: From<io::Error>>(temp: &Path, target: &Path, check: impl FnMut() -> Result<(), E>) -> Result<(), E> {
+    windows_move(temp, target, true, check)
 }
 
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "MoveFileExW has no safe wrapper")]
-fn windows_move(temp: &Path, target: &Path, replace: bool) -> io::Result<()> {
+fn windows_move<E: From<io::Error>>(
+    temp: &Path,
+    target: &Path,
+    replace: bool,
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
     const ERROR_ACCESS_DENIED: i32 = 5;
@@ -178,6 +185,8 @@ fn windows_move(temp: &Path, target: &Path, replace: bool) -> io::Result<()> {
     // A sharing violation (another program holding the file) is retried with back-off.
     let mut delay = std::time::Duration::from_millis(20);
     for attempt in 0..8 {
+        // The program holding a sharing lock may have edited the target.
+        check()?;
         // SAFETY: both paths are NUL-terminated UTF-16 buffers that outlive the call.
         let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) };
         if ok != 0 {
@@ -185,7 +194,7 @@ fn windows_move(temp: &Path, target: &Path, replace: bool) -> io::Result<()> {
         }
         let err = io::Error::last_os_error();
         if !matches!(err.raw_os_error(), Some(ERROR_SHARING_VIOLATION) | Some(ERROR_ACCESS_DENIED)) || attempt == 7 {
-            return Err(err);
+            return Err(err.into());
         }
         std::thread::sleep(delay);
         delay *= 2;
@@ -204,18 +213,24 @@ pub fn write_atomic(target: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 pub fn write_atomic_with(target: &Path, data: &[u8], c: &dyn Committer) -> io::Result<()> {
-    replace(target, data, false, c)
+    write_file(target, data, Publish::Replace, c, || Ok(()))
 }
 
 /// As [`write_atomic`], for a file outside a project that holds some of the
 /// writer's text: nobody else on the computer may read it, even when the file
 /// it replaces let them.
-pub fn write_private(target: &Path, data: &[u8]) -> io::Result<()> {
-    write_private_with(target, data, &Real)
+pub fn write_private_with(target: &Path, data: &[u8], c: &dyn Committer) -> io::Result<()> {
+    write_file(target, data, Publish::Private, c, || Ok(()))
 }
 
-pub fn write_private_with(target: &Path, data: &[u8], c: &dyn Committer) -> io::Result<()> {
-    replace(target, data, true, c)
+pub(crate) fn create_private_with(target: &Path, data: &[u8], c: &dyn Committer) -> io::Result<()> {
+    write_file(target, data, Publish::NewPrivate, c, || Ok(()))
+}
+
+pub(crate) enum Publish {
+    Replace,
+    Private,
+    NewPrivate,
 }
 
 #[cfg(unix)]
@@ -228,12 +243,15 @@ fn mode_no_more_readable_than_target(target: Option<&fs::Permissions>, private: 
     }
 }
 
-fn replace(target: &Path, data: &[u8], private: bool, c: &dyn Committer) -> io::Result<()> {
+pub(crate) fn write_file<E: From<io::Error>>(
+    target: &Path,
+    data: &[u8],
+    publish: Publish,
+    c: &dyn Committer,
+    check: impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
     let temp = temp_path(target);
-    let cleanup = |e: io::Error| {
-        let _ = fs::remove_file(&temp);
-        e
-    };
+    let private = !matches!(publish, Publish::Replace);
     let permissions = if private { None } else { fs::metadata(target).ok().map(|m| m.permissions()) };
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -255,23 +273,32 @@ fn replace(target: &Path, data: &[u8], private: bool, c: &dyn Committer) -> io::
         full_flush(&f)?;
         drop(f);
         c.before(Step::Rename)?;
-        replace_file(&temp, target)?;
+        if matches!(publish, Publish::NewPrivate) {
+            move_file(&temp, target, c)?;
+        } else {
+            replace_file(&temp, target, check)?;
+            c.before(Step::FlushDir)?;
+            flush_dir(parent_dir(target))?;
+        }
         Ok(())
     })();
-    result.map_err(cleanup)?;
-    c.before(Step::FlushDir)?;
-    flush_dir(parent_dir(target))?;
-    Ok(())
+    result.inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
 }
 
 /// Renames a file written in full beside `target` over it, atomically and
 /// durably: the commit of a staged file. It keeps the original
 /// file's permissions.
 pub fn commit_staged(staged: &Path, target: &Path) -> io::Result<()> {
+    commit_checked(staged, target, || Ok(()))
+}
+
+pub(crate) fn commit_checked(staged: &Path, target: &Path, check: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     if let Ok(meta) = fs::metadata(target) {
         fs::set_permissions(staged, meta.permissions())?;
     }
-    replace_file(staged, target)?;
+    replace_file(staged, target, check)?;
     flush_dir(parent_dir(target))
 }
 
@@ -361,7 +388,7 @@ fn move_over_reservation(from: &Path, to: &Path, directory: bool) -> io::Result<
     if !untouched()? {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    let result = replace_file(from, to);
+    let result = replace_file(from, to, || Ok(()));
     // A transient failure must not leave our own placeholder blocking
     // the journal's next attempt. Never remove a replacement or contents.
     if result.is_err() && untouched().unwrap_or(false) {
@@ -397,7 +424,7 @@ fn move_entry(from: &Path, to: &Path, directory: bool, c: &dyn Committer) -> io:
     if case_alias(from, to) {
         // A case-insensitive filesystem sees both names as occupied,
         // including when replaying a rename which already succeeded.
-        replace_file(from, to)?;
+        replace_file(from, to, || Ok::<_, io::Error>(()))?;
     } else {
         #[cfg(unix)]
         {
@@ -450,7 +477,6 @@ pub(crate) struct Identity {
     #[cfg(unix)]
     number: u64,
     #[cfg(windows)]
-    #[serde(default)]
     volume_file: Option<(u64, u64)>,
     created: Option<std::time::Duration>,
 }
@@ -515,14 +541,49 @@ pub fn remove_dir_durable(path: &Path) -> io::Result<()> {
     flush_dir(parent_dir(path))
 }
 
+/// Read a regular file up to `limit` bytes.
+pub fn read_capped(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    read_regular(path, limit).map(|(bytes, _)| bytes)
+}
+
+pub(crate) fn read_text(path: &Path) -> io::Result<String> {
+    io::read_to_string(open_regular(path)?.0)
+}
+
 /// Reads a file with the size and modification time of what was read, from
 /// the same open file, so that the two describe the same content.
 pub fn read_with_meta(path: &Path) -> io::Result<(Vec<u8>, fs::Metadata)> {
-    use std::io::Read;
-    let mut f = File::open(path)?;
-    let meta = f.metadata()?;
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    f.read_to_end(&mut bytes)?;
+    read_regular(path, u64::MAX)
+}
+
+fn open_regular(path: &Path) -> io::Result<(File, fs::Metadata)> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        // A FIFO must not stall an import before we can check its type.
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok((file, meta))
+}
+
+fn read_regular(path: &Path, limit: u64) -> io::Result<(Vec<u8>, fs::Metadata)> {
+    let (file, meta) = open_regular(path)?;
+    if meta.len() > limit {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    // The file can grow after the metadata check.
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
     Ok((bytes, meta))
 }
 
@@ -597,6 +658,18 @@ mod tests {
     use super::*;
 
     use tempfile::TempDir;
+
+    #[test]
+    fn bounded_reads_accept_the_exact_limit_and_only_regular_files() {
+        let d = TempDir::new().unwrap();
+        let path = d.path().join("file");
+        fs::write(&path, "あ").unwrap();
+        assert_eq!(read_capped(&path, 3).unwrap(), "あ".as_bytes());
+        assert_eq!(read_capped(&path, 2).unwrap_err().kind(), io::ErrorKind::FileTooLarge);
+        assert!(read_with_meta(d.path()).is_err());
+        #[cfg(unix)]
+        assert_eq!(read_capped(Path::new("/dev/null"), 0).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
 
     #[test]
     fn writes_and_replaces() {
@@ -691,6 +764,22 @@ mod tests {
         assert_eq!(fs::read(&old).unwrap(), b"text");
         let seen = readers.1.into_inner().unwrap();
         assert_eq!(seen, [0o600; 12], "four steps of each write have a file beside the target");
+    }
+
+    #[test]
+    fn a_recovery_copy_never_replaces_an_existing_file() {
+        let d = TempDir::new().unwrap();
+        let path = d.path().join("note.txt");
+        create_private_with(&path, b"first", &Real).unwrap();
+        let err = create_private_with(&path, b"another", &Real).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+        }
     }
 
     #[test]

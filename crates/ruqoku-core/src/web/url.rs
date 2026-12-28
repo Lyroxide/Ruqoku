@@ -21,7 +21,7 @@ impl WebUrl {
     /// `https` is refused.
     pub fn from_input(s: &str) -> Option<WebUrl> {
         let s = s.trim();
-        if s.contains("://") {
+        if s.split_once("://").is_some_and(|(prefix, _)| !prefix.contains(['/', '?', '#'])) {
             return WebUrl::parse(s);
         }
         let s = s.strip_prefix("//").unwrap_or(s);
@@ -29,10 +29,7 @@ impl WebUrl {
     }
 
     pub(crate) fn from_url(url: Url) -> Option<WebUrl> {
-        let web = matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some_and(|h| !h.is_empty())
-            && url.username().is_empty()
-            && url.password().is_none();
+        let web = matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none();
         web.then_some(WebUrl(url))
     }
 
@@ -55,9 +52,6 @@ impl WebUrl {
         }
         let mut url = self.0.clone();
         url.set_scheme("https").ok()?;
-        if url.port() == Some(80) {
-            url.set_port(None).ok()?;
-        }
         Some(WebUrl(url))
     }
 
@@ -73,7 +67,7 @@ impl WebUrl {
 
     /// The whole address as a person reads it, for showing in full: like
     /// [`readable`](Self::readable), but keeping the scheme, `www.`, the
-    /// port, the query and the fragment, so no two addresses look the same.
+    /// port, the query and the fragment.
     /// Opening and copying still use [`as_str`](Self::as_str).
     pub fn shown(&self) -> String {
         let host = match self.0.domain() {
@@ -87,29 +81,7 @@ impl WebUrl {
 
 /// `s` with its `%XX` escapes decoded, when what they spell is UTF-8.
 fn percent_decoded(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = |c: u8| (c as char).to_digit(16);
-        match (b[i], b.get(i + 1).and_then(|&c| hex(c)), b.get(i + 2).and_then(|&c| hex(c))) {
-            (b'%', Some(hi), Some(lo)) => {
-                out.push((hi * 16 + lo) as u8);
-                i += 3;
-            }
-            (c, _, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
-}
-
-impl fmt::Display for WebUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
+    percent_encoding::percent_decode_str(s).decode_utf8().map_or_else(|_| s.to_owned(), |d| d.into_owned())
 }
 
 impl fmt::Debug for WebUrl {
@@ -144,6 +116,9 @@ mod tests {
     fn typed_addresses_default_to_https() {
         let cases = [
             ("example.com/a", Some("https://example.com/a")),
+            ("example.com/web/https://site.jp/", Some("https://example.com/web/https://site.jp/")),
+            ("example.com/?u=https://site.jp/", Some("https://example.com/?u=https://site.jp/")),
+            ("ftp://example.com", None),
             ("  //example.com  ", Some("https://example.com/")),
             ("http://example.com", Some("http://example.com/")),
             ("HTTPS://Example.COM/x", Some("https://example.com/x")),

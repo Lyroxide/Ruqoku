@@ -2,7 +2,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::Disableable;
-use gpui_kit::component::input::Escape;
 use gpui_kit::{
     App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Pixels, Render, Role, ScrollHandle, ScrollStrategy, Stateful,
@@ -48,7 +47,6 @@ enum Spot {
 }
 
 struct Shown {
-    period: Period,
     buckets: Vec<Bucket>,
     target: Option<usize>,
     scale: Scale,
@@ -65,7 +63,6 @@ impl Shown {
         let measure = history.measure(basis);
         let depth = |day| history.days().get(&day).map_or(0, |t| measure.depth(t, basis));
         Shown {
-            period,
             scale: Scale::new(&buckets, target),
             buckets,
             target,
@@ -241,7 +238,7 @@ impl HistoryDialog {
         let name = lang.t_args("history.csv_name", &[("title", &util::sanitize_folder_name(&self.title))]);
         let rx = cx.prompt_for_new_path(&paths::documents_dir(), Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = rx.await else { return };
+            let Some(path) = crate::widgets::file_choice(rx.await, cx) else { return };
             let to = path.clone();
             let r = cx.background_executor().spawn(async move { fsx::write_atomic(&to, csv.as_bytes()) }).await;
             let _ = this.update(cx, |d: &mut Self, cx| {
@@ -361,7 +358,6 @@ impl Render for HistoryDialog {
             .key_context(CHOOSER)
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(HistoryEvent::Close)))
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(HistoryEvent::Close)))
             .child(widgets::header(&c, title, close, cx))
             .child(contents)
             .child(

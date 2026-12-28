@@ -10,7 +10,7 @@ Press **F8** to see the current document on paper. Use **File > Export…** (**C
 - Every document and folder with text in the chosen items goes out, in the order of the tree or of the collection.
 - An item whose **Include in export** box is cleared in the inspector's **Details** tab is left out. See [Planning](../planning/).
 - Empty documents are skipped. A document with only an illustration still goes into a PDF, EPUB or DOCX.
-- Synopses and memos stay in the project. Only text files can include revision notes.
+- Synopses and memos stay in the project. Only text files and text copied for posting can include revision notes.
 
 ## Automatic numbering
 
@@ -90,7 +90,7 @@ Text files and posting copies leave out fonts and page layout. Between two docum
 | **Blank lines between documents** | 1, from 0 to 5. |
 | **Separator line between documents** | None. Type a line such as `＊　＊　＊`. |
 
-With a separator line, at least one blank line goes on each side of it.
+Ruqoku leaves at least one blank line on each side of the separator. To indent the separator, start it with full-width spaces. A line of spaces alone counts as empty.
 
 ### Choose a profile
 
@@ -133,7 +133,9 @@ Two settings in **Settings > Project** change how emphasis is written:
 5. Click **Copy**, or press **Enter**. Press **Esc** to cancel.
 6. Paste the text into the site's editor, and check it in the site's own preview before you publish.
 
-**Scope** changes what is copied: what you chose in step 1, the document in the active pane or the whole **Manuscript**. **Revision notes** is **Omit** each time. Choose another setting to copy your notes with the text, for example to send a draft to someone for comments.
+**Scope** changes what is copied: what you chose in step 1, the document in the active pane or the whole **Manuscript**. **Revision notes** is **Omit** each time. Choose another setting to copy your notes with the text, for example to send a draft to someone for comments. An empty preview leaves the clipboard unchanged.
+
+If the notes file cannot be read, copying or exporting with revision notes stops and names the document. Choose **Omit** to send the text without notes.
 
 A notice confirms the copy, such as **Copied 3,200 chars for カクヨム**. When the checks below find problems, the notice lists up to 20 of them and stays until you close it. Click a problem to go to its place in the text.
 
@@ -162,7 +164,7 @@ Ruqoku also flags possible conflicts, such as `&`, `"`, `<` or `>` in 小説家�
 
 ## Export text files
 
-1. Choose **File > Export…**, or press **Ctrl+Shift+E**. To export particular items, select them in the tree and choose **Export…** from its context menu.
+1. Choose **File > Export…**, or press **Ctrl+Shift+E**. To export particular items, select them in the tree and choose **Export…** from its context menu. Pressing **Ctrl+Shift+E** again returns to the open dialog without resetting your choices.
 2. Leave **Format** at **Text**. Choose the scope, the profile and how the text is cut into files. The right side of the dialog shows the files under **Files to write**.
 3. Read the opening of a file below the list, up to 40 lines, as it will be written. With several files, click one in the list or press **Up** or **Down** to choose which.
 4. Click **Export…**, choose a folder, and click **Export here**.
@@ -217,7 +219,7 @@ Other profiles show **Omit** for either pixiv option. Switching back to **pixiv�
 - `{title}` is the title of the item the file is made from. A file of the whole manuscript takes the project's title.
 - `{parent}` is the title of that item's parent. For an item directly in **Manuscript**, it is the project's title.
 
-Characters that a file name can't hold are replaced. When two files would get the same name, the second gets a number, such as `第一話 (2).txt`. Very long names are shortened. The field can't be empty.
+Characters that a file name can't hold are replaced. When two files would get the same name, even with different capitalization or separately encoded voicing marks, the second gets a number, such as `第一話 (2).txt`. Very long names are shortened. The field can't be empty.
 
 **Encoding** sets the line endings and the byte order mark together, such as **LF · UTF-8** or **CRLF · UTF-8 with BOM**. CRLF is the default on Windows, and LF on macOS and Linux. Files are always UTF-8.
 

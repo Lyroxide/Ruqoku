@@ -36,7 +36,6 @@ pub enum FetchError {
     /// The connection failed some other way, or the server's answer could
     /// not be read.
     Network,
-    /// The server answered with an error status.
     Status(u16),
     /// More than [`MAX_REDIRECTS`] redirects, or one to an address that
     /// is not `http` or `https`.

@@ -49,7 +49,6 @@ struct Run {
 
 impl ParaText {
     pub(super) fn new(s: &str) -> ParaText {
-        let words = text::word_boundaries(s);
         let mut starts = Vec::new();
         let mut lengths = Vec::new();
         for (start, g) in text::graphemes(s) {
@@ -57,10 +56,7 @@ impl ParaText {
             // combining marks, is given as several characters.
             let (mut at, end) = (start, start + g.len());
             while at < end {
-                let mut stop = end.min(at + usize::from(u8::MAX));
-                while !s.is_char_boundary(stop) {
-                    stop -= 1;
-                }
+                let stop = s.floor_char_boundary(end.min(at + usize::from(u8::MAX)));
                 starts.push(at);
                 lengths.push((stop - at) as u8);
                 at = stop;
@@ -68,15 +64,12 @@ impl ParaText {
         }
         // A word starts at each boundary of the editor's word motion that
         // isn't whitespace, so trailing whitespace stays with its word.
-        let mut is_word = vec![false; starts.len()];
-        let mut w = 0;
-        for (i, &at) in starts.iter().enumerate() {
-            while w < words.len() && words[w] < at {
-                w += 1;
-            }
-            is_word[i] = w < words.len() && words[w] == at && !s[at..].starts_with(char::is_whitespace);
-        }
-        let mut runs: Vec<Run> = (0..starts.len().div_ceil(RUN).max(1))
+        let mut words = text::word_boundaries(s).into_iter().peekable();
+        let mut starts_word = |at: usize| {
+            while words.next_if(|&word| word < at).is_some() {}
+            words.next_if_eq(&at).is_some() && !s[at..].starts_with(char::is_whitespace)
+        };
+        let runs: Vec<Run> = (0..starts.len().div_ceil(RUN).max(1))
             .map(|k| {
                 let chars = k * RUN..((k + 1) * RUN).min(starts.len());
                 let bytes = chars.clone().next().map_or(0..0, |first| {
@@ -85,11 +78,10 @@ impl ParaText {
                 Run {
                     text: s[bytes].to_string(),
                     lengths: lengths[chars.clone()].to_vec(),
-                    words: chars.clone().filter(|&i| is_word[i]).map(|i| (i - chars.start) as u8).collect(),
+                    words: chars.clone().filter(|&i| starts_word(starts[i])).map(|i| (i - chars.start) as u8).collect(),
                 }
             })
             .collect();
-        runs.shrink_to_fit();
         ParaText { starts, runs }
     }
 
@@ -137,11 +129,8 @@ pub(super) struct Exposed {
 }
 
 impl EditorView {
-    pub(super) fn exposed(&mut self, cx: &App) -> Option<Exposed> {
+    pub(super) fn exposed(&mut self, cx: &App) -> Exposed {
         self.sync(cx);
-        if self.rows.len() == self.rows.sources() {
-            return None;
-        }
         let anchor_pos = self.clamp(self.sel.anchor, cx);
         let focus_pos = self.clamp(self.sel.head, cx);
         let row_of = |p: DocPos| self.rows.para_row(p.src, p.pos.para);
@@ -177,7 +166,7 @@ impl EditorView {
             }
         };
         let model = self.sources[focus_pos.src].model.read(cx);
-        Some(Exposed {
+        Exposed {
             paras: c.paras.clone(),
             ends_text: window.end == self.rows.len(),
             anchor: local(anchor_pos.src, anchor_row, anchor_pos.pos.off),
@@ -185,7 +174,7 @@ impl EditorView {
             label: SharedString::from(model.title().to_string()),
             vertical: self.mode == WritingMode::Vertical,
             read_only: !model.buffer().is_editable(),
-        })
+        }
     }
 }
 
@@ -263,10 +252,6 @@ impl Exposed {
 mod tests {
     use super::*;
 
-    fn texts(p: &ParaText) -> Vec<&str> {
-        p.runs.iter().map(|r| r.text.as_str()).collect()
-    }
-
     #[test]
     fn characters_are_grapheme_clusters() {
         let p = ParaText::new("a👍🏽か\u{3099}");
@@ -280,7 +265,8 @@ mod tests {
     #[test]
     fn an_empty_paragraph_has_a_run_for_the_caret() {
         let p = ParaText::new("");
-        assert_eq!(texts(&p), [""]);
+        assert_eq!(p.runs.len(), 1);
+        assert_eq!(p.runs[0].text, "");
         assert_eq!(p.at(0), (0, 0));
     }
 

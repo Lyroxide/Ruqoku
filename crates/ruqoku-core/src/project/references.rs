@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::SystemTime;
 
-use super::images::read_capped;
 use super::{ItemId, ItemKind, NewImage, Outcome, Place, Project, StoreError, WebPageSource};
 use crate::fsx;
 use crate::journal::Operation;
@@ -25,18 +24,16 @@ impl NewPdf {
     pub fn from_file(path: &Path) -> Result<Self, PdfError> {
         let bytes = read_pdf(path)?;
         pdf::Document::open(bytes.clone())?;
-        let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let title = super::naming::file_title(path);
         Ok(Self { title, bytes })
     }
 }
 
 fn read_pdf(path: &Path) -> Result<Arc<Vec<u8>>, PdfError> {
-    if !path.is_file() {
-        return Err(PdfError::Missing);
-    }
-    read_capped(path, pdf::MAX_FILE_BYTES)
-        .map(Arc::new)
-        .map_err(|large| if large { PdfError::TooLarge } else { PdfError::Missing })
+    fsx::read_capped(path, pdf::MAX_FILE_BYTES).map(Arc::new).map_err(|e| match e.kind() {
+        std::io::ErrorKind::FileTooLarge => PdfError::TooLarge,
+        _ => PdfError::Missing,
+    })
 }
 
 pub enum NewReference {
@@ -132,7 +129,10 @@ impl Project {
         for (id, file) in ids.iter().zip(files) {
             let (path, bytes) = match file {
                 NewReference::Image(image) => {
-                    let Some((_, bytes)) = image.into_asset() else { continue };
+                    let Some(bytes) = image.into_bytes() else {
+                        self.remember_chosen_image(id);
+                        continue;
+                    };
                     (self.item_path(id), Arc::new(bytes))
                 }
                 NewReference::Pdf(pdf) => (self.item_path(id), pdf.bytes),
@@ -142,7 +142,7 @@ impl Project {
         self.commit_tree(op);
         let subject = ids.first().cloned();
         self.record(subject.clone(), changed);
-        Ok(Outcome { subject, items: ids, texts: Vec::new() })
+        Ok(Outcome { subject, items: ids, ..Outcome::default() })
     }
 }
 

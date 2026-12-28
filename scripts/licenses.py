@@ -27,9 +27,6 @@ ALLOWED = {
     "LGPL-2.1-or-later",
 }
 
-# Crates whose manifest names no licence, or names it unclearly. None so far.
-CLARIFIED: dict[str, str] = {}
-
 FILE_NAMES = re.compile(r"^(licen[sc]e|copying|copyright|notice|unlicense)([-_.].*)?$", re.I)
 
 
@@ -61,7 +58,7 @@ def shipped(meta):
 
 
 def tokens(expr):
-    return re.findall(r"\(|\)|[A-Za-z0-9.+\-]+", expr)
+    return re.findall(r"[A-Za-z0-9.+\-]+|\S", expr)
 
 
 def satisfiable(expr):
@@ -70,18 +67,29 @@ def satisfiable(expr):
     toks = tokens(expr)
     pos = 0
 
-    def atom():
+    def take():
         nonlocal pos
-        if toks[pos] == "(":
-            pos += 1
-            ok = disjunction()
-            pos += 1  # ")"
-            return ok
-        name = toks[pos]
+        if pos == len(toks):
+            raise ValueError("incomplete licence expression")
         pos += 1
+        return toks[pos - 1]
+
+    def identifier(token):
+        if token in ("(", ")", "WITH", "AND", "OR"):
+            raise ValueError("expected licence or exception")
+        return token
+
+    def atom():
+        token = take()
+        if token == "(":
+            ok = disjunction()
+            if take() != ")":
+                raise ValueError("unclosed group")
+            return ok
+        name = identifier(token)
         if pos < len(toks) and toks[pos] == "WITH":
-            name = f"{name} WITH {toks[pos + 1]}"
-            pos += 2
+            take()
+            name = f"{name} WITH {identifier(take())}"
         return name in ALLOWED
 
     def conjunction():
@@ -100,11 +108,14 @@ def satisfiable(expr):
             ok = conjunction() or ok
         return ok
 
-    return disjunction()
+    try:
+        return disjunction() and pos == len(toks)
+    except ValueError:
+        return False
 
 
 def licence_of(p):
-    return CLARIFIED.get(p["name"]) or p.get("license") or ""
+    return p.get("license") or ""
 
 
 def files_of(p):

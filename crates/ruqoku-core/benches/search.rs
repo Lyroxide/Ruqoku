@@ -81,13 +81,14 @@ fn search(p: &Project, query: &Query) -> (Option<Duration>, Duration, usize) {
     let queue = Mutex::new(batches.into_iter().enumerate().collect::<VecDeque<_>>());
     let (tx, rx) = mpsc::channel();
     let (mut first, mut hits) = (None, 0);
+    let pages = PageTextCache::new(|_| unreachable!("no web pages"));
     std::thread::scope(|s| {
         for _ in 0..PARALLEL {
-            let (tx, queue, m) = (tx.clone(), &queue, &m);
+            let (tx, queue, m, pages) = (tx.clone(), &queue, &m, &pages);
             s.spawn(move || {
                 while let Some((k, batch)) = next_batch(queue) {
-                    let (found, failed) = search::search_batch(batch, m, &Field::ALL, |_| unreachable!("no web pages"));
-                    assert_eq!(failed, 0, "every text reads");
+                    let (found, failed) = search::search_batch_limited(batch, m, &Field::ALL, pages, usize::MAX);
+                    assert!(failed.is_empty(), "every text reads");
                     tx.send((k, found.iter().map(|r| r.hits.len()).sum::<usize>())).unwrap();
                 }
             });
@@ -142,7 +143,7 @@ fn stress(p: &Project) {
         let jobs = ids.iter().take(BATCH).filter_map(|id| TextSource::new(p, id, &Field::ALL, || None)).collect();
         let pages = PageTextCache::new(|_| unreachable!("no web pages"));
         let (found, failed) = search::search_batch_limited(jobs, &matcher, &Field::ALL, &pages, 10_001);
-        assert_eq!(failed, 0);
+        assert!(failed.is_empty());
         found.iter().map(|r| r.hits.len()).sum::<usize>()
     });
     for (name, text) in [("quick-open", "東京"), ("quick-latin", "Peter"), ("quick-kana", "さようなら")] {

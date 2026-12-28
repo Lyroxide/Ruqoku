@@ -35,6 +35,10 @@ pub struct Command {
 }
 
 impl Command {
+    pub fn available(&self, platform: Platform) -> bool {
+        self.id != "rq_editor::ShowCharacterPalette" || platform == Platform::Mac
+    }
+
     /// The default keys on `platform`, in each scope, as written in the table.
     pub fn defaults(&self, platform: Platform) -> impl Iterator<Item = (Scope, &'static str)> + '_ {
         self.defaults.iter().filter(move |(_, on, _)| on.includes(platform)).map(|&(s, _, k)| (s, k))

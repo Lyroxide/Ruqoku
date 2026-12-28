@@ -56,10 +56,6 @@ struct Count {
     progress: Option<TargetStatus>,
 }
 
-pub(crate) fn label_tone(color: Hsla, c: &Chrome) -> Hsla {
-    c.label(color)
-}
-
 fn on_double(
     part: Stateful<Div>,
     id: &ItemId,
@@ -146,7 +142,7 @@ impl CardsView {
             untitled: it.title.trim().is_empty(),
             kind: it.kind,
             icon: widgets::item_icon(p, it, false),
-            icon_ink: widgets::item_icon_color(p, it, c).map_or(c.muted, |ink| label_tone(ink, c)),
+            icon_ink: widgets::item_icon_color(p, it, c).map_or(c.muted, |ink| c.label(ink)),
             label,
             keywords,
             custom: self.face.custom_line(it, p.manifest(), lang).map(SharedString::from),
@@ -171,7 +167,8 @@ impl CardsView {
 
     pub(super) fn edited_card(&self) -> Option<&ItemId> {
         match &self.editing {
-            Some(CardEdit::Title { item, .. } | CardEdit::Synopsis { item, .. }) => Some(item),
+            Some(CardEdit::Title(edit)) => Some(&edit.item),
+            Some(CardEdit::Synopsis { item, .. }) => Some(item),
             _ => None,
         }
     }
@@ -189,7 +186,7 @@ impl CardsView {
         let selected = self.selection.contains(id);
         let focal = selected && (self.selection.len() == 1 || self.cursor.as_ref() == Some(id));
         let editing = self.edited_card() == Some(id);
-        let label_color = facts.label.as_ref().and_then(|l| l.color).map(|ink| label_tone(ink, c));
+        let label_color = facts.label.as_ref().and_then(|l| l.color).map(|ink| c.label(ink));
         let as_tint = cx.global::<EditorConfig>().settings().cards_label == CardLabel::Tint;
         let (edge, tint) = if as_tint { (None, label_color) } else { (label_color, None) };
         let radius = px((RADIUS * s).max(2.0));
@@ -202,7 +199,7 @@ impl CardsView {
         };
         let meter = facts.count.as_ref().and_then(|n| n.progress).map(|status| {
             let (reached, ink) = match status {
-                TargetStatus::Progress { ratio, .. } => (ratio.clamp(0.0, 1.0), c.accent),
+                TargetStatus::Progress { ratio, .. } => (ratio, c.accent),
                 TargetStatus::Met { .. } => (1.0, c.accent),
                 TargetStatus::Over { .. } => (1.0, c.warning),
             };
@@ -210,7 +207,7 @@ impl CardsView {
             div().absolute().left_0().bottom_0().h(px(thick)).w(relative(reached)).bg(ink)
         });
 
-        let (id_click, id_right, id_menu, id_grab) = (id.clone(), id.clone(), id.clone(), id.clone());
+        let (id_click, id_right, id_menu) = (id.clone(), id.clone(), id.clone());
         let firm = c.field_edge;
         let mut card = div()
             .id(SharedString::from(format!("card-{id}")))
@@ -247,17 +244,12 @@ impl CardsView {
         if !editing && self.filter.is_none() {
             let freeform = self.board.arrangement == CardArrangement::Freeform;
             let items = self.targets(id);
-            let name = if items.len() == 1 {
-                facts.title.to_string()
-            } else {
-                cx.lang().t_args("tree.n_items", &[("n", &i18n::format_int(items.len()))])
-            };
-            let drag = DraggedItems::new(items, name);
+            let drag = DraggedItems::new(items, self.project.read(cx).project(), cx.lang());
             card = if freeform {
                 card.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                        this.freeform.grab = Some((id_grab.clone(), ev.position));
+                        this.freeform.grab = Some(this.board_point(ev.position));
                     }),
                 )
                 .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
@@ -449,8 +441,8 @@ impl CardsView {
             .items_center()
             .child(Icon::new(facts.icon).size(px(cards::WIDE_ICON.0 * s)).text_color(facts.icon_ink));
         let title: AnyElement = match &self.editing {
-            Some(CardEdit::Title { input, .. }) if here => {
-                self.title_field(id, input, cx).flex_1().min_w_0().into_any_element()
+            Some(CardEdit::Title(edit)) if here => {
+                self.title_field(id, &edit.input, cx).flex_1().min_w_0().into_any_element()
             }
             _ => {
                 let title = div()
@@ -560,7 +552,6 @@ impl CardsView {
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
             Thumb::Pending => div()
-                .debug_selector(|| "card-picture-pending".into())
                 .size_full()
                 .rounded(px(RADIUS * s))
                 .bg(c.hover.opacity(0.5))
@@ -585,7 +576,7 @@ fn label_mark(label: &Label, s: f32, c: &Chrome) -> Div {
         .items_center()
         .gap(px(cards::FOOT_NAME_GAP * s))
         .when_some(label.color, |d, ink| {
-            d.child(div().flex_none().size(px(cards::FOOT_DOT * s)).rounded_full().bg(label_tone(ink, c)))
+            d.child(div().flex_none().size(px(cards::FOOT_DOT * s)).rounded_full().bg(c.label(ink)))
         })
         .child(div().min_w_0().truncate().child(label.name.clone()))
 }
@@ -636,13 +627,22 @@ pub(super) fn drop_bar(x: f32, y: f32, h: f32, c: &Chrome) -> Div {
     div().absolute().left(px(x - 1.5)).top(px(y)).w(px(3.0)).h(px(h)).rounded_full().bg(c.accent)
 }
 
-pub(super) fn drawn(rects: &[Rect], scrolled: f32, height: f32, keep: Option<usize>, all: bool) -> Vec<usize> {
-    if all {
-        return (0..rects.len()).collect();
+impl CardsView {
+    pub(super) fn drawn(&self, all: bool, visible: impl FnOnce() -> Vec<usize>) -> Vec<usize> {
+        if all {
+            return (0..self.cards.len()).collect();
+        }
+        let mut shown = visible();
+        if let Some(edited) = self.edited_card()
+            && let Some(i) = self.cards.iter().position(|id| id == edited)
+            && !shown.contains(&i)
+        {
+            shown.push(i);
+        }
+        shown
     }
-    let mut shown = cards::cards_in_sight(rects, scrolled, height);
-    if let Some(i) = keep.filter(|i| !shown.contains(i)) {
-        shown.push(i);
+
+    pub(super) fn drawn_rows(&self, rects: &[Rect], height: f32, all: bool) -> Vec<usize> {
+        self.drawn(all, || cards::cards_in_sight(rects, self.scrolled(height), self.viewport_h_or_fallback()))
     }
-    shown
 }

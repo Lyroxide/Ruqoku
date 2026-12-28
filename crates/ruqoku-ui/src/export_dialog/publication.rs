@@ -165,7 +165,7 @@ impl ExportDialog {
         p.output = None;
         p.image = None;
         let (format, layout, cover, art) = (p.format, p.layout, p.cover, p.art.clone());
-        let cfg = EditorConfig::global(cx);
+        let cfg = cx.global::<EditorConfig>();
         let settings = cfg.settings();
         let mode = WritingMode::Vertical;
         let mut book = Book {
@@ -184,7 +184,7 @@ impl ExportDialog {
         };
         let setter = (format == Format::Pdf).then(|| Typesetter {
             engine: cfg.engine().clone(),
-            chain: cfg.font_chain(&settings.appearance(mode).font, 400),
+            chain: cfg.engine().fonts.chain(&settings.appearance(mode).font, 400),
             strictness: settings.strictness,
             hanging: settings.hanging,
         });
@@ -295,7 +295,7 @@ impl ExportDialog {
             cx.stop_propagation();
             return;
         }
-        if self.page_count() == 0 || event.keystroke.modifiers.modified() {
+        if self.publication.format != Format::Pdf || self.page_count() == 0 || modifiers.modified() {
             return;
         }
         let page = match event.keystroke.key.as_str() {
@@ -311,7 +311,7 @@ impl ExportDialog {
 
     pub(super) fn format_picker(&self, cx: &Context<Self>) -> AnyElement {
         let options = Format::ALL.map(|v| (v, v.label(cx.lang()), true));
-        widgets::form_choices("export-format", options, self.publication.format, cx, |this, v, _, cx| {
+        widgets::choices("export-format", options, self.publication.format, cx, |this, v, _, cx| {
             this.set_format(v, cx)
         })
         .into_any_element()
@@ -493,10 +493,10 @@ impl ExportDialog {
                     .h_full()
                     .px(px(28.0))
                     .pt(px(22.0))
-                    .bg(c.card)
+                    .bg(c.raised)
                     .border_l_1()
                     .border_r_1()
-                    .border_color(c.card_edge)
+                    .border_color(c.border)
                     .flex()
                     .flex_col()
                     .gap(px(4.0))

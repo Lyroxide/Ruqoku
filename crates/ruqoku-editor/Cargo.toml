@@ -19,13 +19,9 @@ tracing.workspace = true
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
-# Inflates Aozora Bunko's EPUBs for the continuous bench.
-miniz_oxide.workspace = true
 tempfile.workspace = true
+zip = { workspace = true, features = ["deflate-flate2"] }
 
-# The Continuous view's performance budget: `cargo bench -p ruqoku-editor --bench continuous`, with
-# RUQOKU_CORPUS naming a directory of Aozora Bunko EPUBs for real prose.
-# `cargo test` runs it too, unoptimised and shorter, so that it keeps working.
 [[bench]]
 name = "continuous"
 harness = false

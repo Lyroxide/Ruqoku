@@ -31,11 +31,11 @@ pub(crate) fn numeral(c: char) -> bool {
     c.is_numeric() || "〇零一二三四五六七八九十百千万億兆壱弐参".contains(c)
 }
 
-fn ends(text: &str, words: &str) -> bool {
+pub(crate) fn ends(text: &str, words: &str) -> bool {
     words.split_whitespace().any(|w| text.ends_with(w))
 }
 
-fn starts(text: &str, words: &str) -> bool {
+pub(crate) fn starts(text: &str, words: &str) -> bool {
     words.split_whitespace().any(|w| text.starts_with(w))
 }
 
@@ -76,7 +76,6 @@ fn ittai(left: &str, right: &str) -> Decision {
         || ends(left, "もう あと また 一体")
         || left.ends_with('の') && !tail.starts_with(['…', '？', '?'])
         || left.ends_with(han) && tail.starts_with(['》', '。'])
-        || tail.starts_with("二体")
         || tail.chars().take(8).any(numeral) && tail.chars().take(9).any(|c| c == '体')
     {
         return WordOnly;

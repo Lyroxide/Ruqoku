@@ -4,15 +4,14 @@ use std::sync::Arc;
 use gpui_kit::{Context, SharedString};
 
 use ruqoku_core::comments::{Comment, Kind, Target};
-use ruqoku_core::i18n::Lang;
+use ruqoku_core::i18n::{Lang, quoted};
 use ruqoku_core::links::Reach;
 use ruqoku_core::project::{Project, display_title};
 use ruqoku_editor::Translate;
 
 use super::Pane;
-use crate::inspector::quoted;
 
-fn end_name(p: &Project, target: &Target, reach: Reach, note: Option<&Comment>, lang: Lang) -> String {
+pub(crate) fn end_name(p: &Project, target: &Target, reach: Reach, note: Option<&Comment>, lang: Lang) -> String {
     let title = p.item(target.doc()).map(|it| display_title(it, lang)).unwrap_or_default();
     match (reach, note) {
         (Reach::Trashed, _) => lang.t_args("link.trashed", &[("title", &title)]),

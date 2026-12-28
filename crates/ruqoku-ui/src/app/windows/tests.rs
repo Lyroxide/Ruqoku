@@ -10,13 +10,11 @@ use ruqoku_core::project::{ItemKind, MANIFEST, Place, Template, WritingMode};
 use ruqoku_core::recent::RecentList;
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::watch::Batch;
-use ruqoku_editor::keymap;
-use ruqoku_text::FontRegistry;
 use tempfile::TempDir;
 
 use super::*;
 use crate::actions::{CloseProject, NewProject, OpenProject, OpenProjectSettings, OpenRecentProject, OpenSettings};
-use crate::app::{Screen, Told, install_interface_font, remember};
+use crate::app::{Screen, Told, install_test_settings, remember};
 use crate::menus;
 use crate::pane::PaneEvent;
 use crate::settings_page::AppFiles;
@@ -36,14 +34,11 @@ fn setup(cx: &mut TestAppContext) -> Books {
     let make = |name| Project::create(&base, name, Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
     let (one, two) = (make("Book 1"), make("Book 2"));
     cx.update(|cx| {
-        gpui_kit::init(cx);
-        install_interface_font(cx);
         let (mut files, mut settings) = AppFiles::load(base.join("settings.toml"), base.join("keys.toml"));
         files.recent = base.join("recent.json");
         settings.language = Some(Lang::En);
         cx.set_global(files);
-        cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
-        keymap::install_defaults(cx);
+        install_test_settings(cx, settings);
         menus::set_recent(&RecentList::default(), cx);
         install(cx);
     });
@@ -57,6 +52,14 @@ fn wait(cx: &mut TestAppContext, seconds: u64) {
 
 fn main_for(path: &Path, cx: &mut TestAppContext) -> Main {
     cx.update(|cx| cx.global::<Windows>().mains.iter().find(|m| m.root.as_deref() == Some(path)).cloned().unwrap())
+}
+
+fn open_one(cx: &mut TestAppContext) -> (Books, Main) {
+    let books = setup(cx);
+    cx.update(|cx| open_external(books.one.clone(), cx));
+    cx.run_until_parked();
+    let one = main_for(&books.one, cx);
+    (books, one)
 }
 
 fn open_pair(cx: &mut TestAppContext) -> (Books, Main, Main) {
@@ -159,7 +162,7 @@ impl Main {
     }
 
     fn request_quit(&self, cx: &mut TestAppContext) {
-        self.with(cx, |app, w, cx| app.quit(&Quit, w, cx));
+        self.with(cx, |_, w, cx| w.dispatch_action(Box::new(Quit), cx));
         cx.run_until_parked();
     }
 
@@ -178,6 +181,26 @@ impl Main {
         });
         source.directory(folder)
     }
+}
+
+#[gpui_kit::test]
+fn cancelling_a_file_dialog_is_quiet_but_a_broken_chooser_is_reported(cx: &mut TestAppContext) {
+    let (_books, one, _) = open_pair(cx);
+    let answer = |cx: &mut TestAppContext, response: gpui_kit::Result<Option<PathBuf>>| {
+        one.with(cx, |_, window, cx| {
+            window
+                .spawn(cx, async move |cx| {
+                    assert!(crate::widgets::file_choice(Ok::<_, &str>(response), cx).is_none());
+                })
+                .detach();
+        });
+        cx.run_until_parked();
+    };
+    answer(cx, Ok(None));
+    assert!(!cx.has_pending_prompt());
+    answer(cx, Err(std::io::Error::other("no portal").into()));
+    assert_eq!(cx.pending_prompt().unwrap().0, Lang::En.t("dialog.failed"));
+    cx.simulate_prompt_answer("OK");
 }
 
 #[gpui_kit::test]
@@ -305,8 +328,7 @@ fn closing_the_original_book_leaves_the_other_book_and_its_panes_live(cx: &mut T
     let second = two.document(true, cx);
     one.edit("第一", true, cx);
     two.edit("第二", false, cx);
-    one.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
-    cx.run_until_parked();
+    one.close_book(cx);
     assert_eq!(cx.update(|cx| cx.windows().len()), 2);
     assert_eq!(fs::read_to_string(first).unwrap().trim(), "第一");
     assert!(!books.one.join(".ruqoku/lock").exists());
@@ -320,8 +342,7 @@ fn closing_the_original_book_leaves_the_other_book_and_its_panes_live(cx: &mut T
     assert_eq!(cx.update(|cx| cx.windows().len()), 4);
     reopened.with(cx, |app, w, cx| assert!(!app.should_close(w, cx)));
     cx.run_until_parked();
-    two.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
-    cx.run_until_parked();
+    two.close_book(cx);
     assert_eq!(cx.update(|cx| cx.windows()), [two.handle]);
     assert!(two.with(cx, |app, _, _| app.workspace().is_none()));
     assert_eq!(fs::read_to_string(second).unwrap().trim(), "第二章");
@@ -331,21 +352,17 @@ fn closing_the_original_book_leaves_the_other_book_and_its_panes_live(cx: &mut T
 
 #[gpui_kit::test]
 fn a_closed_book_is_quoted_on_its_cover_and_opened_from_it(cx: &mut TestAppContext) {
-    let books = setup(cx);
-    cx.update(|cx| open_external(books.one.clone(), cx));
-    cx.run_until_parked();
-    let one = main_for(&books.one, cx);
+    let (books, one) = open_one(cx);
     let listed = |cx: &mut TestAppContext| {
         let book = cx.update(|cx| menus::recent(cx)).projects.remove(0);
-        let details = book.details.expect("what its cover says");
+        let details = book.details;
         assert!(details.created.is_some() && !details.vertical);
         (book.manuscript_chars, details.last_line, details.place)
     };
     assert_eq!(listed(cx), (0, String::new(), String::new()));
     one.document(false, cx);
     one.edit("霧が出た", false, cx);
-    one.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
-    cx.run_until_parked();
+    one.close_book(cx);
     assert!(one.with(cx, |app, _, _| app.workspace().is_none()));
     assert_eq!(listed(cx), (4, "霧が出た".to_owned(), "Scene".to_owned()));
 
@@ -361,13 +378,11 @@ fn a_closed_book_is_quoted_on_its_cover_and_opened_from_it(cx: &mut TestAppConte
     draw(cx);
     cx.simulate_keystrokes(one.handle, "enter");
     assert!(one.with(cx, |app, _, _| app.workspace().is_none()), "the jacket is folded away first");
-    cx.executor().advance_clock(Duration::from_secs(1));
-    cx.run_until_parked();
+    wait(cx, 1);
     assert!(one.with(cx, |app, _, _| app.workspace().is_some()));
     assert_eq!(cx.update(|cx| cx.windows()), [one.handle]);
 
-    one.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
-    cx.run_until_parked();
+    one.close_book(cx);
     one.with(cx, |app, _, cx| {
         let Screen::Start(start) = &app.screen else { panic!("the start screen") };
         start.update(cx, |_, cx| cx.emit(StartEvent::History(books.one.clone())));
@@ -379,13 +394,10 @@ fn a_closed_book_is_quoted_on_its_cover_and_opened_from_it(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn a_cover_quotes_the_last_scene_that_the_book_still_has(cx: &mut TestAppContext) {
-    let books = setup(cx);
-    cx.update(|cx| open_external(books.one.clone(), cx));
-    cx.run_until_parked();
-    let one = main_for(&books.one, cx);
+    let (_books, one) = open_one(cx);
     let quoted = |cx: &mut TestAppContext| {
         one.with(cx, |app, _, cx| remember(&app.workspace().unwrap().clone(), Told::Closing, cx));
-        cx.update(|cx| menus::recent(cx)).projects.remove(0).details.unwrap().last_line
+        cx.update(|cx| menus::recent(cx)).projects.remove(0).details.last_line
     };
     one.document(false, cx);
     one.edit("朝になった", false, cx);
@@ -458,19 +470,19 @@ fn a_cover_quotes_a_scene_that_is_not_open_from_its_file(cx: &mut TestAppContext
     let ws = window.update(cx, |_, _, cx| cx.entity()).unwrap();
     let model = ws.read_with(cx, |ws, _| ws.project().clone());
     let is_open = |cx: &mut TestAppContext| model.read_with(cx, |m, _| m.open_doc(&scene).is_some());
-    let quoted = |cx: &mut TestAppContext| {
-        cx.update(|cx| menus::recent(cx)).projects.remove(0).details.map(|d| d.last_line)
-    };
+    let quoted = |cx: &mut TestAppContext| cx.update(|cx| menus::recent(cx)).projects.remove(0).details.last_line;
     let held = |text: &str, cx: &mut TestAppContext| {
         model.update(cx, |m, _| m.project().save_text(&scene, read_document(text), Vec::new()));
         let _ = model.read_with(cx, |m, _| m.queue().flush(Duration::from_secs(5)));
     };
 
     cx.update(|cx| remember(&ws, Told::Opened(&books.one), cx));
-    assert_eq!(cx.update(|cx| menus::recent(cx)).projects[0].title, "Book 1", "at once, whatever has to be read");
-    assert_eq!(quoted(cx), None);
+    let book = cx.update(|cx| menus::recent(cx)).projects.remove(0);
+    assert_eq!(book.title, "Book 1", "at once, whatever has to be read");
+    assert!(book.details.created.is_some());
+    assert!(book.details.last_line.is_empty());
     cx.run_until_parked();
-    assert_eq!(quoted(cx).as_deref(), Some("霧が出た"));
+    assert_eq!(quoted(cx), "霧が出た");
     assert!(!is_open(cx));
 
     held("朝になった", cx);
@@ -480,26 +492,23 @@ fn a_cover_quotes_a_scene_that_is_not_open_from_its_file(cx: &mut TestAppContext
     cx.run_until_parked();
     cx.update(|cx| remember(&ws, Told::Saved, cx));
     cx.run_until_parked();
-    assert_ne!(quoted(cx).as_deref(), Some("まだ秘密"), "what is not saved is not quoted");
+    assert_ne!(quoted(cx), "まだ秘密", "what is not saved is not quoted");
     assert_eq!(fs::read_to_string(&path).unwrap(), "外の版\n");
 
-    window.update(cx, |ws, _, cx| ws.resolve_conflict(path.clone(), true, cx)).unwrap();
+    window.update(cx, |ws, w, cx| ws.resolve_conflict(path.clone(), true, w, cx)).unwrap();
     model.read_with(cx, |m, _| m.queue().flush(Duration::from_secs(5))).unwrap();
     window.update(cx, |ws, w, cx| ws.open_in(0, &scene, true, w, cx)).unwrap();
     assert!(!is_open(cx), "it is being read for its pane");
     cx.update(|cx| remember(&ws, Told::Saved, cx));
     cx.run_until_parked();
     assert!(is_open(cx));
-    assert_eq!(quoted(cx).as_deref(), Some("まだ秘密"));
+    assert_eq!(quoted(cx), "まだ秘密");
 }
 
 #[gpui_kit::test]
 fn the_carets_in_fields_rest_with_the_one_in_the_text(cx: &mut TestAppContext) {
     use ruqoku_core::theme::BuiltIn;
-    let books = setup(cx);
-    cx.update(|cx| open_external(books.one.clone(), cx));
-    cx.run_until_parked();
-    let one = main_for(&books.one, cx);
+    let (_books, one) = open_one(cx);
     let steady = |cx: &mut TestAppContext| {
         cx.update_window(one.handle, |_, w, cx| {
             w.refresh();
@@ -531,13 +540,8 @@ fn the_carets_in_fields_rest_with_the_one_in_the_text(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_cover_quotes_the_scene_written_in_a_window_of_its_own(cx: &mut TestAppContext) {
-    let books = setup(cx);
-    let quoted = |cx: &mut TestAppContext| {
-        cx.update(|cx| menus::recent(cx)).projects.remove(0).details.expect("what its cover says").last_line
-    };
-    cx.update(|cx| open_external(books.one.clone(), cx));
-    cx.run_until_parked();
-    let one = main_for(&books.one, cx);
+    let (_books, one) = open_one(cx);
+    let quoted = |cx: &mut TestAppContext| cx.update(|cx| menus::recent(cx)).projects.remove(0).details.last_line;
     let look = |cx: &mut TestAppContext| {
         one.with(cx, |app, _, cx| remember(&app.workspace().unwrap().clone(), Told::Closing, cx));
     };
@@ -576,15 +580,12 @@ fn a_cover_quotes_the_scene_written_in_a_window_of_its_own(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn a_cover_quotes_only_what_was_saved(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
-    let books = setup(cx);
+    let (books, one) = open_one(cx);
     let recent = books.temp.path().join("recent.json");
     let quoted = |cx: &mut TestAppContext| {
         cx.update(|cx| cx.global::<AppFiles>().queue.flush(Duration::from_secs(5))).unwrap();
-        RecentList::load_from(&recent).projects.remove(0).details.expect("what its cover says").last_line
+        RecentList::load_from(&recent).projects.remove(0).details.last_line
     };
-    cx.update(|cx| open_external(books.one.clone(), cx));
-    cx.run_until_parked();
-    let one = main_for(&books.one, cx);
     let scene = one.document(false, cx);
     let queue = one.queue(cx);
     queue.flush(Duration::from_secs(5)).unwrap();
@@ -610,8 +611,7 @@ fn a_cover_quotes_only_what_was_saved(cx: &mut TestAppContext) {
 
     writable(false);
     one.edit("だれにも言わない。", false, cx);
-    one.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
-    cx.run_until_parked();
+    one.close_book(cx);
     cx.simulate_prompt_answer("Close without saving");
     cx.run_until_parked();
     assert!(one.with(cx, |app, _, _| app.workspace().is_none()));
@@ -625,15 +625,12 @@ fn a_cover_quotes_only_what_was_saved(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_list_of_books_hears_of_a_title_once_it_is_saved(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
-    let books = setup(cx);
+    let (books, one) = open_one(cx);
     let recent = books.temp.path().join("recent.json");
     let listed = |cx: &mut TestAppContext| {
         cx.update(|cx| cx.global::<AppFiles>().queue.flush(Duration::from_secs(5))).unwrap();
         RecentList::load_from(&recent).projects.remove(0).title
     };
-    cx.update(|cx| open_external(books.one.clone(), cx));
-    cx.run_until_parked();
-    let one = main_for(&books.one, cx);
     let queue = one.queue(cx);
     one.with(cx, |app, w, cx| app.open_project_settings(&OpenProjectSettings, w, cx));
     cx.run_until_parked();
@@ -666,10 +663,7 @@ fn the_list_of_books_hears_of_a_title_once_it_is_saved(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn what_is_typed_in_the_settings_while_a_book_closes_is_saved(cx: &mut TestAppContext) {
-    let books = setup(cx);
-    cx.update(|cx| open_external(books.one.clone(), cx));
-    cx.run_until_parked();
-    let one = main_for(&books.one, cx);
+    let (books, one) = open_one(cx);
     one.with(cx, |app, w, cx| app.open_project_settings(&OpenProjectSettings, w, cx));
     cx.run_until_parked();
     let reading = one.import("plan.png", cx);
@@ -685,10 +679,7 @@ fn what_is_typed_in_the_settings_while_a_book_closes_is_saved(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn a_book_with_a_picture_that_is_never_read_can_still_be_closed(cx: &mut TestAppContext) {
-    let books = setup(cx);
-    cx.update(|cx| open_external(books.one.clone(), cx));
-    cx.run_until_parked();
-    let one = main_for(&books.one, cx);
+    let (books, one) = open_one(cx);
     let reading = one.import("plan.png", cx);
     one.close_book(cx);
     assert!(!cx.has_pending_prompt(), "it may yet be read");
@@ -751,10 +742,7 @@ fn quit_gives_up_a_picture_only_when_every_book_agrees(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn new_project_uses_a_separate_form_and_quit_waits_for_a_pending_window(cx: &mut TestAppContext) {
-    let books = setup(cx);
-    cx.update(|cx| open_external(books.one.clone(), cx));
-    cx.run_until_parked();
-    let one = main_for(&books.one, cx);
+    let (books, one) = open_one(cx);
     one.with(cx, |app, w, cx| app.new_project(&NewProject, w, cx));
     cx.run_until_parked();
     let form = cx.update(|cx| cx.global::<Windows>().mains.iter().find(|m| m.root.is_none()).cloned().unwrap());
@@ -775,7 +763,7 @@ fn new_project_uses_a_separate_form_and_quit_waits_for_a_pending_window(cx: &mut
     one.with(cx, |app, w, cx| {
         app.open_path(&pending, w, cx);
         assert!(!cx.global::<Windows>().opening.is_empty());
-        app.quit(&Quit, w, cx);
+        quit(cx);
     });
     cx.run_until_parked();
     assert!(cx.update(|cx| cx.windows().is_empty()));
@@ -785,10 +773,7 @@ fn new_project_uses_a_separate_form_and_quit_waits_for_a_pending_window(cx: &mut
 
 #[gpui_kit::test]
 fn the_history_asked_for_on_a_cover_opens_where_the_book_is(cx: &mut TestAppContext) {
-    let books = setup(cx);
-    cx.update(|cx| open_external(books.one.clone(), cx));
-    cx.run_until_parked();
-    let one = main_for(&books.one, cx);
+    let (books, one) = open_one(cx);
     one.with(cx, |app, w, cx| {
         app.open_settings(&OpenSettings, w, cx);
         app.new_project(&NewProject, w, cx);
@@ -878,10 +863,10 @@ fn a_conflict_stops_quit_even_when_another_write_in_that_book_failed(cx: &mut Te
     assert_eq!(cx.update(|cx| cx.windows().len()), 2);
     assert_eq!(cx.update(|cx| cx.active_window()), Some(two.handle));
     assert_eq!(fs::read_to_string(&path).unwrap(), "外の版\n");
-    two.with(cx, |app, _, cx| {
+    two.with(cx, |app, w, cx| {
         let ws = app.workspace().unwrap();
         assert!(ws.read(cx).conflict_dialog().is_some());
-        ws.update(cx, |ws, cx| ws.resolve_conflict(path.clone(), true, cx));
+        ws.update(cx, |ws, cx| ws.resolve_conflict(path.clone(), true, w, cx));
     });
     fs::create_dir(other.parent().unwrap()).unwrap();
     two.request_quit(cx);
@@ -926,8 +911,7 @@ fn quit_joins_a_close_prompt_and_cancel_keeps_both_books(cx: &mut TestAppContext
     let b = books.two.join(".ruqoku/offline/second");
     one.queue(cx).write_now(&a, Folder::Existing, b"one".to_vec());
     two.queue(cx).write_now(&b, Folder::Existing, b"two".to_vec());
-    one.with(cx, |app, w, cx| app.close_project(&CloseProject, w, cx));
-    cx.run_until_parked();
+    one.close_book(cx);
     assert!(cx.has_pending_prompt());
     two.with(cx, |_, w, _| w.activate_window());
     two.request_quit(cx);
@@ -982,8 +966,7 @@ fn quit_keeps_late_window_moves_without_repeating_a_backup(cx: &mut TestAppConte
     let generation = queue.submission_generation();
     cx.simulate_window_resize(child, size(px(560.), px(720.)));
     cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_secs(1));
-    cx.run_until_parked();
+    wait(cx, 1);
     queue.flush(Duration::from_secs(5)).unwrap();
     assert_ne!(queue.submission_generation(), generation);
     cx.simulate_window_resize(child, size(px(580.), px(720.)));

@@ -13,12 +13,16 @@ pub(super) struct Room {
 }
 
 impl Room {
-    pub fn new(window: Size<Pixels>, naming: bool) -> Room {
+    pub fn new(window: Size<Pixels>, form_height: Option<f32>) -> Room {
         let (w, h) = (window.width.as_f32(), window.height.as_f32());
         let scale = (w / 1640.0).min(h / 1040.0).min(1.7);
         let scale = if scale > 1.08 { (scale * 100.0).round() / 100.0 } else { 1.0 };
         let (w, h) = (w / scale, h / scale);
-        let obi = if naming { (h - 200.0).clamp(276.0, 356.0) } else { (h * 0.37).clamp(276.0, 356.0) };
+        let naming = form_height.is_some();
+        let obi = match form_height {
+            Some(height) => (h - 200.0).clamp(276.0, height),
+            None => (h * 0.37).clamp(276.0, 356.0),
+        };
         Room { scale, w, h, obi: obi.round(), naming }
     }
 
@@ -89,7 +93,7 @@ mod tests {
     use gpui_kit::size;
 
     fn room(w: f32, h: f32) -> Room {
-        Room::new(size(px(w), px(h)), false)
+        Room::new(size(px(w), px(h)), None)
     }
 
     #[test]
@@ -116,7 +120,7 @@ mod tests {
         assert_eq!(room(700.0, 990.0).half(), 700.0);
         let least = room(960.0, 600.0);
         assert_eq!((least.obi, least.copy()), (276.0, 202.0));
-        let form = |w: f32, h: f32| Room::new(size(px(w), px(h)), true);
+        let form = |w: f32, h: f32| Room::new(size(px(w), px(h)), Some(356.0));
         assert_eq!((form(1520.0, 720.0).obi, form(960.0, 600.0).obi), (356.0, 356.0));
         assert!(form(1100.0, 990.0).form_across() && !form(1300.0, 990.0).form_across());
     }

@@ -1,23 +1,20 @@
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::Escape;
 use gpui_kit::component::IconName;
 use gpui_kit::{
     AnyElement, Context, Div, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
     Render, Role, SharedString, Styled, Subscription, WeakEntity, Window, div, pattern_slash, prelude::*, px,
 };
 
-use ruqoku_core::collections::MatchMode;
+use ruqoku_core::collections::{MatchMode, TextRuleField, TimeRuleField};
 use ruqoku_core::i18n::Lang;
 use ruqoku_core::project::{ItemId, ItemKind, Manifest, VALUE_COLORS, display_title};
 use ruqoku_core::util;
 use ruqoku_editor::Translate;
-use ruqoku_editor::keymap::context::CHOOSER;
 
 use super::{
-    CollectionEditor, CollectionEditorKind, CollectionsPanel, RuleField, RuleOp, RuleRow, ValueKindControl,
-    containers_in_tree, field_label, kind_label, name_pages_in_tree, op_label, valid_ops, value_control_kind,
+    CollectionEditor, CollectionEditorKind, CollectionsPanel, RuleField, RuleRow, ValueKindControl, containers_in_tree,
+    field_label, kind_label, name_pages_in_tree, op_label, valid_ops, value_control_kind,
 };
-use crate::actions::ChooserCancel;
 use crate::popup::{DropdownMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
 use crate::theme::{Chrome, chrome, parse_hex};
@@ -73,47 +70,18 @@ impl CollectionsPanel {
             .children(self.render_rules(ed, &c, cx));
         let refused = ed.error.map(|key| lang.t(key));
         let failed = refused.is_some();
-        let panel = widgets::dialog("col-editor", title.clone(), widgets::DIALOG, &c)
-            .key_context(CHOOSER)
-            .track_focus(&focus)
-            .on_action(widgets::confirm_unless_button_focused(
-                &focus,
-                |this: &mut Self, _, cx| {
-                    this.save_edit(cx);
-                },
-                cx,
-            ))
-            .on_action(cx.listener(|this, _: &ChooserCancel, _, cx| this.cancel_edit(cx)))
-            .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel_edit(cx)))
-            .on_action(widgets::keep_enter_in_field)
-            .child(widgets::header(
-                &c,
-                title,
-                widgets::close_button("col-edit-close", cx, cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
-                cx,
-            ))
-            .child(body)
-            .child(widgets::footer(
-                &c,
-                refused.unwrap_or_default(),
-                failed,
-                widgets::button("col-edit-cancel")
-                    .debug_selector(|| "col-edit-cancel".into())
-                    .named(lang.t("common.cancel"))
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
-                widgets::button("col-edit-save")
-                    .debug_selector(|| "col-edit-save".into())
-                    .primary()
-                    .named(lang.t("collection.save"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.save_edit(cx);
-                    })),
-            ));
-        let modal = widgets::centred_modal(
-            "col-editor-backdrop",
-            cx.listener(|this, _, _, cx| this.cancel_edit(cx)),
-            panel,
-        );
+        let panel = widgets::dialog("col-editor", title.clone(), widgets::DIALOG, &c);
+        let modal = widgets::Form {
+            title,
+            focus: &focus,
+            cancel_id: "col-edit-cancel",
+            accept: widgets::primary_button("col-edit-save", lang.t("sheet.save")),
+            confirm: |this: &mut Self, _, cx| {
+                this.save_edit(cx);
+            },
+            cancel: |this, _, cx| this.cancel_edit(cx),
+        }
+        .show("col-editor-backdrop", panel, body, (refused.unwrap_or_default(), failed), &c, cx);
         Some(modal.into_any_element())
     }
 
@@ -137,9 +105,7 @@ impl CollectionsPanel {
                 .border(px(1.5))
                 .border_color(if chosen { c.fg } else { c.fg.opacity(0.0) })
                 .child(dot);
-            let selector = id.clone();
             widgets::button(SharedString::from(id))
-                .debug_selector(move || selector)
                 .ghost()
                 .w(scale::CONTROL)
                 .px_0()
@@ -169,7 +135,7 @@ impl CollectionsPanel {
     fn render_rules(&self, ed: &CollectionEditor, c: &Chrome, cx: &Context<Self>) -> Option<Div> {
         let CollectionEditorKind::Rules { match_mode, rules } = &ed.kind else { return None };
         let lang = cx.lang();
-        let mode = widgets::form_choices(
+        let mode = widgets::choices(
             "col-match-mode",
             [
                 (MatchMode::All, lang.t("collection.match_all"), true),
@@ -193,12 +159,7 @@ impl CollectionsPanel {
             containers: containers_in_tree(p, lang),
             name_pages: name_pages_in_tree(p).map(|id| (id.clone(), title(&id))).collect(),
         };
-        let mut rows = Vec::with_capacity(rules.len());
-        for (idx, row) in rules.iter().enumerate() {
-            rows.push(render_rule_row(idx, row, &choices, lang, c, cx));
-        }
         let add = widgets::button("col-add-rule")
-            .debug_selector(|| "col-add-rule".into())
             .ghost()
             .icon(IconName::Plus)
             .named(lang.t("collection.add_rule"))
@@ -212,7 +173,7 @@ impl CollectionsPanel {
                 .items_start()
                 .gap(px(8.0))
                 .child(mode)
-                .children(rows)
+                .children(rules.iter().enumerate().map(|(idx, row)| render_rule_row(idx, row, &choices, lang, c, cx)))
                 .child(div().ml(px(-6.0)).child(add)),
         )
     }
@@ -235,6 +196,14 @@ fn render_rule_row(
     let manifest = choices.manifest;
     let weak = cx.weak_entity();
     let cell = || div().flex_1().min_w_0();
+    let ops = valid_ops(&row.field, manifest).iter().map(|&op| (op, op_label(op, lang))).collect();
+    let op = widgets::labelled_choice(
+        &format!("col-rule-op-{idx}"),
+        ops,
+        (row.op, op_label(row.op, lang)),
+        cx,
+        move |this, op, window, cx| this.set_rule_op(idx, op, window, cx),
+    );
     div()
         .w_full()
         .flex()
@@ -245,11 +214,7 @@ fn render_rule_row(
                 .debug_selector(move || format!("col-rule-field-{idx}"))
                 .child(field_menu(idx, &row.field, manifest, weak.clone(), lang, cx)),
         )
-        .child(
-            cell()
-                .debug_selector(move || format!("col-rule-op-{idx}"))
-                .child(op_menu(idx, row, manifest, weak.clone(), lang, cx)),
-        )
+        .child(cell().child(op))
         .child(cell().children(value_control(idx, row, choices, weak, lang, c, cx)))
         .child(
             widgets::bar_icon(SharedString::from(format!("col-rule-del-{idx}")))
@@ -268,10 +233,10 @@ fn field_menu(
     cx: &Context<CollectionsPanel>,
 ) -> impl IntoElement + use<> {
     let built_in = [
-        RuleField::Title,
-        RuleField::Text,
-        RuleField::Synopsis,
-        RuleField::Notes,
+        RuleField::Text(TextRuleField::Title),
+        RuleField::Text(TextRuleField::Text),
+        RuleField::Text(TextRuleField::Synopsis),
+        RuleField::Text(TextRuleField::Notes),
         RuleField::Label,
         RuleField::Status,
         RuleField::Keywords,
@@ -279,8 +244,8 @@ fn field_menu(
         RuleField::Kind,
         RuleField::Characters,
         RuleField::Target,
-        RuleField::Created,
-        RuleField::Modified,
+        RuleField::Time(TimeRuleField::Created),
+        RuleField::Time(TimeRuleField::Modified),
         RuleField::Location,
         RuleField::IncludeInExport,
     ]
@@ -299,36 +264,9 @@ fn field_menu(
         for (field, label) in &built_in {
             menu = menu.item(entry(field, label));
         }
-        if !custom.is_empty() {
-            menu = menu.separator();
-        }
+        menu = menu.separator();
         for (field, label) in &custom {
             menu = menu.item(entry(field, label));
-        }
-        menu
-    })
-}
-
-fn op_menu(
-    idx: usize,
-    row: &RuleRow,
-    manifest: &Manifest,
-    weak: WeakEntity<CollectionsPanel>,
-    lang: Lang,
-    cx: &Context<CollectionsPanel>,
-) -> impl IntoElement + use<> {
-    let current = row.op;
-    let ops: Vec<(RuleOp, String)> =
-        valid_ops(&row.field, manifest).iter().map(|&op| (op, op_label(op, lang))).collect();
-    let id = SharedString::from(format!("col-rule-op-{idx}"));
-    widgets::field_select(id, op_label(current, lang), None, cx).dropdown_menu(move |mut menu, _, _| {
-        for (op, label) in &ops {
-            let (weak, op) = (weak.clone(), *op);
-            menu = menu.item(PopupMenuItem::new(label.clone()).checked(op == current).on_click(
-                move |_, window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.set_rule_op(idx, op, window, cx));
-                },
-            ));
         }
         menu
     })

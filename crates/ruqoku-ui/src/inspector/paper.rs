@@ -112,9 +112,12 @@ pub(crate) fn pinned(
         .tab_index(0)
         .focus_visible(move |d| d.border_color(accent))
         .when(ready, |d| {
-            d.cursor_pointer()
-                .tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx))
-                .on_click(move |_, window, cx| act(MemoAct::Enlarge(i), window, cx))
+            d.cursor_pointer().tooltip(move |w, cx| widgets::tooltip(tip.clone(), cx).build(w, cx)).on_click(
+                move |_, window, cx| {
+                    cx.stop_propagation();
+                    act(MemoAct::Enlarge(i), window, cx);
+                },
+            )
         })
         .child(
             div()
@@ -147,15 +150,11 @@ pub(crate) fn gist(text: &str, pictures: bool, most: usize, lang: Lang) -> Strin
 
 fn in_one_line(text: &str, most: usize) -> String {
     let lines: Vec<&str> = text.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
-    let line = lines.join("　");
-    match line.char_indices().nth(most) {
-        Some((at, _)) => format!("{}…", &line[..at]),
-        None => line,
-    }
+    ruqoku_core::text::ellipsize(&lines.join("　"), most)
 }
 
 pub(crate) fn memo_menu(
-    menu: PopupMenu,
+    mut menu: PopupMenu,
     tucked: Option<bool>,
     several: bool,
     lang: Lang,
@@ -165,7 +164,6 @@ pub(crate) fn memo_menu(
         let act = act.clone();
         PopupMenuItem::new(lang.t(key)).on_click(move |_, window, cx| act(what, window, cx))
     };
-    let mut menu = menu;
     if tucked != Some(false) {
         menu = menu.item(item("memo.out", MemoAct::Out));
     }

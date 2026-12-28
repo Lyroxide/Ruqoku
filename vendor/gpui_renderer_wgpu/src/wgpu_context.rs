@@ -383,16 +383,8 @@ impl WgpuContext {
     }
 
     #[cfg(target_family = "wasm")]
-    pub async fn new_web(
-        canvas: &web_sys::HtmlCanvasElement,
-        preference: WebBackendPreference,
-    ) -> anyhow::Result<PreparedWebGraphics> {
-        Self::new_web_with_backend(canvas, preference).await
-    }
-
-    #[cfg(target_family = "wasm")]
     #[allow(clippy::arc_with_non_send_sync)]
-    async fn new_web_with_backend(
+    pub async fn new_web(
         canvas: &web_sys::HtmlCanvasElement,
         preference: WebBackendPreference,
     ) -> anyhow::Result<PreparedWebGraphics> {
@@ -887,14 +879,7 @@ mod tests {
         assert!(parse_pci_id("abcd").is_ok());
         assert!(parse_pci_id("1234").is_ok());
         assert!(parse_pci_id("123").is_err());
-        assert_eq!(
-            parse_pci_id(&format!("{:x}", 0x1234)).unwrap(),
-            parse_pci_id(&format!("{:X}", 0x1234)).unwrap(),
-        );
-
-        assert_eq!(
-            parse_pci_id(&format!("{:#x}", 0x1234)).unwrap(),
-            parse_pci_id(&format!("{:#X}", 0x1234)).unwrap(),
-        );
+        assert_eq!(parse_pci_id("0xAbCd").unwrap(), 0xabcd);
+        assert_eq!(parse_pci_id("0Xabcd").unwrap(), 0xabcd);
     }
 }

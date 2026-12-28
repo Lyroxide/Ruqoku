@@ -5,8 +5,8 @@
 use std::fmt::Write;
 
 use gpui_kit::{
-    AnyElement, App, Div, Hsla, IntoElement, ParentElement, Role, Styled, Svg, Transformation, div, prelude::*, px,
-    radians, size, svg,
+    AnyElement, App, Div, Hsla, IntoElement, ParentElement, Role, Styled, Transformation, div, prelude::*, px, radians,
+    size, svg,
 };
 
 use ruqoku_core::blurb::Second;
@@ -53,16 +53,14 @@ pub(super) fn element(first: &str, second: Second, shown: f32, room: &Room, j: &
         }
     };
     let oval = format!("<ellipse rx=\"{}\" ry=\"{}\"/>", b.w / 2.0, b.h / 2.0);
-    let pop = |mask: Svg| {
-        let back = shown - 1.0;
-        let grown = 1.0 + 2.7 * back.powi(3) + 1.7 * back.powi(2);
-        let s = 0.6 + 0.4 * grown;
-        let more = Transformation::rotate(radians(-(TILT_BEFORE * (1.0 - grown)).to_radians()));
-        mask.with_transformation(more.with_scaling(size(s, s)).with_alpha((shown * 2.0).min(1.0)))
-    };
+    let back = shown - 1.0;
+    let grown = 1.0 + 2.7 * back.powi(3) + 1.7 * back.powi(2);
+    let s = 0.6 + 0.4 * grown;
+    let pop = Transformation::rotate(radians(-(TILT_BEFORE * (1.0 - grown)).to_radians()))
+        .with_scaling(size(s, s))
+        .with_alpha((shown * 2.0).min(1.0));
     let print = |shapes: &str, color: Hsla| -> Div {
-        let mask = svg().data(picture(shapes, &b).as_bytes()).size_full().text_color(color);
-        let mask = if shown < 1.0 { pop(mask) } else { mask };
+        let mask = svg().data(picture(shapes, &b).as_bytes()).size_full().text_color(color).with_transformation(pop);
         div()
             .absolute()
             .left(room.px(-EDGE.0))

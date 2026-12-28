@@ -1,7 +1,6 @@
 //! Imported & system font lifecycle, catalogue global, and picker helpers.
 
 use std::collections::HashSet;
-use std::path::Path;
 
 use gpui_kit::{App, Global};
 
@@ -10,31 +9,38 @@ use ruqoku_core::i18n::Lang;
 use ruqoku_core::settings::paths;
 use ruqoku_editor::{EditorConfig, Translate};
 use ruqoku_text::{
-    FaceSource, Family, FontError, FontRegistry, FontValidation, IssueSeverity, SystemFontCatalogue, SystemFontEntry,
+    Family, FontError, FontRegistry, FontValidation, SystemFontCatalogue, SystemFontEntry, SystemFontScanner,
     scan_imported_fonts, validate_file_face,
 };
-
 
 /// Application-wide state for the background OS system-font catalogue and
 /// font startup/fallback notices.
 #[derive(Default)]
 pub struct SystemCatalogue {
     pub catalogue: SystemFontCatalogue,
-    pub loading: bool,
     pub loaded: bool,
     /// Queued `(message, is_error)` notices waiting to be shown on the workspace.
     pub pending_notices: Vec<(String, bool)>,
     /// System font IDs already reported missing once in this launch.
     pub reported_missing: HashSet<FamilyId>,
-    pub generation: u64,
+    scanner: SystemFontScanner,
+    scanning: bool,
+    scan_again: bool,
 }
 
 impl Global for SystemCatalogue {}
 
+pub fn init_fonts(cx: &mut App) {
+    init_imported_fonts(cx);
+    if configured_system_fonts(cx).next().is_some() {
+        refresh_system_catalogue(cx);
+    }
+}
+
 /// Scans `paths::fonts_dir()` at startup without blocking launch,
 /// registering every valid imported family and queuing notices for any
 /// unreadable or invalid font files.
-pub fn init_imported_fonts(cx: &mut App) {
+fn init_imported_fonts(cx: &mut App) {
     let dir = paths::fonts_dir();
     if !dir.is_dir() {
         return;
@@ -43,7 +49,7 @@ pub fn init_imported_fonts(cx: &mut App) {
     let task = cx.background_executor().spawn(async move { scan_imported_fonts(&dir, &registry) });
     cx.spawn(async move |cx| {
         let problems = task.await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             if !problems.is_empty() {
                 let lang = cx.lang();
                 let state = cx.default_global::<SystemCatalogue>();
@@ -59,75 +65,71 @@ pub fn init_imported_fonts(cx: &mut App) {
     .detach();
 }
 
-/// Starts a background scan of the OS system-font catalogue.
-/// Called after launch and whenever the Settings page is opened.
 pub fn refresh_system_catalogue(cx: &mut App) {
-    let generation = {
-        let state = cx.default_global::<SystemCatalogue>();
-        state.generation = state.generation.wrapping_add(1);
-        state.loading = true;
-        state.generation
-    };
-    let task = cx.background_executor().spawn(async { SystemFontCatalogue::scan() });
+    let state = cx.default_global::<SystemCatalogue>();
+    if state.scanning {
+        state.scan_again = true;
+        return;
+    }
+    state.scanning = true;
+    let mut scanner = std::mem::take(&mut state.scanner);
+    let task = cx.background_executor().spawn(async move {
+        let catalogue = scanner.scan();
+        (scanner, catalogue)
+    });
     cx.spawn(async move |cx| {
-        let catalogue = task.await;
-        cx.update(|cx| apply_system_catalogue(catalogue, Some(generation), cx));
+        let (scanner, catalogue) = task.await;
+        cx.update(|cx| {
+            let state = cx.global_mut::<SystemCatalogue>();
+            state.scanner = scanner;
+            state.scanning = false;
+            let again = std::mem::take(&mut state.scan_again);
+            if let Some(catalogue) = catalogue {
+                apply_system_catalogue(catalogue, cx);
+            }
+            if again {
+                refresh_system_catalogue(cx);
+            }
+        });
     })
     .detach();
 }
 
-/// Installs a scanned `SystemFontCatalogue` (ignoring stale scans if
-/// `generation` does not match), registers any configured system fonts, and
-/// emits a one-time notice if a configured system font is missing.
-pub fn apply_system_catalogue(catalogue: SystemFontCatalogue, generation: Option<u64>, cx: &mut App) {
-    if let Some(g) = generation
-        && cx.try_global::<SystemCatalogue>().is_some_and(|s| g != s.generation)
-    {
-        return;
-    }
-    {
-        let state = cx.default_global::<SystemCatalogue>();
-        state.catalogue = catalogue;
-        state.loading = false;
-        state.loaded = true;
-    }
+pub fn apply_system_catalogue(catalogue: SystemFontCatalogue, cx: &mut App) {
+    let state = cx.default_global::<SystemCatalogue>();
+    state.catalogue = catalogue;
+    state.loaded = true;
     resolve_configured_system_fonts(cx);
     cx.refresh_windows();
 }
 
-/// Resolves the system fonts the settings and the focus-mode presets name
-/// against the loaded `SystemFontCatalogue`.
-pub fn resolve_configured_system_fonts(cx: &mut App) {
-    let (mut fonts, registry, lang) = {
-        let cfg = cx.global::<EditorConfig>();
-        let s = cfg.settings();
-        (vec![s.vertical.font.clone(), s.horizontal.font.clone()], cfg.engine().fonts.clone(), cfg.lang())
-    };
-    fonts.extend(crate::focus::presets(cx).user().iter().filter_map(|p| p.font.clone()));
+fn configured_system_fonts(cx: &App) -> impl Iterator<Item = &FamilyId> {
+    let settings = cx.global::<EditorConfig>().settings();
     let mut seen = HashSet::new();
-    fonts.retain(|id| matches!(id, FamilyId::System { .. }) && seen.insert(id.clone()));
+    [&settings.vertical.font, &settings.horizontal.font]
+        .into_iter()
+        .chain(crate::focus::presets(cx).user().iter().filter_map(|p| p.font.as_ref()))
+        .filter(move |id| matches!(id, FamilyId::System { .. }) && seen.insert(*id))
+}
+
+fn resolve_configured_system_fonts(cx: &mut App) {
+    let fonts: Vec<_> = configured_system_fonts(cx).cloned().collect();
     if fonts.is_empty() {
         return;
     }
-    if cx.try_global::<SystemCatalogue>().is_none_or(|s| !s.loaded) {
-        return;
-    }
+    let cfg = cx.global::<EditorConfig>();
+    let (registry, lang) = (cfg.engine().fonts.clone(), cfg.lang());
     let mut registered_any = false;
-    let mut missing_notices = Vec::new();
-    {
-        let state = cx.global_mut::<SystemCatalogue>();
-        for id in fonts {
-            if let Some(fam) = state.catalogue.family_for_id(&id) {
-                if registry.add_family(fam).is_ok() {
-                    registered_any = true;
-                }
-            } else if state.reported_missing.insert(id.clone()) {
-                let name = display_family_id(&id, &registry);
-                missing_notices.push(lang.t_args("fonts.system_missing", &[("name", &name)]));
+    let state = cx.global_mut::<SystemCatalogue>();
+    for id in fonts {
+        if let Some(fam) = state.catalogue.family_for_id(&id) {
+            if registry.add_family(fam).is_ok() {
+                registered_any = true;
             }
-        }
-        for msg in missing_notices {
-            state.pending_notices.push((msg, false));
+        } else if state.reported_missing.insert(id.clone()) {
+            let name = display_family_id(&id, &registry);
+            let message = lang.t_args("fonts.system_missing", &[("name", &name)]);
+            state.pending_notices.push((message, false));
         }
     }
     if registered_any {
@@ -148,49 +150,31 @@ pub fn drain_font_notices(cx: &mut App) -> Vec<(String, bool)> {
 /// selection, directly from its installed path without copying.
 /// Returns its id, for the caller to set.
 pub fn register_system_font(entry: &SystemFontEntry, cx: &mut App) -> Result<(FamilyId, FontValidation), FontError> {
-    if let Err(e) = &entry.readable {
-        return Err(match e {
-            ruqoku_text::SystemFontError::PermissionDenied => FontError::Unreadable(std::io::ErrorKind::PermissionDenied),
-            ruqoku_text::SystemFontError::Unreadable(k) => FontError::Unreadable(*k),
-            ruqoku_text::SystemFontError::NotAFont => FontError::NotAFont,
-            ruqoku_text::SystemFontError::NoOutlines => FontError::NoOutlines,
-        });
-    }
+    entry.readable.clone()?;
     let validation = validate_file_face(&entry.path, entry.face_index)?;
     let id = FamilyId::system(entry.family.clone(), Some(entry.style.clone()));
     let family = Family {
         id: id.clone(),
         name: entry.family.clone(),
         class: entry.class,
-        faces: vec![FaceSource {
-            path: entry.path.clone(),
-            index: entry.face_index,
-            weight: entry.weight,
-            style: entry.style.clone(),
-            named_instance: entry.named_instance,
-        }],
+        faces: vec![entry.to_face_source()],
     };
     cx.global::<EditorConfig>().engine().fonts.add_family(family)?;
     Ok((id, validation))
 }
 
-/// Formats font validation warnings and notes in localized text.
-pub fn validation_messages(v: &FontValidation, lang: Lang) -> Vec<(IssueSeverity, String)> {
-    v.issues().into_iter().map(|issue| (issue.severity(), lang.t(issue.key()))).collect()
-}
-
-/// Localized description for a [`FontError`] during import.
 pub fn font_error_reason(err: &FontError, lang: Lang) -> String {
     match err {
         FontError::NoOutlines => lang.t("fonts.error.no_outlines"),
         FontError::NotAFont => lang.t("fonts.error.not_a_font"),
         FontError::Unreadable(std::io::ErrorKind::PermissionDenied) => lang.t("fonts.error.permission_denied"),
         FontError::Unreadable(_) => lang.t("fonts.error.unreadable"),
+        FontError::Unwritable(_) => lang.t("fonts.error.unwritable"),
+        FontError::ImportManifest => lang.t("fonts.error.import_manifest"),
         _ => err.to_string(),
     }
 }
 
-/// Human-readable display label for a [`FamilyId`].
 pub fn display_family_id(id: &FamilyId, registry: &FontRegistry) -> String {
     if let Some(fam) = registry.family(id) {
         if let Some((_, Some(style))) = id.system_family() {
@@ -210,19 +194,11 @@ pub fn display_family_id(id: &FamilyId, registry: &FontRegistry) -> String {
 /// loaded before. Of the system fonts, call it only for the selected one.
 pub fn ensure_gpui_family(id: &FamilyId, cx: &mut App) -> Option<String> {
     let fonts = cx.global::<EditorConfig>().engine().fonts.clone();
-    let style = id.system_family().and_then(|(_, s)| s);
-    if let Ok(face) = fonts.load_style(id, style, 400) {
+    if let Ok(face) = fonts.load(id, 400) {
         ruqoku_editor::config::register_pending_fonts(cx);
         return Some(fonts.face(face).private_name.clone());
     }
     fonts.faces().into_iter().find(|f| &f.family == id).map(|f| f.private_name.clone())
-}
-
-/// Checks whether a path has one of the font extensions Add font accepts.
-pub fn is_supported_font_file(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc"))
 }
 
 #[cfg(test)]
@@ -253,7 +229,7 @@ mod tests {
 
         // Empty update must not re-trigger drain_font_notices infinitely.
         cx.update(|cx| {
-            cx.global_mut::<SystemCatalogue>().loading = true;
+            cx.global_mut::<SystemCatalogue>().loaded = true;
         });
         cx.run_until_parked();
         watcher.read_with(cx, |w, _| {

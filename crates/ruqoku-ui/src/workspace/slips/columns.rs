@@ -15,8 +15,8 @@ use gpui_kit::component::input::{
     TextareaState,
 };
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Div, ElementInputHandler, Entity, EntityId, EntityInputHandler, Focusable,
-    HitboxBehavior, InputHandler, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, Entity, EntityId, EntityInputHandler, Focusable,
+    HitboxBehavior, InputHandler, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, SharedString, Stateful, Styled, TextInputConfiguration, UTF16Selection,
     Window, canvas, div, fill, point, px, size,
 };
@@ -26,7 +26,7 @@ use ruqoku_core::project::WritingMode;
 use ruqoku_core::settings::Tcy;
 use ruqoku_core::text;
 use ruqoku_editor::{EditorConfig, Typeface, tategaki};
-use ruqoku_text::{ParagraphLayout, Style};
+use ruqoku_text::{Affinity, ParagraphLayout, Style};
 
 use super::place::LINE;
 use crate::scale;
@@ -95,6 +95,8 @@ struct Part {
     set: ParagraphLayout,
 }
 
+pub(super) type Hit = (usize, Affinity);
+
 pub struct Columns {
     parts: Vec<Part>,
     count: usize,
@@ -130,18 +132,17 @@ impl Columns {
         self.count as f32 * LINE
     }
 
-    pub fn caret(&self, offset: usize) -> (usize, f32) {
-        let i = self.parts.partition_point(|p| p.start <= offset).saturating_sub(1);
-        let Some(part) = self.parts.get(i) else { return (0, 0.0) };
-        let caret = part.set.caret(offset - part.start, Default::default());
+    pub fn caret(&self, (offset, affinity): Hit) -> (usize, f32) {
+        let part = &self.parts[self.parts.partition_point(|p| p.start <= offset) - 1];
+        let caret = part.set.caret(offset - part.start, affinity);
         (part.column + caret.line, caret.inline)
     }
 
-    fn at(&self, column: usize, down: f32) -> usize {
-        let i = self.parts.partition_point(|p| p.column <= column).saturating_sub(1);
-        let Some(part) = self.parts.get(i) else { return 0 };
+    fn at(&self, column: usize, down: f32) -> Hit {
+        let part = &self.parts[self.parts.partition_point(|p| p.column <= column) - 1];
         let line = (column - part.column).min(part.set.line_count() - 1);
-        part.start + part.set.hit_line(line, down, None).0
+        let (offset, affinity) = part.set.hit_line(line, down, None);
+        (part.start + offset, affinity)
     }
 
     pub fn marked(&self, range: &Range<usize>) -> Vec<(usize, f32, f32)> {
@@ -155,35 +156,115 @@ impl Columns {
             .collect()
     }
 
-    fn go(&self, text: &str, from: usize, go: Go) -> usize {
+    fn go(&self, text: &str, from: Hit, go: Go) -> Hit {
         let (column, down) = self.caret(from);
         match go {
-            Go::Back => text::prev_boundary(text, from),
-            Go::On => text::next_boundary(text, from),
-            Go::NextColumn if column + 1 >= self.count => text.len(),
+            Go::Back => (text::prev_boundary(text, from.0), Affinity::Downstream),
+            Go::On => (text::next_boundary(text, from.0), Affinity::Downstream),
+            Go::NextColumn if column + 1 >= self.count => (text.len(), Affinity::Downstream),
             Go::NextColumn => self.at(column + 1, down),
-            Go::LastColumn => column.checked_sub(1).map_or(0, |column| self.at(column, down)),
+            Go::LastColumn => column.checked_sub(1).map_or((0, Affinity::Downstream), |column| self.at(column, down)),
             Go::Head => self.at(column, 0.0),
             Go::Foot => self.at(column, f32::MAX),
         }
     }
 }
 
-fn step(input: &Entity<TextareaState>, columns: &Columns, go: Go, extend: bool, cx: &mut App) {
-    input.update(cx, |s, cx| {
-        let (range, reversed) = (s.selected_range(), s.is_selection_reversed());
-        let (anchor, head) = if reversed { (range.end, range.start) } else { (range.start, range.end) };
-        let to = match go {
-            Go::Back if !extend && !range.is_empty() => range.start,
-            Go::On if !extend && !range.is_empty() => range.end,
-            _ => columns.go(&s.value(), head, go),
-        };
-        if extend {
-            s.set_selected_range_with_direction(anchor.min(to)..anchor.max(to), to < anchor, cx);
-        } else {
-            s.set_selected_range(to..to, cx);
+// The text field knows the byte range, but not which side of a wrap
+// the writer picked. Only a caret at that same offset keeps its affinity.
+#[derive(Default)]
+pub(super) struct Pen {
+    upstream: Cell<Option<usize>>,
+    drag: Cell<Option<Drag>>,
+}
+
+impl Pen {
+    fn hit(&self, offset: usize) -> Hit {
+        (offset, if self.upstream.get() == Some(offset) { Affinity::Upstream } else { Affinity::Downstream })
+    }
+
+    pub(super) fn follow(&self, offset: usize) -> Hit {
+        if self.upstream.get() != Some(offset) {
+            self.upstream.set(None);
         }
-    });
+        self.hit(offset)
+    }
+
+    fn select(&self, anchor: usize, (head, affinity): Hit, state: &mut TextareaState, cx: &mut Context<TextareaState>) {
+        let range = anchor.min(head)..anchor.max(head);
+        let changed = self.hit(head).1 != affinity;
+        self.upstream.set((affinity == Affinity::Upstream).then_some(head));
+        if state.selected_range() != range || state.is_selection_reversed() != (head < anchor) {
+            state.set_selected_range_with_direction(range, head < anchor, cx);
+        } else if changed {
+            cx.notify();
+        }
+    }
+}
+
+fn ends(state: &TextareaState) -> (usize, usize) {
+    let range = state.selected_range();
+    if state.is_selection_reversed() { (range.end, range.start) } else { (range.start, range.end) }
+}
+
+#[derive(Clone, Copy)]
+enum Unit {
+    Character,
+    Word,
+    Paragraph,
+}
+
+impl Unit {
+    fn range(self, text: &str, at: usize) -> Range<usize> {
+        match self {
+            Self::Character => at..at,
+            Self::Word => word(text, at),
+            Self::Paragraph => paragraph(text, at),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    start: usize,
+    end: usize,
+    unit: Unit,
+}
+
+impl Drag {
+    fn to(self, text: &str, hit: Hit) -> (usize, Hit) {
+        if matches!(self.unit, Unit::Character) {
+            return (self.start, hit);
+        }
+        let now = self.unit.range(text, hit.0);
+        if now.start < self.start {
+            (self.end, (now.start, Affinity::Downstream))
+        } else {
+            (self.start, (now.end.max(self.end), Affinity::Upstream))
+        }
+    }
+}
+
+fn key<A>(
+    input: &Entity<TextareaState>,
+    columns: &Rc<Columns>,
+    pen: &Rc<Pen>,
+    go: Go,
+    extend: bool,
+) -> impl Fn(&A, &mut Window, &mut App) + use<A> {
+    let (input, columns, pen) = (input.clone(), columns.clone(), pen.clone());
+    move |_, _, cx| {
+        cx.stop_propagation();
+        input.update(cx, |s, cx| {
+            let (anchor, head) = ends(s);
+            let to = match go {
+                Go::Back if !extend && anchor != head => (anchor.min(head), Affinity::Downstream),
+                Go::On if !extend && anchor != head => (anchor.max(head), Affinity::Upstream),
+                _ => columns.go(&s.value(), pen.follow(head), go),
+            };
+            pen.select(if extend { anchor } else { to.0 }, to, s, cx);
+        });
+    }
 }
 
 fn column_box(area: Bounds<Pixels>, column: usize, from: f32, to: f32) -> Bounds<Pixels> {
@@ -195,6 +276,7 @@ struct ColumnsInputHandler {
     field: ElementInputHandler<TextareaState>,
     input: Entity<TextareaState>,
     columns: Rc<Columns>,
+    pen: Rc<Pen>,
     area: Bounds<Pixels>,
 }
 
@@ -242,12 +324,12 @@ impl InputHandler for ColumnsInputHandler {
 
     fn bounds_for_range(&mut self, range: Range<usize>, _: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
         let offset = text::utf16_to_byte(&self.input.read(cx).value(), range.start);
-        let (column, down) = self.columns.caret(offset);
+        let (column, down) = self.columns.caret(self.pen.hit(offset));
         Some(column_box(self.area, column, down, down + scale::LIST.as_f32()))
     }
 
     fn character_index_for_point(&mut self, at: Point<Pixels>, _: &mut Window, cx: &mut App) -> Option<usize> {
-        let offset = under(&self.columns, self.area, at);
+        let (offset, _) = under(&self.columns, self.area, at);
         Some(text::byte_to_utf16(&self.input.read(cx).value(), offset))
     }
 
@@ -268,7 +350,7 @@ impl InputHandler for ColumnsInputHandler {
     }
 }
 
-fn under(columns: &Columns, area: Bounds<Pixels>, at: Point<Pixels>) -> usize {
+fn under(columns: &Columns, area: Bounds<Pixels>, at: Point<Pixels>) -> Hit {
     let column = ((area.right() - at.x).as_f32() / LINE).floor().max(0.0) as usize;
     columns.at(column.min(columns.count.saturating_sub(1)), (at.y - area.top()).as_f32())
 }
@@ -289,7 +371,7 @@ pub fn field(
     input: &Entity<TextareaState>,
     columns: Rc<Columns>,
     label: SharedString,
-    drag_anchor: Rc<Cell<Option<usize>>>,
+    pen: Rc<Pen>,
     c: &Chrome,
     window: &mut Window,
     cx: &mut App,
@@ -302,7 +384,7 @@ pub fn field(
     let (range, head) = (state.selected_range(), state.cursor());
     let marked = input.update(cx, |s, cx| s.marked_text_range(window, cx));
     let marked = marked.map(|m| text::utf16_to_byte(&value, m.start)..text::utf16_to_byte(&value, m.end));
-    let caret = columns.caret(head);
+    let caret = columns.caret(pen.hit(head));
     let length = columns.length;
 
     let under_text = canvas(|_, _, _| {}, {
@@ -330,7 +412,7 @@ pub fn field(
     .inset_0();
 
     let hands = {
-        let (input, columns) = (input.clone(), columns.clone());
+        let (input, columns, pen) = (input.clone(), columns.clone(), pen.clone());
         canvas(
             |area, window, _| window.insert_hitbox(area, HitboxBehavior::Normal),
             move |area, hitbox, window, cx| {
@@ -339,10 +421,11 @@ pub fn field(
                     field: ElementInputHandler::new(area, input.clone()),
                     input: input.clone(),
                     columns: columns.clone(),
+                    pen: pen.clone(),
                     area,
                 };
                 window.handle_input(&focus, handler, cx);
-                let (pressed, set, held) = (input.clone(), columns.clone(), drag_anchor.clone());
+                let (pressed, set, held) = (input.clone(), columns.clone(), pen.clone());
                 window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
                     if !phase.bubble() || ev.button != MouseButton::Left || !hitbox.is_hovered(window) {
                         return;
@@ -350,36 +433,36 @@ pub fn field(
                     let at = under(&set, area, ev.position);
                     pressed.update(cx, |s, cx| {
                         s.focus(window, cx);
-                        let before = s.selected_range();
-                        let picked = match ev.click_count {
-                            1 if ev.modifiers.shift => before.start.min(at)..before.end.max(at),
-                            1 => at..at,
-                            2 => word(&s.value(), at),
-                            _ => paragraph(&s.value(), at),
+                        let unit = match ev.click_count {
+                            1 => Unit::Character,
+                            2 => Unit::Word,
+                            _ => Unit::Paragraph,
                         };
-                        held.set(Some(if ev.modifiers.shift && at < before.end { before.end } else { picked.start }));
-                        s.set_selected_range(picked, cx);
+                        let first = if ev.click_count == 1 && ev.modifiers.shift { ends(s).0 } else { at.0 };
+                        let Range { start, end } = unit.range(&s.value(), first);
+                        let drag = Drag { start, end, unit };
+                        held.drag.set(Some(drag));
+                        let (anchor, head) = drag.to(&s.value(), at);
+                        held.select(anchor, head, s, cx);
                     });
                     window.prevent_default();
                     cx.stop_propagation();
                 });
-                let held = drag_anchor.clone();
+                let held = pen.clone();
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                    let Some(anchor) = held.get().filter(|_| phase.capture()) else { return };
+                    let Some(drag) = held.drag.get().filter(|_| phase.capture()) else { return };
                     if ev.pressed_button != Some(MouseButton::Left) {
-                        return held.set(None);
+                        return held.drag.set(None);
                     }
-                    let to = under(&columns, area, ev.position);
-                    if to != anchor {
-                        input.update(cx, |s, cx| {
-                            let range = anchor.min(to)..anchor.max(to);
-                            s.set_selected_range_with_direction(range, to < anchor, cx);
-                        });
-                    }
+                    let at = under(&columns, area, ev.position);
+                    input.update(cx, |s, cx| {
+                        let (anchor, head) = drag.to(&s.value(), at);
+                        held.select(anchor, head, s, cx);
+                    });
                 });
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, _, _| {
                     if phase.capture() {
-                        drag_anchor.set(None);
+                        pen.drag.set(None);
                     }
                 });
             },
@@ -388,60 +471,34 @@ pub fn field(
         .inset_0()
     };
 
-    let go = |go: Go, extend: bool| {
-        let (input, columns) = (input.clone(), columns.clone());
-        move |cx: &mut App| {
-            cx.stop_propagation();
-            step(&input, &columns, go, extend, cx);
-        }
-    };
-    let keys = [
-        go(Go::Back, false),
-        go(Go::On, false),
-        go(Go::NextColumn, false),
-        go(Go::LastColumn, false),
-        go(Go::Head, false),
-        go(Go::Foot, false),
-        go(Go::Back, true),
-        go(Go::On, true),
-        go(Go::NextColumn, true),
-        go(Go::LastColumn, true),
-        go(Go::Head, true),
-        go(Go::Foot, true),
-    ];
-    let [up, down, left, right, home, end, up_to, down_to, left_to, right_to, home_to, end_to] = keys;
+    let (words, ink) = if value.is_empty() { (&hint, c.muted) } else { (&value, c.fg) };
     div()
         .id("memo-columns")
+        .debug_selector(|| "memo-columns".into())
         .relative()
         .flex_none()
         .w(px(columns.width()))
         .h(px(length))
         .cursor_vertical_text()
-        .capture_action(move |_: &MoveUp, _, cx| up(cx))
-        .capture_action(move |_: &MoveDown, _, cx| down(cx))
-        .capture_action(move |_: &MoveLeft, _, cx| left(cx))
-        .capture_action(move |_: &MoveRight, _, cx| right(cx))
-        .capture_action(move |_: &MoveHome, _, cx| home(cx))
-        .capture_action(move |_: &MoveEnd, _, cx| end(cx))
-        .capture_action(move |_: &SelectUp, _, cx| up_to(cx))
-        .capture_action(move |_: &SelectDown, _, cx| down_to(cx))
-        .capture_action(move |_: &SelectLeft, _, cx| left_to(cx))
-        .capture_action(move |_: &SelectRight, _, cx| right_to(cx))
-        .capture_action(move |_: &SelectToStartOfLine, _, cx| home_to(cx))
-        .capture_action(move |_: &SelectToEndOfLine, _, cx| end_to(cx))
+        .capture_action(key::<MoveUp>(input, &columns, &pen, Go::Back, false))
+        .capture_action(key::<MoveDown>(input, &columns, &pen, Go::On, false))
+        .capture_action(key::<MoveLeft>(input, &columns, &pen, Go::NextColumn, false))
+        .capture_action(key::<MoveRight>(input, &columns, &pen, Go::LastColumn, false))
+        .capture_action(key::<MoveHome>(input, &columns, &pen, Go::Head, false))
+        .capture_action(key::<MoveEnd>(input, &columns, &pen, Go::Foot, false))
+        .capture_action(key::<SelectUp>(input, &columns, &pen, Go::Back, true))
+        .capture_action(key::<SelectDown>(input, &columns, &pen, Go::On, true))
+        .capture_action(key::<SelectLeft>(input, &columns, &pen, Go::NextColumn, true))
+        .capture_action(key::<SelectRight>(input, &columns, &pen, Go::LastColumn, true))
+        .capture_action(key::<SelectToStartOfLine>(input, &columns, &pen, Go::Head, true))
+        .capture_action(key::<SelectToEndOfLine>(input, &columns, &pen, Go::Foot, true))
         .child(
             div().absolute().top_0().right_0().size(px(1.0)).overflow_hidden().opacity(0.0).child(
                 div().w(px(480.0)).child(Textarea::new(input).appearance(false).aria_label(label)),
             ),
         )
         .child(under_text)
-        .child(
-            div().absolute().inset_0().child(if value.is_empty() {
-                read(&hint, c.muted).into_any_element()
-            } else {
-                read(&value, c.fg).into_any_element()
-            }),
-        )
+        .child(div().absolute().inset_0().child(read(words, ink)))
         .child(hands)
 }
 
@@ -455,7 +512,7 @@ fn word(text: &str, at: usize) -> Range<usize> {
 }
 
 fn paragraph(text: &str, at: usize) -> Range<usize> {
-    let at = (0..=at.min(text.len())).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+    let at = text.floor_char_boundary(at);
     let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
     let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
     start..end
@@ -505,11 +562,11 @@ mod tests {
     fn paragraphs_follow_each_other_in_columns_of_their_own() {
         let c = set();
         assert_eq!(c.count, 4);
-        assert_eq!(c.caret(0), (0, 0.0));
-        assert_eq!(c.caret("海辺".len()), (0, 20.0));
-        assert_eq!(c.caret("海辺の町で".len()), (1, 10.0));
-        assert_eq!(c.caret("海辺の町で\n".len()), (2, 0.0), "the empty line");
-        assert_eq!(c.caret(TEXT.len()), (3, 20.0));
+        assert_eq!(c.caret((0, Affinity::Downstream)), (0, 0.0));
+        assert_eq!(c.caret(("海辺".len(), Affinity::Downstream)), (0, 20.0));
+        assert_eq!(c.caret(("海辺の町で".len(), Affinity::Downstream)), (1, 10.0));
+        assert_eq!(c.caret(("海辺の町で\n".len(), Affinity::Downstream)), (2, 0.0), "the empty line");
+        assert_eq!(c.caret((TEXT.len(), Affinity::Downstream)), (3, 20.0));
         let marked = c.marked(&("海辺".len().."海辺の町で\n\n雨".len()));
         assert_eq!(marked, [(0, 20.0, 40.0), (1, 0.0, 10.0), (3, 0.0, 10.0)]);
     }
@@ -551,14 +608,19 @@ mod tests {
     #[test]
     fn arrows_go_down_the_column_and_left_to_the_next() {
         let c = set();
-        assert_eq!(c.go(TEXT, 0, Go::On), "海".len());
-        assert_eq!(c.go(TEXT, "海".len(), Go::Back), 0);
-        assert_eq!(c.go(TEXT, 0, Go::NextColumn), "海辺の町".len());
-        assert_eq!(c.go(TEXT, TEXT.len(), Go::LastColumn), "海辺の町で\n".len());
-        assert_eq!(c.go(TEXT, TEXT.len(), Go::NextColumn), TEXT.len());
-        assert_eq!(c.go(TEXT, "海".len(), Go::LastColumn), 0);
-        assert_eq!(c.go(TEXT, TEXT.len(), Go::Head), "海辺の町で\n\n".len());
-        assert_eq!(c.go(TEXT, "海辺の町で\n\n".len(), Go::Foot), TEXT.len());
+        let foot = c.go(TEXT, (0, Affinity::Downstream), Go::Foot);
+        assert_eq!(c.caret(foot), (0, 40.0));
+        assert_eq!(c.go(TEXT, foot, Go::Foot), foot);
+        assert_eq!(c.at(0, 75.0), foot);
+        assert_eq!(c.caret((foot.0, Affinity::Downstream)), (1, 0.0));
+        assert_eq!(c.go(TEXT, (0, Affinity::Downstream), Go::On).0, "海".len());
+        assert_eq!(c.go(TEXT, ("海".len(), Affinity::Downstream), Go::Back).0, 0);
+        assert_eq!(c.go(TEXT, (0, Affinity::Downstream), Go::NextColumn).0, "海辺の町".len());
+        assert_eq!(c.go(TEXT, (TEXT.len(), Affinity::Downstream), Go::LastColumn).0, "海辺の町で\n".len());
+        assert_eq!(c.go(TEXT, (TEXT.len(), Affinity::Downstream), Go::NextColumn).0, TEXT.len());
+        assert_eq!(c.go(TEXT, ("海".len(), Affinity::Downstream), Go::LastColumn).0, 0);
+        assert_eq!(c.go(TEXT, (TEXT.len(), Affinity::Downstream), Go::Head).0, "海辺の町で\n\n".len());
+        assert_eq!(c.go(TEXT, ("海辺の町で\n\n".len(), Affinity::Downstream), Go::Foot).0, TEXT.len());
     }
 
     #[test]
@@ -569,5 +631,10 @@ mod tests {
         assert_eq!(paragraph("海", 2), 0..3);
         assert_eq!(word("rain falls", 1), 0..4);
         assert_eq!(word("rain", 4), 4..4);
+        let drag = Drag { start: 5, end: 10, unit: Unit::Word };
+        let at = |i| drag.to("rain falls again", (i, Affinity::Downstream));
+        assert_eq!(at(7), (5, (10, Affinity::Upstream)));
+        assert_eq!(at(2), (10, (0, Affinity::Downstream)));
+        assert_eq!(at(12), (5, (16, Affinity::Upstream)));
     }
 }

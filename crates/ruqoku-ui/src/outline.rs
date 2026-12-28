@@ -3,41 +3,42 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{self as text_input, Escape, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
+    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
     Pixels, Point, Render, Role, ScrollHandle, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Subscription, UniformListScrollHandle, WeakEntity, Window, anchored, canvas, deferred, div, point,
+    Styled, Subscription, UniformListScrollHandle, WeakEntity, Window, anchored, deferred, div, point,
     prelude::*, px, uniform_list,
 };
 
-use ruqoku_core::collections::{self, CollectionKind, CollectionRef, Subject};
+use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::outline::{
     ColumnSpec, OutlineColumn, OutlineConfig, OutlineProjection, OutlineRow, OutlineSort, OutlineTotals, RowMetrics,
     SortDirection, build_flat_projection, build_projection, filtered_rows,
 };
 use ruqoku_core::project::{
-    CustomFieldKind, CustomFieldType, CustomValue, DropAt, ItemId, ItemKind, Manifest, MetaChange, Place, StoreError,
-    TextKind, display_title,
+    CustomFieldKind, CustomFieldType, CustomValue, DropAt, Item, ItemId, ItemKind, Manifest, MetaChange, Place,
+    Project, StoreError, TextKind, display_title,
 };
 use ruqoku_core::search::BoardFilter;
 use ruqoku_core::targets::{DocumentTarget, TargetStatus};
+use ruqoku_core::text::{graphemes, is_whitespace_cluster};
 use ruqoku_core::timestamp::{self, Day, Timestamp};
 use ruqoku_editor::keymap::context::OUTLINE;
 use ruqoku_editor::{EditorConfig, Translate, Typeface, Typeset};
 
 use crate::actions::*;
-use crate::cards::label_tone;
 use crate::notices::Notices;
 use crate::popup::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::TypeScale;
 use crate::theme::{Chrome, chrome, parse_hex};
+use crate::toolbar::fit::Ruler;
 use crate::tree::DraggedItems;
 use crate::widgets::{self, HoverPill, act};
 
@@ -73,6 +74,7 @@ enum CellEdit {
         anchor: ItemId,
         input: Entity<InputState>,
         initial: String,
+        original: ColumnValues,
         kind: EditKind,
         _sub: Subscription,
     },
@@ -121,7 +123,54 @@ enum EditKind {
     },
 }
 
+#[derive(PartialEq)]
+enum ColumnValues {
+    Titles(Vec<String>),
+    Targets(Vec<Option<DocumentTarget>>),
+    Custom(Vec<Option<CustomValue>>),
+    Keywords,
+}
+
 impl EditKind {
+    fn values(&self, p: &Project, targets: &[ItemId]) -> Option<ColumnValues> {
+        let items = targets.iter().filter_map(|id| p.item(id));
+        Some(match self {
+            Self::Title => {
+                ColumnValues::Titles(items.filter(|it| !p.in_trash(&it.id)).map(|it| it.title.clone()).collect())
+            }
+            Self::Target(_) => ColumnValues::Targets(items.map(|it| it.target).collect()),
+            Self::Keywords => ColumnValues::Keywords,
+            _ => {
+                let (id, t) = self.custom()?;
+                let field = p.manifest().custom_field(id).filter(|f| f.kind.field_type() == t)?;
+                ColumnValues::Custom(items.map(|it| it.custom_value(field)).collect())
+            }
+        })
+    }
+
+    fn change(&self, initial: &str, raw: &str, enter: bool) -> Option<MetaChange> {
+        let typed = if matches!(self, Self::CustomText(_)) { raw } else { raw.trim() };
+        let initial = if matches!(self, Self::Title) { initial.trim() } else { initial };
+        if !enter && typed == initial {
+            return None;
+        }
+        Some(match self {
+            Self::Title => MetaChange::Title(typed.to_owned()),
+            Self::Target(part) => {
+                let n = widgets::typed_count(typed)?;
+                match part {
+                    TargetPart::Goal => MetaChange::TargetChars(n),
+                    TargetPart::UpperLimit => MetaChange::TargetMax((n != 0).then_some(n)),
+                }
+            }
+            Self::Keywords => return None,
+            _ => {
+                let (field, t) = self.custom()?;
+                MetaChange::Custom { field: field.to_owned(), value: widgets::parse_custom_input(t, typed)? }
+            }
+        })
+    }
+
     /// The custom field edited, and the type of its values.
     fn custom(&self) -> Option<(&str, CustomFieldType)> {
         match self {
@@ -160,7 +209,6 @@ impl Render for DragOutlineColumn {
     }
 }
 
-#[derive(Clone)]
 struct ResizeOutlineColumn {
     view: EntityId,
     column: OutlineColumn,
@@ -174,86 +222,80 @@ struct RowRenderCtx<'a> {
     dragging: bool,
     can_reorder: bool,
     multi: Option<&'a [ItemId]>,
-    manifest: &'a Manifest,
+    project: &'a Project,
     weak: &'a WeakEntity<OutlineView>,
     c: &'a Chrome,
     lang: Lang,
 }
 
-struct RowSnapshot {
-    title_text: String,
-    icon: widgets::ItemIcon,
-    title_empty: bool,
-    kind: ItemKind,
-    label_id: Option<String>,
-    status_id: Option<String>,
-    keyword_ids: Vec<String>,
-    target: Option<DocumentTarget>,
-    include_in_export: bool,
-    created: Option<Timestamp>,
-    custom: HashMap<String, CustomValue>,
-    drag_label: String,
-}
-
-impl Render for ResizeOutlineColumn {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
-}
-
 pub(crate) fn column_title(col: &OutlineColumn, manifest: &Manifest, lang: Lang) -> String {
     match col {
-        OutlineColumn::Label if !manifest.label_title.trim().is_empty() => manifest.label_title.clone(),
-        OutlineColumn::Status if !manifest.status_title.trim().is_empty() => manifest.status_title.clone(),
+        OutlineColumn::Label => manifest.label_title.clone(),
+        OutlineColumn::Status => manifest.status_title.clone(),
         OutlineColumn::Custom(id) => manifest.custom_field(id).map(|f| f.name.clone()).unwrap_or_default(),
         _ => lang.t(col.label_key()),
     }
 }
 
-fn col_key(col: &OutlineColumn) -> String {
-    match col {
-        OutlineColumn::Title => "title".into(),
-        OutlineColumn::Label => "label".into(),
-        OutlineColumn::Status => "status".into(),
-        OutlineColumn::Keywords => "keywords".into(),
-        OutlineColumn::Chars => "chars".into(),
-        OutlineColumn::TotalChars => "total_chars".into(),
-        OutlineColumn::Target => "target".into(),
-        OutlineColumn::UpperLimit => "upper_limit".into(),
-        OutlineColumn::Progress => "progress".into(),
-        OutlineColumn::IncludeInExport => "include_in_export".into(),
-        OutlineColumn::Created => "created".into(),
-        OutlineColumn::Modified => "modified".into(),
-        OutlineColumn::Custom(id) => format!("custom-{id}"),
+fn single_line_synopsis(raw: &str) -> String {
+    let mut after_space = false;
+    let mut line = graphemes(raw.trim()).filter_map(|(_, g)| {
+        let space = is_whitespace_cluster(g);
+        let skip = space && after_space;
+        after_space = space;
+        (!skip).then_some(if space { " " } else { g })
+    });
+    let mut out = line.by_ref().take(SYNOPSIS_MAX_CHARS).collect::<String>();
+    if line.next().is_some() {
+        out.push('…');
     }
+    out
 }
 
-fn single_line_synopsis(raw: &str) -> String {
-    let mut out = String::new();
-    let mut prev_space = true;
-    let mut count = 0;
-    for ch in raw.chars() {
-        if ch.is_whitespace() {
-            if !prev_space && count < SYNOPSIS_MAX_CHARS {
-                out.push(' ');
-                count += 1;
-                prev_space = true;
-            }
-        } else {
-            if count >= SYNOPSIS_MAX_CHARS {
-                out.push('…');
-                break;
-            }
-            out.push(ch);
-            count += 1;
-            prev_space = false;
-        }
-    }
-    out.trim_end().to_string()
+#[test]
+fn the_synopsis_preview_shortens_one_line_without_cutting_a_sound_mark() {
+    assert_eq!(single_line_synopsis("  一\n\t　　二　"), "一 二");
+    let end = "カ\u{3099}".repeat(SYNOPSIS_MAX_CHARS);
+    assert_eq!(single_line_synopsis(&format!("{end}　")), end);
+    assert_eq!(single_line_synopsis(&format!("{end}次")), format!("{end}…"));
 }
 
 const TITLE_SHARE: f32 = 0.46;
-const TITLE_MAX_WIDTH: f32 = 720.0;
+
+fn fit_columns(cols: &mut [ColumnSpec], room: f32, resized: Option<&OutlineColumn>) {
+    let mut spare = (room - cols.iter().map(|s| s.width).sum::<f32>()).floor();
+    if spare <= 0.0 {
+        return;
+    }
+    let fixed = cols.iter().position(|s| Some(&s.column) == resized).map_or(0, |i| i + 1);
+    let flexible = &mut cols[fixed..];
+    if let Some(title) = flexible.iter_mut().find(|s| s.column == OutlineColumn::Title) {
+        let share = (room * TITLE_SHARE).min(title.column.max_width()).floor();
+        let grown = (title.width + spare).min(title.width.max(share));
+        spare -= grown - title.width;
+        title.width = grown;
+    }
+    let others = flexible.iter().filter(|s| s.column != OutlineColumn::Title).count();
+    if others > 0 {
+        let share = (spare / others as f32).floor();
+        for s in flexible.iter_mut().filter(|s| s.column != OutlineColumn::Title) {
+            s.width = (s.width + share).min(s.column.max_width());
+        }
+    }
+}
+
+#[test]
+fn resizing_a_column_preserves_its_left_edge_and_drawn_width() {
+    use OutlineColumn::*;
+    let mut cols = [Title, Label, Status].map(ColumnSpec::default_for);
+    fit_columns(&mut cols, 1100.0, None);
+    let left = cols[0].width;
+    let target = cols[1].width - 40.0;
+    cols[1].width = target;
+    fit_columns(&mut cols, 1100.0, Some(&Label));
+    assert_eq!((cols[0].width, cols[1].width), (left, target));
+    assert_eq!(cols.iter().map(|c| c.width).sum::<f32>(), 1100.0);
+}
 
 struct FilteredOutline {
     query: BoardFilter,
@@ -274,17 +316,15 @@ pub struct OutlineView {
     projection: OutlineProjection,
     projection_rev: Option<u64>,
     projection_dirty: bool,
-    last_collection_members: Vec<ItemId>,
     selection: Vec<ItemId>,
     cursor: Option<ItemId>,
     anchor: Option<ItemId>,
     editing: Option<CellEdit>,
     synopses: HashMap<ItemId, String>,
     loading_synopses: HashSet<ItemId>,
-    modified: HashMap<ItemId, Option<Timestamp>>,
-    loading_modified: HashSet<ItemId>,
     drop: Option<OutlineDrop>,
     resize_start_x: Option<f32>,
+    resized: Option<OutlineColumn>,
     scroll: UniformListScrollHandle,
     h_scroll: ScrollHandle,
     /// The view's drawn width, for the title column to fill what the
@@ -309,17 +349,16 @@ impl OutlineView {
         subject: Subject,
         config: OutlineConfig,
         initial_selection: Option<ItemId>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let subs = vec![
             cx.observe(&project, |this: &mut Self, _, cx| {
-                this.projection_dirty = true;
-                this.rebuild_projection(cx);
+                this.reproject(cx);
                 cx.notify();
             }),
-            cx.subscribe(&project, |this: &mut Self, _, ev: &ProjectEvent, cx| {
-                this.on_project_event(ev, cx);
+            cx.subscribe_in(&project, window, |this: &mut Self, _, ev: &ProjectEvent, window, cx| {
+                this.on_project_event(ev, window, cx);
             }),
             cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
                 this.projection_dirty = true;
@@ -339,17 +378,15 @@ impl OutlineView {
             projection: OutlineProjection::default(),
             projection_rev: None,
             projection_dirty: true,
-            last_collection_members: Vec::new(),
             selection: Vec::new(),
             cursor: None,
             anchor: None,
             editing: None,
             synopses: HashMap::new(),
             loading_synopses: HashSet::new(),
-            modified: HashMap::new(),
-            loading_modified: HashSet::new(),
             drop: None,
             resize_start_x: None,
+            resized: None,
             scroll: UniformListScrollHandle::new(),
             h_scroll: ScrollHandle::new(),
             width: Rc::new(Cell::new(0.0)),
@@ -375,9 +412,7 @@ impl OutlineView {
         if self.subject != subject {
             self.subject = subject;
             self.filter = None;
-            self.last_collection_members.clear();
-            self.projection_dirty = true;
-            self.rebuild_projection(cx);
+            self.reproject(cx);
             cx.notify();
         }
     }
@@ -404,28 +439,21 @@ impl OutlineView {
         cfg.sanitized_for(&self.project.read(cx).project().manifest().custom_fields)
     }
 
-    /// The visible columns as drawn: the title column takes the width the
-    /// others leave, so synopses aren't cut short beside empty space.
-    fn laid_out_columns(&self, manifest: &Manifest) -> Vec<ColumnSpec> {
+    fn laid_out_columns(&self, window: &Window, cx: &App) -> Vec<ColumnSpec> {
+        let manifest = self.project.read(cx).project().manifest();
         let mut cols = self.config.visible_columns_for(&manifest.custom_fields);
-        let room = self.width.get();
-        let mut spare = (room - cols.iter().map(|s| s.width).sum::<f32>()).floor();
-        if spare <= 0.0 {
-            return cols;
+        let totals = &self.projection.totals;
+        let ruler = Ruler::new(window, cx);
+        for spec in &mut cols {
+            let value = match spec.column {
+                OutlineColumn::Target => totals.total_target,
+                OutlineColumn::UpperLimit => totals.largest_limit as u128,
+                OutlineColumn::Chars | OutlineColumn::TotalChars => totals.total_chars as u128,
+                _ => continue,
+            };
+            spec.width = spec.width.max(ruler.word(&i18n::format_total(value)) + 2.0 * CELL);
         }
-        if let Some(title) = cols.iter_mut().find(|s| s.column == OutlineColumn::Title) {
-            let share = (room * TITLE_SHARE).min(TITLE_MAX_WIDTH).floor();
-            let grown = (title.width + spare).min(title.width.max(share));
-            spare -= grown - title.width;
-            title.width = grown;
-        }
-        let others = cols.iter().filter(|s| s.column != OutlineColumn::Title).count();
-        if others > 0 {
-            let share = (spare / others as f32).floor();
-            for s in cols.iter_mut().filter(|s| s.column != OutlineColumn::Title) {
-                s.width += share;
-            }
-        }
+        fit_columns(&mut cols, self.width.get(), self.resized.as_ref());
         cols
     }
 
@@ -436,7 +464,9 @@ impl OutlineView {
     pub fn set_config(&mut self, config: OutlineConfig, cx: &mut Context<Self>) {
         let clean = self.sanitized_config(&config, cx);
         if self.config != clean {
+            self.resized = None;
             self.config = clean;
+            self.load_all_synopses(cx);
             cx.notify();
         }
     }
@@ -446,7 +476,11 @@ impl OutlineView {
         f(&mut next);
         next = self.sanitized_config(&next, cx);
         if next != self.config {
+            let show_synopses = next.show_synopsis && !self.config.show_synopsis;
             self.config = next.clone();
+            if show_synopses {
+                self.load_all_synopses(cx);
+            }
             cx.emit(OutlineEvent::ConfigChanged(next));
             cx.notify();
         }
@@ -456,8 +490,19 @@ impl OutlineView {
         self.mutate_config(|c| c.toggle_column(col), cx);
     }
 
-    pub fn set_column_width(&mut self, col: OutlineColumn, width: f32, cx: &mut Context<Self>) {
-        self.mutate_config(|c| c.set_width(col, width), cx);
+    pub fn set_column_width(&mut self, col: OutlineColumn, width: f32, window: &Window, cx: &mut Context<Self>) {
+        let drawn = self.laid_out_columns(window, cx);
+        self.resized = Some(col.clone());
+        self.mutate_config(
+            |c| {
+                for preceding in drawn.into_iter().take_while(|s| s.column != col) {
+                    c.set_width(preceding.column, preceding.width);
+                }
+                c.set_width(col, width);
+            },
+            cx,
+        );
+        cx.notify();
     }
 
     pub fn move_column(&mut self, from: OutlineColumn, to: OutlineColumn, cx: &mut Context<Self>) {
@@ -465,8 +510,7 @@ impl OutlineView {
     }
 
     pub fn set_show_synopsis(&mut self, show: bool, cx: &mut Context<Self>) {
-        self.mutate_config(|c| c.set_show_synopsis(show), cx);
-        self.load_all_synopses(cx);
+        self.mutate_config(|c| c.show_synopsis = show, cx);
     }
 
     /// Whether the rows make room for a synopsis line: only once one is
@@ -493,7 +537,9 @@ impl OutlineView {
     }
 
     pub fn reset_columns(&mut self, cx: &mut Context<Self>) {
+        self.resized = None;
         self.mutate_config(|c| c.reset(), cx);
+        cx.notify();
     }
 
     pub fn rows(&self) -> &[OutlineRow] {
@@ -514,8 +560,7 @@ impl OutlineView {
             }
             (_, next) => {
                 self.filter = next.map(|query| FilteredOutline { query, expanded: Vec::new(), hits: HashSet::new() });
-                self.projection_dirty = true;
-                self.rebuild_projection(cx);
+                self.reproject(cx);
             }
         }
         cx.notify();
@@ -532,15 +577,13 @@ impl OutlineView {
     pub fn cycle_sort(&mut self, col: OutlineColumn, cx: &mut Context<Self>) {
         self.sort = OutlineSort::cycle(self.sort.take(), col);
         self.drop = None;
-        self.projection_dirty = true;
-        self.rebuild_projection(cx);
+        self.reproject(cx);
         cx.notify();
     }
 
     pub fn clear_sort(&mut self, cx: &mut Context<Self>) {
         if self.sort.take().is_some() {
-            self.projection_dirty = true;
-            self.rebuild_projection(cx);
+            self.reproject(cx);
             cx.notify();
         }
     }
@@ -564,8 +607,7 @@ impl OutlineView {
         } else {
             self.collapsed.remove(id);
         }
-        self.projection_dirty = true;
-        self.rebuild_projection(cx);
+        self.reproject(cx);
         if collapsing && self.selection.is_empty() && self.projection.rows.iter().any(|r| r.id == *id) {
             self.select_only(id, cx);
         }
@@ -575,8 +617,7 @@ impl OutlineView {
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
         if self.filter.is_none() && !self.collapsed.is_empty() {
             self.collapsed.clear();
-            self.projection_dirty = true;
-            self.rebuild_projection(cx);
+            self.reproject(cx);
             cx.notify();
         }
     }
@@ -586,12 +627,9 @@ impl OutlineView {
             return;
         }
         let before = self.collapsed.len();
-        for id in &self.projection.containers {
-            self.collapsed.insert(id.clone());
-        }
+        self.collapsed.extend(self.projection.containers.iter().cloned());
         if self.collapsed.len() != before {
-            self.projection_dirty = true;
-            self.rebuild_projection(cx);
+            self.reproject(cx);
             cx.notify();
         }
     }
@@ -638,6 +676,11 @@ impl OutlineView {
         }
     }
 
+    fn reproject(&mut self, cx: &mut Context<Self>) {
+        self.projection_dirty = true;
+        self.rebuild_projection(cx);
+    }
+
     fn rebuild_projection(&mut self, cx: &mut Context<Self>) {
         let rev = self.project.read(cx).project().revision();
         // Live synopsis saves can change a collection or the Modified sort.
@@ -645,21 +688,12 @@ impl OutlineView {
         if matches!(self.editing, Some(CellEdit::Synopsis { .. })) && self.projection_rev == Some(rev) {
             return;
         }
-        let resolved_collection = match &self.subject {
-            Subject::Collection(col) => {
-                let col = col.clone();
-                let items = self.project.update(cx, |m, cx| m.collection_members(&col, cx));
-                if !self.projection_dirty && self.projection_rev == Some(rev) && self.last_collection_members == items {
-                    return;
-                }
-                Some(items)
-            }
-            Subject::Items(_) => {
-                if !self.projection_dirty && self.projection_rev == Some(rev) {
-                    return;
-                }
-                None
-            }
+        if !self.projection_dirty && self.projection_rev == Some(rev) {
+            return;
+        }
+        let items = match &self.subject {
+            Subject::Collection(col) => self.project.update(cx, |m, cx| m.collection_members(col, cx)),
+            Subject::Items(ids) => crate::tree::with_descendants(self.project.read(cx).project(), ids),
         };
         {
             let m = self.project.read(cx).project().manifest();
@@ -675,94 +709,36 @@ impl OutlineView {
             }
         }
 
-        let projection = match resolved_collection {
-            Some(items) => {
-                let (counts, missing_docs) = self.project.update(cx, |m, cx| {
-                    let basis = m.project().manifest().primary_count;
-                    let mut counts = HashMap::new();
-                    let mut missing = Vec::new();
-                    let mut seen = HashSet::new();
-                    for id in &items {
-                        if m.project().in_trash(id) || !seen.insert(id.clone()) {
-                            continue;
+        let counts = self.project.update(cx, |m, cx| {
+            let basis = m.project().manifest().primary_count;
+            let mut counts = HashMap::new();
+            let mut missing = Vec::new();
+            for id in &items {
+                if m.project().is_document(id) && !m.project().in_trash(id) {
+                    match m.counts(id, cx) {
+                        Some(c) => {
+                            counts.insert(id.clone(), c.primary(basis));
                         }
-                        if m.project().is_document(id) {
-                            match m.counts(id, cx) {
-                                Some(c) => {
-                                    counts.insert(id.clone(), c.primary(basis));
-                                }
-                                None => missing.push(id.clone()),
-                            }
-                        }
+                        None => missing.push(id.clone()),
                     }
-                    (counts, missing)
-                });
-                if !missing_docs.is_empty() {
-                    self.project.update(cx, |m, cx| m.ensure_counted(&missing_docs, cx));
                 }
-                let metrics: HashMap<ItemId, RowMetrics> = items
-                    .iter()
-                    .map(|id| {
-                        (
-                            id.clone(),
-                            RowMetrics {
-                                chars: counts.get(id).copied().unwrap_or(0),
-                                modified: self.modified.get(id).copied().flatten(),
-                            },
-                        )
-                    })
-                    .collect();
-                let projection = {
-                    let p = self.project.read(cx).project();
-                    build_flat_projection(p, &items, &metrics, self.sort.as_ref())
-                };
-                self.last_collection_members = items;
-                projection
             }
-            None => {
-                let Subject::Items(subject_items) = &self.subject else { unreachable!() };
-                let (counts, missing_docs) = self.project.update(cx, |m, cx| {
-                    let basis = m.project().manifest().primary_count;
-                    let mut counts = HashMap::new();
-                    let mut missing = Vec::new();
-                    let mut stack = subject_items.clone();
-                    let mut seen = HashSet::new();
-                    let trash = m.project().manifest().trash.clone();
-                    while let Some(id) = stack.pop() {
-                        if id == trash || m.project().in_trash(&id) || !seen.insert(id.clone()) {
-                            continue;
-                        }
-                        if m.project().is_document(&id) {
-                            match m.counts(&id, cx) {
-                                Some(c) => {
-                                    counts.insert(id.clone(), c.primary(basis));
-                                }
-                                None => missing.push(id.clone()),
-                            }
-                        }
-                        for child in m.project().children(&id) {
-                            if *child != trash {
-                                stack.push(child.clone());
-                            }
-                        }
-                    }
-                    (counts, missing)
-                });
-                if !missing_docs.is_empty() {
-                    self.project.update(cx, |m, cx| m.ensure_counted(&missing_docs, cx));
-                }
-                let p = self.project.read(cx).project();
-                let metrics = |id: &ItemId| RowMetrics {
-                    chars: counts.get(id).copied().unwrap_or(0),
-                    modified: self.modified.get(id).copied().flatten(),
-                };
+            m.ensure_counted(&missing, cx);
+            counts
+        });
+        let p = self.project.read(cx).project();
+        let metrics = |id: &ItemId| RowMetrics {
+            chars: counts.get(id).copied().unwrap_or(0),
+            modified: self.project.read(cx).modified_time(id),
+        };
+        self.projection = match &self.subject {
+            Subject::Collection(_) => build_flat_projection(p, &items, &metrics, self.sort.as_ref()),
+            Subject::Items(subject) => {
                 let expanded = HashSet::new();
                 let collapsed = if self.filter.is_some() { &expanded } else { &self.collapsed };
-                build_projection(p, subject_items, collapsed, self.sort.clone(), &metrics)
+                build_projection(p, subject, collapsed, self.sort.clone(), &metrics)
             }
         };
-
-        self.projection = projection;
         self.projection_rev = Some(rev);
         self.projection_dirty = false;
 
@@ -770,8 +746,6 @@ impl OutlineView {
         self.collapsed.retain(|id| all_set.contains(id));
         self.synopses.retain(|id, _| all_set.contains(id));
         self.loading_synopses.retain(|id| all_set.contains(id));
-        self.modified.retain(|id, _| all_set.contains(id));
-        self.loading_modified.retain(|id| all_set.contains(id));
         self.load_all_synopses(cx);
         if let Some(filter) = &mut self.filter {
             filter.expanded = std::mem::take(&mut self.projection.rows);
@@ -779,8 +753,7 @@ impl OutlineView {
         self.apply_filter(cx);
 
         if self.sort.as_ref().is_some_and(|s| s.column == OutlineColumn::Modified) {
-            let all = self.projection.all_items.clone();
-            self.load_modified_for(&all, cx);
+            self.project.update(cx, |m, cx| m.load_modified(Some(&self.projection.all_items), cx));
         }
     }
 
@@ -826,9 +799,7 @@ impl OutlineView {
         if jobs.is_empty() {
             return;
         }
-        for (id, _) in &jobs {
-            self.loading_synopses.insert(id.clone());
-        }
+        self.loading_synopses.extend(jobs.iter().map(|(id, _)| id.clone()));
         let read = cx.background_spawn(async move {
             jobs.into_iter().map(|(id, file)| (id, file.read().ok())).collect::<Vec<_>>()
         });
@@ -855,91 +826,28 @@ impl OutlineView {
         .detach();
     }
 
-    fn load_modified_for(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
-        let mut jobs = Vec::new();
-        {
-            let p = self.project.read(cx).project();
-            for id in ids {
-                if self.modified.contains_key(id) || self.loading_modified.contains(id) {
-                    continue;
-                }
-                if p.item(id).is_some() {
-                    jobs.push((id.clone(), p.change_files(id)));
-                }
-            }
-        }
-        if jobs.is_empty() {
-            return;
-        }
-        for (id, _) in &jobs {
-            self.loading_modified.insert(id.clone());
-        }
-        let read = cx.background_spawn(async move {
-            jobs.into_iter().map(|(id, dir)| (id, dir.latest_change())).collect::<Vec<_>>()
-        });
-        cx.spawn(async move |this, cx| {
-            let loaded = read.await;
-            let _ = this.update(cx, |this: &mut OutlineView, cx| {
-                let mut changed = false;
-                for (id, ts) in loaded {
-                    this.loading_modified.remove(&id);
-                    if this.projection.all_items.contains(&id) {
-                        this.modified.insert(id, ts);
-                        changed = true;
-                    }
-                }
-                if changed {
-                    if this.sort.as_ref().is_some_and(|s| s.column == OutlineColumn::Modified) {
-                        this.projection_dirty = true;
-                        this.rebuild_projection(cx);
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn on_project_event(&mut self, ev: &ProjectEvent, cx: &mut Context<Self>) {
+    fn on_project_event(&mut self, ev: &ProjectEvent, window: &mut Window, cx: &mut Context<Self>) {
         let is_collection = matches!(self.subject, Subject::Collection(_));
         match ev {
             ProjectEvent::PlainChanged(id, TextKind::Synopsis, text) if self.projection.all_items.contains(id) => {
                 self.synopses.insert(id.clone(), text.clone());
-                if matches!(&self.editing, Some(CellEdit::Synopsis { anchor, .. }) if anchor == id) {
+                if let Some(CellEdit::Synopsis { anchor, input, .. }) = &self.editing
+                    && anchor == id
+                {
+                    if input.read(cx).value().as_ref() != text.as_str() {
+                        input.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                    }
                     self.projection_dirty = true;
                 } else if self.filter.is_some() {
                     self.apply_filter(cx);
                 }
-                if is_collection {
-                    self.projection_dirty = true;
-                }
                 cx.notify();
             }
-            ProjectEvent::PlainSaved(id) => {
-                let mut changed = false;
-                if self.projection.all_items.contains(id) {
-                    self.modified.insert(id.clone(), Some(Timestamp::now()));
-                    if self.sort.as_ref().is_some_and(|s| s.column == OutlineColumn::Modified) {
-                        self.projection_dirty = true;
-                    }
-                    changed = true;
-                }
-                if is_collection {
-                    self.projection_dirty = true;
-                    changed = true;
-                }
-                if changed {
-                    cx.notify();
-                }
-            }
-            ProjectEvent::TextChanged(id, _) => {
+            ProjectEvent::PlainSaved(id) | ProjectEvent::TextChanged(id, _) => {
                 if is_collection
                     || self.projection.all_items.contains(id)
                     || self.projection.reorder_parent.as_ref() == Some(id)
                 {
-                    if self.projection.all_items.contains(id) {
-                        self.modified.insert(id.clone(), Some(Timestamp::now()));
-                    }
                     self.projection_dirty = true;
                     cx.notify();
                 }
@@ -984,12 +892,7 @@ impl OutlineView {
         if self.row_index(id).is_none() {
             return;
         }
-        match self.selection.iter().position(|s| s == id) {
-            Some(i) => {
-                self.selection.remove(i);
-            }
-            None => self.selection.push(id.clone()),
-        }
+        widgets::toggle(&mut self.selection, id);
         self.cursor = Some(id.clone());
         self.anchor = Some(id.clone());
         cx.emit(OutlineEvent::SelectionChanged);
@@ -997,7 +900,7 @@ impl OutlineView {
     }
 
     pub fn select_range(&mut self, id: &ItemId, cx: &mut Context<Self>) {
-        let anchor = self.anchor.clone().unwrap_or_else(|| id.clone());
+        let anchor = self.anchor.get_or_insert_with(|| id.clone()).clone();
         let (Some(a), Some(b)) = (self.row_index(&anchor), self.row_index(id)) else {
             return self.select_only(id, cx);
         };
@@ -1095,10 +998,7 @@ impl OutlineView {
             return;
         }
         if !row.expanded {
-            self.collapsed.remove(&s);
-            self.projection_dirty = true;
-            self.rebuild_projection(cx);
-            cx.notify();
+            self.toggle_expanded(&s, cx);
         } else if let Some(first_child) = self.projection.rows.get(idx + 1).map(|r| r.id.clone()) {
             self.select_only(&first_child, cx);
             self.scroll_to_row(&first_child);
@@ -1111,8 +1011,7 @@ impl OutlineView {
         let row = &self.projection.rows[idx];
         if row.has_children && row.expanded && self.filter.is_none() {
             self.collapsed.insert(s.clone());
-            self.projection_dirty = true;
-            self.rebuild_projection(cx);
+            self.reproject(cx);
             if !self.selection.contains(&s) {
                 self.select_only(&s, cx);
             }
@@ -1145,14 +1044,7 @@ impl OutlineView {
             return;
         }
         match self.project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(&ids, change))) {
-            Ok(()) => {
-                let now = Some(Timestamp::now());
-                for id in &ids {
-                    self.modified.insert(id.clone(), now);
-                }
-                self.projection_dirty = true;
-                self.rebuild_projection(cx);
-            }
+            Ok(()) => self.reproject(cx),
             Err(e) => self.refused(e, cx),
         }
         cx.notify();
@@ -1201,7 +1093,7 @@ impl OutlineView {
         let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
                 let text = input.read(cx).value().to_string();
-                if this.project.read(cx).project().item(&item).is_some() {
+                if this.synopses.get(&item) != Some(&text) && this.project.read(cx).project().item(&item).is_some() {
                     this.project.update(cx, |p, cx| p.save_plain(&item, TextKind::Synopsis, &text, cx));
                 }
             }
@@ -1242,6 +1134,7 @@ impl OutlineView {
         if targets.is_empty() {
             return;
         }
+        let Some(original) = kind.values(self.project.read(cx).project(), &targets) else { return };
         self.scroll_to_row(id);
         let placeholder = match kind {
             EditKind::Title => Some(cx.t("item.untitled")),
@@ -1259,22 +1152,19 @@ impl OutlineView {
             if let Some(p) = placeholder {
                 s = s.placeholder(p);
             }
-            if keywords { s } else { s.default_value(initial.clone()) }
+            s.default_value(initial.clone())
         });
-        let sub = cx.subscribe_in(&input, window, move |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+        let sub = cx.subscribe_in(&input, window, move |this: &mut Self, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } if keywords => this.add_typed_keyword(window, cx),
             InputEvent::PressEnter { .. } => this.commit_edit(true, window, cx),
-            InputEvent::Blur if !keywords && !date => this.commit_edit(false, window, cx),
+            InputEvent::Blur if !keywords && !date && !input.read(cx).focus_handle(cx).is_focused(window) => {
+                this.commit_edit(false, window, cx);
+            }
             InputEvent::Change if date => this.sync_custom_date_month_from_input(cx),
             _ => {}
         });
-        input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            if !keywords {
-                s.select_all(window, cx);
-            }
-        });
-        self.editing = Some(CellEdit::Field { targets, anchor: id.clone(), input, initial, kind, _sub: sub });
+        widgets::focus_all(&input, window, cx);
+        self.editing = Some(CellEdit::Field { targets, anchor: id.clone(), input, initial, original, kind, _sub: sub });
         cx.notify();
     }
 
@@ -1309,8 +1199,7 @@ impl OutlineView {
         match kind {
             EditKind::Title => self.start_title_edit(&next, window, cx),
             EditKind::Target(part) => self.edit_target(&next, part, window, cx),
-            EditKind::CustomText(f) => self.start_custom_text_edit(&next, &f, window, cx),
-            EditKind::CustomNumber(f) => self.start_custom_number_edit(&next, &f, window, cx),
+            EditKind::CustomText(f) | EditKind::CustomNumber(f) => self.start_custom_edit(&next, &f, window, cx),
             EditKind::Keywords | EditKind::CustomDate { .. } => {}
         }
     }
@@ -1322,8 +1211,7 @@ impl OutlineView {
         };
         let all_have = {
             let p = self.project.read(cx).project();
-            !targets.is_empty()
-                && targets.iter().all(|id| p.item(id).is_some_and(|it| it.keywords.iter().any(|k| k == kw_id)))
+            targets.iter().all(|id| p.item(id).is_some_and(|it| it.keywords.iter().any(|k| k == kw_id)))
         };
         let change = if all_have {
             MetaChange::RemoveKeyword(kw_id.to_string())
@@ -1348,50 +1236,17 @@ impl OutlineView {
         cx.notify();
     }
 
-    pub fn start_custom_text_edit(
+    pub fn start_custom_edit(
         &mut self,
         id: &ItemId,
         field_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.start_custom_edit(id, field_id, CustomFieldType::Text, window, cx);
-    }
-
-    pub fn start_custom_number_edit(
-        &mut self,
-        id: &ItemId,
-        field_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.start_custom_edit(id, field_id, CustomFieldType::Number, window, cx);
-    }
-
-    pub fn start_custom_date_edit(
-        &mut self,
-        id: &ItemId,
-        field_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.start_custom_edit(id, field_id, CustomFieldType::Date, window, cx);
-    }
-
-    /// Edits custom field `field_id` of row `id`, when it is a text, number
-    /// or date field of type `t`.
-    fn start_custom_edit(
-        &mut self,
-        id: &ItemId,
-        field_id: &str,
-        t: CustomFieldType,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.commit_edit(false, window, cx);
         let editable = self.batch_non_roots(id, cx);
         let p = self.project.read(cx).project();
-        let Some(field) = p.manifest().custom_field(field_id).filter(|f| f.kind.field_type() == t) else { return };
+        let Some(field) = p.manifest().custom_field(field_id) else { return };
         let value = p.item(id).and_then(|it| it.custom_value(field));
         let (current, day) = match value {
             Some(CustomValue::Text(s)) => (s, None),
@@ -1399,13 +1254,13 @@ impl OutlineView {
             Some(CustomValue::Date(d)) => (timestamp::format_day(d), Some(d)),
             _ => (String::new(), None),
         };
-        let field = field_id.to_string();
-        let kind = match t {
-            CustomFieldType::Text => EditKind::CustomText(field),
-            CustomFieldType::Number => EditKind::CustomNumber(field),
-            _ => {
+        let kind = match field.kind.field_type() {
+            CustomFieldType::Text => EditKind::CustomText(field.id.clone()),
+            CustomFieldType::Number => EditKind::CustomNumber(field.id.clone()),
+            CustomFieldType::Checkbox | CustomFieldType::Choice => return,
+            CustomFieldType::Date => {
                 let shown = day.unwrap_or_else(|| Timestamp::local_day().0);
-                EditKind::CustomDate { field, month: (shown.year(), shown.month()) }
+                EditKind::CustomDate { field: field.id.clone(), month: (shown.year(), shown.month()) }
             }
         };
         self.begin_edit(id, editable, kind, current, window, cx);
@@ -1424,113 +1279,45 @@ impl OutlineView {
     }
 
     pub fn shift_custom_date_month(&mut self, delta: i32, cx: &mut Context<Self>) {
-        if let Some(CellEdit::Field { kind: EditKind::CustomDate { month: (year, month), .. }, .. }) = &mut self.editing {
-            let (y, m) = widgets::shift_month(*year, *month, delta);
-            *year = y;
-            *month = m;
+        if let Some(CellEdit::Field { kind: EditKind::CustomDate { month: (year, month), .. }, .. }) = &mut self.editing
+        {
+            (*year, *month) = widgets::shift_month(*year, *month, delta);
             cx.notify();
         }
     }
 
     pub fn pick_custom_date(&mut self, day: Option<Day>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(CellEdit::Field { kind: EditKind::CustomDate { field, .. }, targets, .. }) = self.editing.take() else {
-            return;
-        };
-        self.set_custom_if_changed(&targets, field, day.map(CustomValue::Date), cx);
-        self.focus.focus(window, cx);
-        cx.notify();
+        let Some((EditKind::CustomDate { .. }, input)) = self.field_editor() else { return };
+        let date = day.map(timestamp::format_day).unwrap_or_default();
+        input.update(cx, |s, cx| s.set_value(date, window, cx));
+        self.commit_edit(true, window, cx);
     }
 
     pub fn commit_edit(&mut self, enter: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.editing.take() {
-            Some(CellEdit::Synopsis { anchor, .. }) => {
+        let focused = match self.editing.take() {
+            Some(CellEdit::Synopsis { anchor, input, .. }) => {
                 self.rebuild_projection(cx);
                 if enter {
                     self.scroll_to_row(&anchor);
                 }
+                input.read(cx).focus_handle(cx).is_focused(window)
             }
-            Some(CellEdit::Field { targets, input, initial, kind, .. }) => {
-                self.commit_field(&targets, kind, &initial, &input.read(cx).value().to_string(), enter, cx);
+            Some(CellEdit::Field { targets, input, initial, original, kind, .. }) => {
+                if let Some(change) = kind.change(&initial, &input.read(cx).value(), enter) {
+                    if kind.values(self.project.read(cx).project(), &targets) == Some(original) {
+                        self.apply_meta_to(&targets, change, cx);
+                    } else {
+                        self.refused(StoreError::Changed, cx);
+                    }
+                }
+                input.read(cx).focus_handle(cx).is_focused(window)
             }
             None => return,
-        }
-        if enter {
+        };
+        if enter || focused {
             self.focus.focus(window, cx);
         }
         cx.notify();
-    }
-
-    fn commit_field(
-        &mut self,
-        targets: &[ItemId],
-        kind: EditKind,
-        initial: &str,
-        raw: &str,
-        enter: bool,
-        cx: &mut Context<Self>,
-    ) {
-        match (&kind, kind.custom()) {
-            (_, Some((field, t))) => {
-                let typed = if t == CustomFieldType::Text { raw } else { raw.trim() };
-                if let Some(value) = widgets::parse_custom_input(t, raw).filter(|_| enter || typed != initial) {
-                    self.set_custom_if_changed(targets, field.to_string(), value, cx);
-                }
-            }
-            (EditKind::Title, _) => {
-                let new = raw.trim();
-                let differs = (enter || new != initial.trim()) && {
-                    let p = self.project.read(cx).project();
-                    targets.iter().any(|id| p.item(id).is_some_and(|it| it.title != new))
-                };
-                if differs {
-                    self.apply_meta_to(targets, MetaChange::Title(new.to_string()), cx);
-                }
-            }
-            (EditKind::Target(part), _) => {
-                let raw = raw.trim();
-                let parsed = if raw.is_empty() { Some(0) } else { widgets::parse_count(raw) };
-                if let Some(n) = parsed.filter(|_| enter || raw != initial) {
-                    let p = self.project.read(cx).project();
-                    let max = (n != 0).then_some(n);
-                    let differs = targets.iter().any(|id| {
-                        let target = p.item(id).and_then(|it| it.target);
-                        target != match part {
-                            TargetPart::Goal => DocumentTarget::new(n, target.and_then(DocumentTarget::max_chars)),
-                            TargetPart::UpperLimit => target.and_then(|t| DocumentTarget::new(t.chars(), max)),
-                        }
-                    });
-                    let change = match part {
-                        TargetPart::Goal => MetaChange::TargetChars(n),
-                        TargetPart::UpperLimit => MetaChange::TargetMax(max),
-                    };
-                    if differs {
-                        self.apply_meta_to(targets, change, cx);
-                    }
-                }
-            }
-            // Keywords are applied as they are added or toggled.
-            _ => {}
-        }
-    }
-
-    /// Sets custom field `field` of `targets` to `value`, unless every one
-    /// already holds it.
-    fn set_custom_if_changed(
-        &mut self,
-        targets: &[ItemId],
-        field: String,
-        value: Option<CustomValue>,
-        cx: &mut Context<Self>,
-    ) {
-        let differs = {
-            let p = self.project.read(cx).project();
-            p.manifest()
-                .custom_field(&field)
-                .is_some_and(|f| targets.iter().any(|id| p.item(id).is_some_and(|it| it.custom_value(f) != value)))
-        };
-        if differs {
-            self.apply_meta_to(targets, MetaChange::Custom { field, value }, cx);
-        }
     }
 
     pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1554,8 +1341,7 @@ impl OutlineView {
         let first_idx = self.projection.rows.iter().position(|r| ids.contains(&r.id));
         match self.project.update(cx, |p, cx| p.command(cx, |s| s.move_to_trash(&ids))) {
             Ok(()) => {
-                self.projection_dirty = true;
-                self.rebuild_projection(cx);
+                self.reproject(cx);
                 self.select_at_or_clear(first_idx, cx);
                 let step = self.project.read(cx).project().next_undo();
                 self.notices.update(cx, |n, cx| n.undoable(cx.t("tree.trashed"), step, cx));
@@ -1569,8 +1355,7 @@ impl OutlineView {
         match self.project.update(cx, |p, cx| p.undo_tree(redo, cx)) {
             None => {}
             Some(Ok(o)) => {
-                self.projection_dirty = true;
-                self.rebuild_projection(cx);
+                self.reproject(cx);
                 if let Some(s) = o.subject.filter(|s| self.row_index(s).is_some()) {
                     self.select_only(&s, cx);
                 }
@@ -1582,14 +1367,10 @@ impl OutlineView {
 
     pub fn remove_from_collection(&mut self, ids: &[ItemId], cx: &mut Context<Self>) {
         let Some(col_id) = self.manual_collection_id(cx) else { return };
-        if ids.is_empty() {
-            return;
-        }
         let first_idx = self.projection.rows.iter().position(|r| ids.contains(&r.id));
         match self.project.update(cx, |p, cx| p.remove_from_collection(&col_id, ids, cx)) {
             Ok(_) => {
-                self.projection_dirty = true;
-                self.rebuild_projection(cx);
+                self.reproject(cx);
                 self.select_at_or_clear(first_idx, cx);
             }
             Err(e) => self.refused(e, cx),
@@ -1617,25 +1398,8 @@ impl OutlineView {
             cx.notify();
             return;
         }
-        let moved = if matches!(self.subject, Subject::Collection(_)) {
-            let Some(col_id) = self.manual_collection_id(cx) else {
-                cx.notify();
-                return;
-            };
-            let current = self.project.read(cx).project().manual_collection_members(&col_id);
-            let order = collections::drop_order(&current, items, |rest| match target {
-                Some((target_id, at)) => {
-                    let pos = rest.iter().position(|id| id == target_id)?;
-                    Some(match at {
-                        DropAt::Before => pos,
-                        DropAt::After | DropAt::Into => pos + 1,
-                    })
-                }
-                None => Some(rest.len()),
-            });
-            self.project
-                .update(cx, |p, cx| p.command(cx, |s| s.place_in_collection(&col_id, items, &order, &[])))
-                .map(|_| ())
+        let moved = if let Some(col_id) = self.manual_collection_id(cx) {
+            self.project.update(cx, |p, cx| p.drop_in_collection(&col_id, target, items, cx))
         } else {
             let place = match target {
                 Some((target_id, at)) => {
@@ -1667,8 +1431,7 @@ impl OutlineView {
         };
         match moved {
             Ok(()) => {
-                self.projection_dirty = true;
-                self.rebuild_projection(cx);
+                self.reproject(cx);
                 let kept: Vec<ItemId> =
                     self.projection.rows.iter().filter(|r| items.contains(&r.id)).map(|r| r.id.clone()).collect();
                 if !kept.is_empty() {
@@ -1703,9 +1466,7 @@ impl OutlineView {
     }
 
     fn row_click(&mut self, id: &ItemId, ev: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
             self.commit_edit(false, window, cx);
-        }
         self.focus.focus(window, cx);
         let m = ev.modifiers();
         if ev.click_count() >= 2 && !m.modified() {
@@ -1722,9 +1483,9 @@ impl OutlineView {
         }
     }
 
-    fn render_header(&self, visible: &[ColumnSpec], c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, visible: &[ColumnSpec], c: &Chrome, cx: &Context<Self>) -> AnyElement {
         let lang = cx.lang();
-        let manifest = self.project.read(cx).project().manifest().clone();
+        let manifest = self.project.read(cx).project().manifest();
         let view_id = cx.entity_id();
         let accent = c.accent;
         let mut row = div()
@@ -1742,14 +1503,13 @@ impl OutlineView {
 
         for spec in visible {
             let col = &spec.column;
-            let key = col_key(col);
+            let key = format!("{col:?}");
             let width = spec.width;
-            let title = column_title(col, &manifest, lang);
+            let title = column_title(col, manifest, lang);
             let sort_icon = self.sort.as_ref().filter(|s| &s.column == col).map(|s| match s.direction {
                 SortDirection::Ascending => IconName::ArrowUp,
                 SortDirection::Descending => IconName::ArrowDown,
             });
-            let right = col.is_right_aligned_for(&manifest.custom_fields);
             let drag_label: SharedString = title.clone().into();
             let col_dbl = col.clone();
             let col_resize = col.clone();
@@ -1772,30 +1532,24 @@ impl OutlineView {
                         this.resize_start_x = Some(ev.position.x.as_f32());
                     }),
                 )
-                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     if ev.click_count() >= 2 {
-                        let def_w = col_dbl.default_width_for(&this.project.read(cx).project().manifest().custom_fields);
-                        this.set_column_width(col_dbl.clone(), def_w, cx);
+                        let def_w =
+                            col_dbl.default_width_for(&this.project.read(cx).project().manifest().custom_fields);
+                        this.set_column_width(col_dbl.clone(), def_w, window, cx);
                     }
                 }))
                 .on_drag(
                     ResizeOutlineColumn { view: view_id, column: col_resize, start_width: width },
-                    |d: &ResizeOutlineColumn, _, _, cx| cx.new(|_| d.clone()),
+                    |_, _, _, cx| cx.new(|_| Empty),
                 );
 
-            let cell = div()
+            let cell = column_box(spec, manifest)
                 .id(SharedString::from(format!("ol-col-{key}")))
                 .role(Role::Button)
                 .aria_label(title.clone())
                 .relative()
-                .w(px(width))
-                .flex_none()
-                .h_full()
-                .px(px(CELL))
-                .flex()
-                .items_center()
-                .when(right, |d| d.justify_end())
                 .gap_1()
                 .cursor_pointer()
                 .hover(|d| d.bg(c.hover).text_color(c.fg))
@@ -1812,7 +1566,6 @@ impl OutlineView {
                 )
                 .drag_over::<DragOutlineColumn>(move |s, _, _, _| s.border_l_2().border_color(accent))
                 .on_drop(cx.listener(move |this, drag: &DragOutlineColumn, _, cx| {
-                    cx.stop_propagation();
                     if drag.view == cx.entity_id() {
                         this.move_column(drag.column.clone(), col_drop.clone(), cx);
                     }
@@ -1824,9 +1577,9 @@ impl OutlineView {
         row.into_any_element()
     }
 
-    fn render_footer(&self, visible: &[ColumnSpec], c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
+    fn render_footer(&self, visible: &[ColumnSpec], c: &Chrome, cx: &Context<Self>) -> AnyElement {
         let lang = cx.lang();
-        let manifest = self.project.read(cx).project().manifest().clone();
+        let manifest = self.project.read(cx).project().manifest();
         let totals = &self.projection.totals;
         let selected_count = self.selection().len();
 
@@ -1845,20 +1598,11 @@ impl OutlineView {
 
         for spec in visible {
             let col = &spec.column;
-            let right = col.is_right_aligned_for(&manifest.custom_fields);
-            let mut cell = div()
-                .w(px(spec.width))
-                .flex_none()
-                .h_full()
-                .px(px(CELL))
-                .flex()
-                .items_center()
-                .when(right, |d| d.justify_end())
-                .overflow_hidden();
+            let mut cell = column_box(spec, manifest).overflow_hidden();
 
             match col {
                 OutlineColumn::Title => {
-                    let count_str = lang.t_args("outline.n_items", &[("n", &i18n::format_int(totals.item_count))]);
+                    let count_str = lang.t_args("tree.n_items", &[("n", &i18n::format_int(totals.item_count))]);
                     cell = cell.gap_3().child(div().flex_none().child(count_str));
                     if selected_count > 1 {
                         let sel_str = lang.t_args("outline.n_selected", &[("n", &i18n::format_int(selected_count))]);
@@ -1870,12 +1614,13 @@ impl OutlineView {
                 }
                 OutlineColumn::Target => {
                     if totals.total_target > 0 {
-                        cell = cell.child(i18n::format_int(totals.total_target));
+                        cell = cell.child(i18n::format_total(totals.total_target));
                     }
                 }
                 OutlineColumn::Progress => {
                     if totals.total_target > 0 {
-                        let status = TargetStatus::progress(totals.total_chars, totals.total_target, None);
+                        let status =
+                            TargetStatus::progress_against_total(totals.total_chars, totals.total_target, None);
                         cell = cell.gap_2().child(meter(status, c)).child(share(status, c));
                     }
                 }
@@ -1893,19 +1638,17 @@ impl OutlineView {
         row.into_any_element()
     }
 
-    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, visible: &[ColumnSpec], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lang = cx.lang();
         let c = chrome(cx);
-        let manifest = self.project.read(cx).project().manifest().clone();
-        let visible = self.laid_out_columns(&manifest);
         let show_synopsis = self.shows_synopses();
         let row_h = self.row_height();
-        let rows: Vec<OutlineRow> = self.projection.rows.get(range).unwrap_or_default().to_vec();
+        let rows = self.projection.rows.get(range.clone()).unwrap_or_default();
         let visible_ids: Vec<ItemId> = rows.iter().map(|r| r.id.clone()).collect();
 
         self.load_synopses_for(&visible_ids, cx);
         if visible.iter().any(|v| v.column == OutlineColumn::Modified) {
-            self.load_modified_for(&visible_ids, cx);
+            self.project.update(cx, |m, cx| m.load_modified(Some(&visible_ids), cx));
         }
 
         let dragging = cx.has_active_drag();
@@ -1913,62 +1656,31 @@ impl OutlineView {
         let weak = cx.entity().downgrade();
         let multi = (self.selection.len() > 1).then(|| self.selection());
         let ctx = RowRenderCtx {
-            visible: &visible,
+            visible,
             show_synopsis,
             row_h,
             dragging,
             can_reorder,
             multi: multi.as_deref(),
-            manifest: &manifest,
+            project: self.project.read(cx).project(),
             weak: &weak,
             c: &c,
             lang,
         };
 
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            if let Some(el) = self.render_row(&row, &ctx, cx) {
-                out.push(el);
-            }
-        }
-        out
+        self.projection
+            .rows
+            .get(range)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|row| self.render_row(row, &ctx, cx))
+            .collect()
     }
 
-    fn render_row(&self, row: &OutlineRow, ctx: &RowRenderCtx<'_>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_row(&self, row: &OutlineRow, ctx: &RowRenderCtx<'_>, cx: &Context<Self>) -> Option<AnyElement> {
         let id = &row.id;
         let selected = self.selection.contains(id);
-        let dragged = match ctx.multi {
-            Some(all) if selected => all.to_vec(),
-            _ => vec![id.clone()],
-        };
-        let snap = {
-            let p = self.project.read(cx).project();
-            let it = p.item(id)?;
-            let drag_label = match dragged.as_slice() {
-                [one] => p.item(one).map(|i| display_title(i, ctx.lang)).unwrap_or_default(),
-                many => ctx.lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
-            };
-            let custom = ctx
-                .manifest
-                .custom_fields
-                .iter()
-                .filter_map(|f| it.custom_value(f).map(|v| (f.id.clone(), v)))
-                .collect();
-            RowSnapshot {
-                title_text: display_title(it, ctx.lang),
-                icon: widgets::item_icon(p, it, row.has_children && row.expanded),
-                title_empty: it.title.trim().is_empty(),
-                kind: it.kind,
-                label_id: it.label.clone(),
-                status_id: it.status.clone(),
-                keyword_ids: it.keywords.clone(),
-                target: it.target,
-                include_in_export: it.include_in_export,
-                created: it.created,
-                custom,
-                drag_label,
-            }
-        };
+        let it = ctx.project.item(id)?;
 
         let drop_at = match &self.drop {
             Some(OutlineDrop::OnRow(t, at)) if ctx.dragging && ctx.can_reorder && t == id => Some(*at),
@@ -1979,7 +1691,7 @@ impl OutlineView {
         let mut row_div = div()
             .id(SharedString::from(format!("ol-row-{id}")))
             .role(Role::TreeItem)
-            .aria_label(snap.title_text.clone())
+            .aria_label(display_title(it, ctx.lang))
             .aria_selected(selected)
             .aria_level(row.depth + 1)
             .when(row.has_children, |d| d.aria_expanded(row.expanded))
@@ -1997,7 +1709,7 @@ impl OutlineView {
 
         let ink = if selected { ctx.c.chosen() } else { ctx.c.clone() };
         for spec in ctx.visible {
-            row_div = row_div.child(self.render_cell(spec, row, &snap, ctx, &ink, cx));
+            row_div = row_div.child(self.render_cell(spec, row, it, ctx, &ink, cx));
         }
 
         if let Some(at @ (DropAt::Before | DropAt::After)) = drop_at {
@@ -2020,15 +1732,18 @@ impl OutlineView {
             );
 
         if !is_editing_this && self.filter.is_none() {
-            row_div = row_div
-                .on_drag(DraggedItems::new(dragged, snap.drag_label), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()));
+            let dragged = match ctx.multi {
+                Some(all) if selected => all.to_vec(),
+                _ => vec![id.clone()],
+            };
+            let drag = DraggedItems::new(dragged, ctx.project, ctx.lang);
+            row_div = row_div.on_drag(drag, |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()));
             if ctx.can_reorder {
                 row_div = row_div
                     .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
                         this.drag_over_row(&id_move, ev.event.position, ev.bounds, cx);
                     }))
                     .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
-                        cx.stop_propagation();
                         match this.drop.clone() {
                             Some(OutlineDrop::OnRow(t, at)) if t == id_drop => {
                                 this.drop_items(Some((&id_drop, at)), &d.items, cx);
@@ -2047,7 +1762,7 @@ impl OutlineView {
         )
     }
 
-    fn synopsis_editor(&self, id: &ItemId, width: f32, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn synopsis_editor(&self, id: &ItemId, width: f32, c: &Chrome, cx: &Context<Self>) -> Option<AnyElement> {
         let CellEdit::Synopsis { anchor, input, .. } = self.editing.as_ref()? else { return None };
         if anchor != id {
             return None;
@@ -2091,52 +1806,46 @@ impl OutlineView {
         &self,
         spec: &ColumnSpec,
         row: &OutlineRow,
-        snap: &RowSnapshot,
+        it: &Item,
         ctx: &RowRenderCtx<'_>,
         c: &Chrome,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let id = &row.id;
         let col = &spec.column;
         let lang = ctx.lang;
-        let manifest = ctx.manifest;
-        let weak = ctx.weak;
-        // A row is two lines where it has a synopsis to show; one without
-        // sets its title alone in the row's middle, with the figures.
+        let manifest = ctx.project.manifest();
         let show_synopsis = ctx.show_synopsis && self.synopses.get(id).is_some_and(|s| !s.trim().is_empty());
-        let title_text = snap.title_text.as_str();
-        let title_empty = snap.title_empty;
-        let kind = snap.kind;
-        let label_id = snap.label_id.as_deref();
-        let status_id = snap.status_id.as_deref();
-        let keyword_ids = snap.keyword_ids.as_slice();
-        let target = snap.target;
-        let include_in_export = snap.include_in_export;
-        let created = snap.created;
-        let right = col.is_right_aligned_for(&manifest.custom_fields);
+        let target = it.target;
         let unset = c.faint;
-        // A folder has no text of its own; its count, and the target and
-        // progress beside it, are those of what it holds.
-        let rolled = kind != ItemKind::Text && row.has_children;
-        let base = div()
-            .w(px(spec.width))
-            .flex_none()
-            .h_full()
-            .px(px(CELL))
-            .flex()
-            .items_center()
-            .when(right, |d| d.justify_end())
+        let (chars, goal) = row.figures(it.kind, target);
+        let base = column_box(spec, manifest)
             .overflow_hidden()
-            // A row with its synopsis is two lines, centred together: the
-            // figures centre on the title's line, the first, and not between
-            // it and the synopsis under it. Synopses show in rows of that
-            // height only.
             .when(show_synopsis && *col != OutlineColumn::Title, |d| {
                 d.self_start().h(px(ROW_HEIGHT_SYNOPSIS - 1.0 - SYNOPSIS_LINE))
             });
-        // A cell that's a menu button gives the button its whole width, so
-        // the button's own inset sets the value on the header's line, where
-        // the cell's would add to it.
+        let choice = |base: Div, button: Button, field: widgets::ChoiceField| {
+            let (weak, id) = (ctx.weak.clone(), id.clone());
+            let button = button.dropdown_menu(move |menu, _, cx| {
+                let Some(view) = weak.upgrade() else { return menu };
+                let view = view.read(cx);
+                let targets = view.targets_for(&id);
+                let (weak, id) = (weak.clone(), id.clone());
+                field.menu(
+                    menu,
+                    view.project.read(cx).project(),
+                    &targets,
+                    move |change, cx| {
+                        let _ = weak.update(cx, |v, cx| v.apply_meta(&id, change, cx));
+                    },
+                    cx,
+                )
+            });
+            base.px_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(button)
+                .into_any_element()
+        };
 
         match col {
             OutlineColumn::Title => {
@@ -2164,11 +1873,14 @@ impl OutlineView {
                 } else {
                     div().w(px(TWIST)).flex_none().into_any_element()
                 };
-                let tone = label_id
+                let tone = it
+                    .label
+                    .as_deref()
                     .and_then(|l| manifest.label(l))
                     .and_then(|l| parse_hex(&l.color))
-                    .map_or(c.muted, |ink| label_tone(ink, c));
-                let icon = Icon::new(snap.icon).size(px(17.0)).flex_none().text_color(tone);
+                    .map_or(c.muted, |ink| c.label(ink));
+                let icon = widgets::item_icon(ctx.project, it, row.has_children && row.expanded);
+                let icon = Icon::new(icon).size(px(17.0)).flex_none().text_color(tone);
                 let editing_title = match &self.editing {
                     Some(CellEdit::Field { kind: EditKind::Title, anchor, input, .. }) if anchor == id => Some(input.clone()),
                     _ => None,
@@ -2187,8 +1899,8 @@ impl OutlineView {
                         .min_w_0()
                         .truncate()
                         .line_height(px(TITLE_LINE))
-                        .text_color(if title_empty { c.muted } else { c.fg })
-                        .child(title_text.to_string())
+                        .text_color(if it.title.trim().is_empty() { c.muted } else { c.fg })
+                        .child(display_title(it, lang))
                         .into_any_element(),
                 };
                 let synopsis_line = show_synopsis.then(|| {
@@ -2247,127 +1959,36 @@ impl OutlineView {
                     .into_any_element()
             }
             OutlineColumn::Label => {
-                let label = label_id.and_then(|l| manifest.label(l));
-                let dot = label.and_then(|l| parse_hex(&l.color)).map(|ink| label_tone(ink, c));
+                let label = it.label.as_deref().and_then(|l| manifest.label(l));
+                let dot = label.and_then(|l| parse_hex(&l.color)).map(|ink| c.label(ink));
                 let text = label.map(|l| l.name.clone()).unwrap_or_else(|| "—".into());
-                let weak_m = weak.clone();
-                let id_m = id.clone();
-                let labels: Vec<(String, String, Option<gpui_kit::Hsla>)> = manifest
-                    .labels
-                    .iter()
-                    .map(|l| (l.id.clone(), l.name.clone(), parse_hex(&l.color)))
-                    .collect();
-                let none_text = lang.t("outline.none");
-                base.px_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        widgets::button(SharedString::from(format!("ol-lbl-{id}")))
-                            .ghost()
-                            .w_full()
-                            .px(px(CELL))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .when_some(dot, |d, col| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(col)))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .ui_body()
-                                            .text_color(if label.is_some() { c.fg } else { unset })
-                                            .child(text),
-                                    ),
-                            )
-                            .dropdown_menu(move |menu, _, cx| {
-                                let Some(v) = weak_m.upgrade() else { return menu };
-                                let targets = v.read(cx).targets_for(&id_m);
-                                let p = v.read(cx).project.read(cx).project();
-                                let shared = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.label.clone()));
-                                let check = widgets::MenuCheck::from_shared(shared.as_ref());
-                                let w_none = weak_m.clone();
-                                let id_none = id_m.clone();
-                                let mut menu = menu.item(
-                                    PopupMenuItem::new(none_text.clone())
-                                        .checked(check == widgets::MenuCheck::Selected(None))
-                                        .on_click(move |_, _, cx| {
-                                            let _ = w_none.update(cx, |v, cx| {
-                                                v.apply_meta(&id_none, MetaChange::Label(None), cx)
-                                            });
-                                        }),
-                                );
-                                for (lid, lname, lcol) in &labels {
-                                    let (w_pick, id_pick, val) = (weak_m.clone(), id_m.clone(), lid.clone());
-                                    let is_checked = check == widgets::MenuCheck::Selected(Some(lid.as_str()));
-                                    let item = PopupMenuItem::new(lname.clone()).dot(*lcol).checked(is_checked);
-                                    menu = menu.item(item.on_click(move |_, _, cx| {
-                                        let _ = w_pick.update(cx, |v, cx| {
-                                            v.apply_meta(&id_pick, MetaChange::Label(Some(val.clone())), cx)
-                                        });
-                                    }));
-                                }
-                                menu
-                            }),
-                    )
-                    .into_any_element()
+                let button = dot_button(format!("ol-lbl-{id}"), dot, text, if label.is_some() { c.fg } else { unset });
+                choice(base, button, widgets::ChoiceField::Label)
             }
             OutlineColumn::Status => {
-                let status = status_id.and_then(|s| manifest.status(s));
-                let rank = status_id.and_then(|s| manifest.statuses.iter().position(|st| st.id == s));
+                let rank = it.status.as_deref().and_then(|s| manifest.statuses.iter().position(|st| st.id == s));
                 let count = manifest.statuses.len();
-                let text = status.map(|s| s.name.clone()).unwrap_or_else(|| "—".into());
-                let weak_m = weak.clone();
-                let id_m = id.clone();
-                let statuses: Vec<(String, String)> =
-                    manifest.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-                let none_text = lang.t("outline.none");
-                base.px_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        widgets::button(SharedString::from(format!("ol-st-{id}")))
-                            .ghost()
-                            .w_full()
-                            .px(px(CELL))
-                            .child(
-                                // A set status by its stage's figure and name, as on the cards.
-                                div().flex_1().min_w_0().flex().child(match rank {
-                                    Some(rank) => widgets::status_pill(c, text, rank, count, px(15.0))
-                                        .gap_1p5()
-                                        .ui_body()
-                                        .min_w_0()
-                                        .truncate(),
-                                    None => div().min_w_0().truncate().ui_body().text_color(unset).child(text),
-                                }),
-                            )
-                            .dropdown_menu(move |menu, _, cx| {
-                                let Some(v) = weak_m.upgrade() else { return menu };
-                                let targets = v.read(cx).targets_for(&id_m);
-                                let p = v.read(cx).project.read(cx).project();
-                                let shared =
-                                    widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.status.clone()));
-                                let w_pick = weak_m.clone();
-                                let id_pick = id_m.clone();
-                                widgets::value_menu(
-                                    menu,
-                                    &none_text,
-                                    &statuses,
-                                    widgets::MenuCheck::from_shared(shared.as_ref()),
-                                    MetaChange::Status,
-                                    move |change, cx| {
-                                        let _ = w_pick.update(cx, |v, cx| v.apply_meta(&id_pick, change, cx));
-                                    },
-                                )
-                            }),
-                    )
-                    .into_any_element()
+                let text = rank.map(|i| manifest.statuses[i].name.clone()).unwrap_or_else(|| "—".into());
+                let button =
+                    widgets::button(SharedString::from(format!("ol-st-{id}"))).ghost().w_full().px(px(CELL)).child(
+                        div().flex_1().min_w_0().flex().child(match rank {
+                            Some(rank) => widgets::status_pill(c, text, rank, count, px(15.0))
+                                .gap_1p5()
+                                .ui_body()
+                                .min_w_0()
+                                .truncate(),
+                            None => div().min_w_0().truncate().ui_body().text_color(unset).child(text),
+                        }),
+                    );
+                choice(base, button, widgets::ChoiceField::Status)
             }
             OutlineColumn::Keywords => {
-                let kws: Vec<(String, gpui_kit::Hsla)> = keyword_ids
+                let kws: Vec<(String, gpui_kit::Hsla)> = it
+                    .keywords
                     .iter()
                     .filter_map(|k| {
                         let kw = manifest.keyword(k)?;
-                        Some((kw.name.clone(), label_tone(parse_hex(&kw.color).unwrap_or(c.accent), c)))
+                        Some((kw.name.clone(), c.label(parse_hex(&kw.color).unwrap_or(c.accent))))
                     })
                     .collect();
                 let extra = kws.len().saturating_sub(MAX_KEYWORDS);
@@ -2405,9 +2026,7 @@ impl OutlineView {
                     }));
                 base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(names).into_any_element()
             }
-            // A folder has no text of its own; it shows what it holds.
             OutlineColumn::Chars => {
-                let chars = if rolled { row.total_chars } else { row.own_chars };
                 base.text_color(c.fg).child(i18n::format_int(chars)).into_any_element()
             }
             OutlineColumn::TotalChars => {
@@ -2436,9 +2055,11 @@ impl OutlineView {
                         .into_any_element(),
                     None => {
                         let id_t = id.clone();
-                        let summed = (target.is_none() && rolled && row.total_target > 0).then_some(row.total_target);
-                        let value = target.and_then(|t| part.value(t)).or(summed);
-                        let label = value.map(i18n::format_int).unwrap_or_else(|| "—".into());
+                        let value = match part {
+                            TargetPart::Goal => goal,
+                            TargetPart::UpperLimit => target.and_then(DocumentTarget::max_chars).map(|n| n as u128),
+                        };
+                        let label = value.map(i18n::format_total).unwrap_or_else(|| "—".into());
                         let key = if part == TargetPart::Goal { "tgt" } else { "limit" };
                         base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
@@ -2457,15 +2078,9 @@ impl OutlineView {
                 }
             }
             OutlineColumn::Progress => {
-                let measured = if rolled {
-                    target.map(|t| (row.total_chars, t.chars(), t.max_chars())).or_else(|| {
-                        (row.total_target > 0).then_some((row.total_chars, row.total_target, None))
-                    })
-                } else {
-                    target.map(|t| (row.own_chars, t.chars(), t.max_chars()))
-                };
-                if let Some((chars, goal, max)) = measured {
-                    let status = TargetStatus::progress(chars, goal, max);
+                if let Some(goal) = goal {
+                    let status =
+                        TargetStatus::progress_against_total(chars, goal, target.and_then(DocumentTarget::max_chars));
                     base.gap_2().child(meter(status, c)).child(share(status, c)).into_any_element()
                 } else {
                     base.child(div().text_color(unset).child("—")).into_any_element()
@@ -2477,7 +2092,7 @@ impl OutlineView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         Checkbox::new(SharedString::from(format!("ol-exp-{id}")))
-                            .checked(include_in_export)
+                            .checked(it.include_in_export)
                             .accessibility_label(lang.t("outline.col.include_in_export"))
                             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                 cx.stop_propagation();
@@ -2486,112 +2101,58 @@ impl OutlineView {
                     )
                     .into_any_element()
             }
-            OutlineColumn::Created => {
-                let text = created.map(|t| lang.format_timestamp(t)).unwrap_or_default();
-                base.child(div().min_w_0().truncate().text_color(c.muted).child(text))
-                    .into_any_element()
-            }
-            OutlineColumn::Modified => {
-                let text = self.modified.get(id).and_then(|t| *t).map(|t| lang.format_timestamp(t)).unwrap_or_default();
-                base.child(div().min_w_0().truncate().text_color(c.muted).child(text))
-                    .into_any_element()
+            OutlineColumn::Created | OutlineColumn::Modified => {
+                let at = if *col == OutlineColumn::Created {
+                    it.created
+                } else {
+                    self.project.read(cx).modified_time(id)
+                };
+                let text = at.map(|t| lang.format_timestamp(t)).unwrap_or_default();
+                base.child(div().min_w_0().truncate().text_color(c.muted).child(text)).into_any_element()
             }
             OutlineColumn::Custom(field_id) => {
                 let Some(field) = manifest.custom_field(field_id) else {
                     return base.into_any_element();
                 };
-                let val = snap.custom.get(field.id.as_str());
+                let val = it.custom_value(field);
                 match &field.kind {
-                    CustomFieldKind::Text => {
-                        let editing = match &self.editing {
-                            Some(CellEdit::Field { kind: EditKind::CustomText(f), anchor, input, .. })
-                                if f == &field.id && anchor == id =>
-                            {
-                                Some(input.clone())
-                            }
-                            _ => None,
-                        };
-                        match editing {
-                            Some(input) => base
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    CustomFieldKind::Text | CustomFieldKind::Number | CustomFieldKind::Date => {
+                        let base = base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                        if let Some(CellEdit::Field {
+                            kind: EditKind::CustomText(f) | EditKind::CustomNumber(f),
+                            anchor,
+                            input,
+                            ..
+                        }) = &self.editing
+                            && f == &field.id
+                            && anchor == id
+                        {
+                            return base
                                 .on_action(widgets::keep_enter_in_field)
                                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-                                .child(div().w_full().child(crate::widgets::input(&input).aria_label(field.name.clone())))
-                                .into_any_element(),
-                            None => {
-                                let (id_c, f_id) = (id.clone(), field.id.clone());
-                                let text = match val {
-                                    Some(CustomValue::Text(s)) => s.clone(),
-                                    _ => "—".into(),
-                                };
-                                base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .child(
-                                        value_button(format!("ol-cf-txt-{}-{id}", field.id).into(), cut(text), c)
-                                            .aria_label(field.name.clone())
-                                            .text_color(if val.is_some() { c.fg } else { unset })
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.start_custom_text_edit(&id_c, &f_id, window, cx);
-                                            })),
-                                    )
-                                    .into_any_element()
-                            }
+                                .child(div().w_full().child(widgets::input(input).aria_label(field.name.clone())))
+                                .into_any_element();
                         }
-                    }
-                    CustomFieldKind::Number => {
-                        let editing = match &self.editing {
-                            Some(CellEdit::Field { kind: EditKind::CustomNumber(f), anchor, input, .. })
-                                if f == &field.id && anchor == id =>
-                            {
-                                Some(input.clone())
-                            }
-                            _ => None,
-                        };
-                        match editing {
-                            Some(input) => base
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_action(widgets::keep_enter_in_field)
-                                .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-                                .child(div().w_full().child(crate::widgets::input(&input).aria_label(field.name.clone())))
-                                .into_any_element(),
-                            None => {
-                                let (id_c, f_id) = (id.clone(), field.id.clone());
-                                let text = match val {
-                                    Some(CustomValue::Number(n)) => n.format_grouped(),
-                                    _ => "—".into(),
-                                };
-                                base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .child(
-                                        value_button(format!("ol-cf-num-{}-{id}", field.id).into(), div().child(text), c)
-                                            .aria_label(field.name.clone())
-                                            .justify_end()
-                                            .text_color(if val.is_some() { c.fg } else { unset })
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.start_custom_number_edit(&id_c, &f_id, window, cx);
-                                            })),
-                                    )
-                                    .into_any_element()
-                            }
-                        }
-                    }
-                    CustomFieldKind::Date => {
                         let (id_c, f_id) = (id.clone(), field.id.clone());
-                        let text = match val {
-                            Some(CustomValue::Date(d)) => timestamp::format_day(*d),
-                            _ => "—".into(),
+                        let kind = field.kind.field_type();
+                        let set = val.is_some();
+                        let value = match val {
+                            Some(CustomValue::Text(s)) => cut(s),
+                            Some(CustomValue::Number(n)) => div().child(n.format_grouped()),
+                            Some(CustomValue::Date(d)) => cut(timestamp::format_day(d)),
+                            _ => cut("—".into()),
                         };
-                        base.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                value_button(format!("ol-cf-date-{}-{id}", field.id).into(), cut(text), c)
-                                    .aria_label(field.name.clone())
-                                    .text_color(if val.is_some() { c.fg } else { unset })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.start_custom_date_edit(&id_c, &f_id, window, cx);
-                                    })),
-                            )
-                            .into_any_element()
+                        base.child(
+                            value_button(format!("ol-cf-{}-{id}", field.id).into(), value, c)
+                                .aria_label(field.name.clone())
+                                .when(kind == CustomFieldType::Number, |d| d.justify_end())
+                                .text_color(if set { c.fg } else { unset })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.start_custom_edit(&id_c, &f_id, window, cx);
+                                })),
+                        )
+                        .into_any_element()
                     }
                     CustomFieldKind::Checkbox => {
                         let checked = matches!(val, Some(CustomValue::Checkbox(true)));
@@ -2616,105 +2177,33 @@ impl OutlineView {
                             )
                             .into_any_element()
                     }
-                    CustomFieldKind::Choice(options) => {
-                        let chosen = match val {
+                    CustomFieldKind::Choice(_) => {
+                        let chosen = match &val {
                             Some(CustomValue::Choice(opt_id)) => field.option(opt_id),
                             _ => None,
                         };
-                        let dot = chosen.and_then(|o| parse_hex(o.color.as_deref()?)).map(|ink| label_tone(ink, c));
+                        let dot = chosen.and_then(|o| parse_hex(o.color.as_deref()?)).map(|ink| c.label(ink));
                         let text = chosen.map(|o| o.name.clone()).unwrap_or_else(|| "—".into());
-                        let weak_m = weak.clone();
-                        let id_m = id.clone();
-                        let f_id = field.id.clone();
-                        let opts: Vec<(String, String, Option<gpui_kit::Hsla>)> = options
-                            .iter()
-                            .map(|o| (o.id.clone(), o.name.clone(), o.color.as_deref().and_then(parse_hex)))
-                            .collect();
-                        let none_text = lang.t("outline.none");
-                        base.px_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                widgets::button(SharedString::from(format!("ol-cf-ch-{}-{id}", field.id)))
-                                    .ghost()
-                                    .w_full()
-                                    .px(px(CELL))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .when_some(dot, |d, col| {
-                                                d.child(div().size(px(8.0)).flex_none().rounded_full().bg(col))
-                                            })
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .ui_body()
-                                                    .text_color(if chosen.is_some() { c.fg } else { unset })
-                                                    .child(text),
-                                            ),
-                                    )
-                                    .dropdown_menu(move |menu, _, cx| {
-                                        let Some(v) = weak_m.upgrade() else { return menu };
-                                        let targets = v.read(cx).targets_for(&id_m);
-                                        let p = v.read(cx).project.read(cx).project();
-                                        let shared = p.manifest().custom_field(&f_id).and_then(|f| {
-                                            widgets::common_value(&targets, |t| {
-                                                match p.item(t).and_then(|i| i.custom_value(f)) {
-                                                    Some(CustomValue::Choice(opt)) => Some(opt),
-                                                    _ => None,
-                                                }
-                                            })
-                                        });
-                                        let w_pick = weak_m.clone();
-                                        let id_pick = id_m.clone();
-                                        let f_pick = f_id.clone();
-                                        widgets::choice_menu(
-                                            menu,
-                                            &none_text,
-                                            &opts,
-                                            widgets::MenuCheck::from_shared(shared.as_ref()),
-                                            move |opt_id, cx| {
-                                                let _ = w_pick.update(cx, |v, cx| {
-                                                    v.apply_meta(
-                                                        &id_pick,
-                                                        MetaChange::Custom {
-                                                            field: f_pick.clone(),
-                                                            value: opt_id.map(CustomValue::Choice),
-                                                        },
-                                                        cx,
-                                                    )
-                                                });
-                                            },
-                                        )
-                                    }),
-                            )
-                            .into_any_element()
+                        let button = dot_button(
+                            format!("ol-cf-ch-{}-{id}", field.id),
+                            dot,
+                            text,
+                            if chosen.is_some() { c.fg } else { unset },
+                        );
+                        choice(base, button, widgets::ChoiceField::Custom(field.id.clone()))
                     }
                 }
             }
         }
     }
 
-    fn render_keywords_popover(&self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_keywords_popover(&self, c: &Chrome, cx: &Context<Self>) -> Option<AnyElement> {
         let Some(CellEdit::Field { kind: EditKind::Keywords, targets, anchor, input, .. }) = &self.editing else {
             return None;
         };
         let lang = cx.lang();
         let p = self.project.read(cx).project();
-        let manifest = p.manifest().clone();
-        let heading = if targets.len() > 1 {
-            format!(
-                "{} ({})",
-                lang.t("outline.edit_keywords"),
-                lang.t_args("outline.n_selected", &[("n", &i18n::format_int(targets.len()))])
-            )
-        } else {
-            let title = p.item(anchor).map(|it| display_title(it, lang)).unwrap_or_default();
-            format!("{} — {title}", lang.t("outline.edit_keywords"))
-        };
+        let manifest = p.manifest();
 
         let mut list = widgets::dialog_body("outline-kw-list").px(px(8.0)).py(px(8.0));
         if manifest.keywords.is_empty() {
@@ -2725,7 +2214,7 @@ impl OutlineView {
                     .iter()
                     .filter(|id| p.item(id).is_some_and(|it| it.keywords.iter().any(|k| k == &kw.id)))
                     .count();
-                let all_have = !targets.is_empty() && have == targets.len();
+                let all_have = have == targets.len();
                 let mixed = have > 0 && have < targets.len();
                 let color = parse_hex(&kw.color).unwrap_or(c.accent);
                 let kw_id = kw.id.clone();
@@ -2762,7 +2251,7 @@ impl OutlineView {
                                 .justify_center()
                                 .children(mark),
                         )
-                        .child(widgets::keyword_mark(label_tone(color, c), px(8.0)))
+                        .child(widgets::keyword_mark(c.label(color), px(8.0)))
                         .child(div().flex_1().min_w_0().truncate().child(kw.name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_keyword_in_editor(&kw_id, cx);
@@ -2771,41 +2260,17 @@ impl OutlineView {
             }
         }
 
-        let close = widgets::close_button(
-            "ol-kw-close",
-            cx,
-            cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
-        );
-        let panel = widgets::dialog("outline-keywords-popover", heading.clone(), POPOVER, c)
-            .max_h(px(420.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_action(widgets::keep_enter_in_field)
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-            .child(widgets::header(c, heading, close, cx))
-            .child(list)
-            .child(
+        let title = lang.t("outline.edit_keywords");
+        Some(self.edit_popover("outline-keywords-popover", title, (targets, anchor), c, cx, |panel| {
+            panel.max_h(px(420.0)).child(list).child(
                 div()
                     .flex_none()
                     .p(px(CELL))
                     .border_t_1()
                     .border_color(c.border_faint)
                     .child(widgets::input(input).aria_label(lang.t("outline.add_keyword"))),
-            );
-
-        let weak = cx.entity().downgrade();
-        Some(
-            widgets::modal(
-                "outline-kw-backdrop",
-                56.0,
-                true,
-                false,
-                move |_, window, cx| {
-                    let _ = weak.update(cx, |v, cx| v.cancel_edit(window, cx));
-                },
-                panel,
             )
-            .into_any_element(),
-        )
+        }))
     }
 
     fn render_date_popover(&self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2818,16 +2283,6 @@ impl OutlineView {
         let lang = cx.lang();
         let p = self.project.read(cx).project();
         let cf = p.manifest().custom_field(field)?;
-        let heading = if targets.len() > 1 {
-            format!(
-                "{} ({})",
-                cf.name,
-                lang.t_args("outline.n_selected", &[("n", &i18n::format_int(targets.len()))])
-            )
-        } else {
-            let title = p.item(anchor).map(|it| display_title(it, lang)).unwrap_or_default();
-            format!("{} — {title}", cf.name)
-        };
         let selected_day = widgets::common_value(targets, |t| match p.item(t).and_then(|it| it.custom_value(cf)) {
             Some(CustomValue::Date(d)) => Some(d),
             _ => None,
@@ -2857,41 +2312,84 @@ impl OutlineView {
                 let _ = weak_clear.update(cx, |v, cx| v.pick_custom_date(None, window, cx));
             },
         );
-        let close = widgets::close_button(
-            "ol-date-close",
-            cx,
-            cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
-        );
-        let panel = widgets::dialog("outline-date-popover", heading.clone(), POPOVER, c)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_action(widgets::keep_enter_in_field)
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
-            .child(widgets::header(c, heading, close, cx))
-            .child(
+        let name = cf.name.clone();
+        Some(self.edit_popover("outline-date-popover", name.clone(), (targets, anchor), c, cx, |panel| {
+            panel.child(
                 div()
                     .p(px(CELL))
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(widgets::input(input).aria_label(cf.name.clone()))
+                    .child(widgets::input(input).aria_label(name))
                     .child(calendar),
-            );
-
-        let weak = cx.entity().downgrade();
-        Some(
-            widgets::modal(
-                "outline-date-backdrop",
-                56.0,
-                true,
-                false,
-                move |_, window, cx| {
-                    let _ = weak.update(cx, |v, cx| v.cancel_edit(window, cx));
-                },
-                panel,
             )
-            .into_any_element(),
-        )
+        }))
     }
+
+    fn edit_popover(
+        &self,
+        id: &'static str,
+        name: String,
+        (targets, anchor): (&[ItemId], &ItemId),
+        c: &Chrome,
+        cx: &Context<Self>,
+        fill: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+    ) -> AnyElement {
+        let lang = cx.lang();
+        let heading = if targets.len() > 1 {
+            let count = lang.t_args("outline.n_selected", &[("n", &i18n::format_int(targets.len()))]);
+            format!("{name} ({count})")
+        } else {
+            let title =
+                self.project.read(cx).project().item(anchor).map(|it| display_title(it, lang)).unwrap_or_default();
+            format!("{name} — {title}")
+        };
+        let close = widgets::close_button(
+            "outline-edit-close",
+            cx,
+            cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
+        );
+        let panel = widgets::dialog(id, heading.clone(), POPOVER, c)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_action(widgets::keep_enter_in_field)
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_edit(window, cx)))
+            .child(widgets::header(c, heading, close, cx));
+        let weak = cx.weak_entity();
+        widgets::modal(
+            "outline-edit-backdrop",
+            56.0,
+            false,
+            move |_, window, cx| {
+                let _ = weak.update(cx, |v, cx| v.cancel_edit(window, cx));
+            },
+            fill(panel),
+        )
+        .into_any_element()
+    }
+}
+
+fn column_box(spec: &ColumnSpec, manifest: &Manifest) -> Div {
+    div()
+        .w(px(spec.width))
+        .flex_none()
+        .h_full()
+        .px(px(CELL))
+        .flex()
+        .items_center()
+        .when(spec.column.is_right_aligned_for(&manifest.custom_fields), |d| d.justify_end())
+}
+
+fn dot_button(id: String, dot: Option<Hsla>, text: String, ink: Hsla) -> Button {
+    widgets::button(SharedString::from(id)).ghost().w_full().px(px(CELL)).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .when_some(dot, |d, col| d.child(div().size(px(8.0)).flex_none().rounded_full().bg(col)))
+            .child(div().min_w_0().truncate().ui_body().text_color(ink).child(text)),
+    )
 }
 
 fn value_button(id: SharedString, value: Div, c: &Chrome) -> Stateful<Div> {
@@ -2947,9 +2445,6 @@ fn row_context_menu(
     if p.item(id).is_none() {
         return menu;
     }
-    let manifest = p.manifest().clone();
-    let label_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.label.clone()));
-    let status_now = widgets::common_value(&targets, |t| p.item(t).and_then(|i| i.status.clone()));
     let any_target = targets.iter().any(|t| p.item(t).is_some_and(|i| i.target.is_some()));
 
     let (id_open, id_other, id_rename, id_kw, id_clear) =
@@ -2960,7 +2455,7 @@ fn row_context_menu(
             move |_, _, cx| cx.emit(OutlineEvent::OpenItem(id_open.clone())),
         )))
         .item(
-            PopupMenuItem::new(lang.t("outline.open_other_pane"))
+            PopupMenuItem::new(lang.t("cards.open_other_pane"))
                 .on_click(act(view, move |_, _, cx| cx.emit(OutlineEvent::OpenInOther(id_other.clone())))),
         );
 
@@ -2993,30 +2488,7 @@ fn row_context_menu(
     let pick = move |change: MetaChange, cx: &mut App| {
         let _ = view_meta.update(cx, |v, cx| v.apply_meta(&anchor_meta, change, cx));
     };
-    let none = lang.t("outline.none");
-    let (pick1, none1) = (pick.clone(), none.clone());
-    let labels: Vec<_> = manifest.labels.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
-    menu = menu.submenu(column_title(&OutlineColumn::Label, &manifest, lang), window, cx, move |m, _, _| {
-        widgets::value_menu(
-            m,
-            &none1,
-            &labels,
-            widgets::MenuCheck::from_shared(label_now.as_ref()),
-            MetaChange::Label,
-            pick1.clone(),
-        )
-    });
-    let statuses: Vec<_> = manifest.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-    menu = menu.submenu(column_title(&OutlineColumn::Status, &manifest, lang), window, cx, move |m, _, _| {
-        widgets::value_menu(
-            m,
-            &none,
-            &statuses,
-            widgets::MenuCheck::from_shared(status_now.as_ref()),
-            MetaChange::Status,
-            pick.clone(),
-        )
-    });
+    menu = widgets::label_status_menus(menu, &project, &targets, pick, window, cx);
     menu = menu.item(
         PopupMenuItem::new(lang.t("outline.edit_keywords"))
             .on_click(act(view, move |v, w, cx| v.start_keywords_edit(&id_kw, w, cx))),
@@ -3036,15 +2508,14 @@ fn row_context_menu(
         );
     }
 
-    let ids_trash = targets;
     menu.separator().item(
         widgets::menu_item(lang.t("cmd.outline_trash"), "ruqoku::OutlineTrash", cx)
-            .on_click(act(view, move |v, _, cx| v.trash(&ids_trash, cx))),
+            .on_click(act(view, move |v, _, cx| v.trash(&targets, cx))),
     )
 }
 
 impl Render for OutlineView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.rebuild_projection(cx);
         if self.scroll.0.borrow().base_handle.bounds().size.height.as_f32() > 0.0
             && let Some(y) = self.pending_scroll.take()
@@ -3054,7 +2525,7 @@ impl Render for OutlineView {
 
         let lang = cx.lang();
         let c = chrome(cx);
-        let visible = self.laid_out_columns(self.project.read(cx).project().manifest());
+        let visible = self.laid_out_columns(window, cx);
         let total_width = visible.iter().map(|s| s.width).sum::<f32>().max(1.0);
         let row_count = self.projection.rows.len();
 
@@ -3094,7 +2565,7 @@ impl Render for OutlineView {
         let mut list = uniform_list(
             "outline-rows",
             row_count,
-            cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
+            cx.processor(move |this, range: Range<usize>, _, cx| this.render_rows(range, &visible, cx)),
         )
         .track_scroll(&self.scroll)
         .size_full();
@@ -3157,7 +2628,6 @@ impl Render for OutlineView {
                     }
                 }))
                 .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
-                    cx.stop_propagation();
                     match this.drop.clone() {
                         Some(OutlineDrop::ListEnd) => this.drop_items(None, &d.items, cx),
                         Some(OutlineDrop::OnRow(t, at)) => this.drop_items(Some((&t, at)), &d.items, cx),
@@ -3172,20 +2642,14 @@ impl Render for OutlineView {
             .h_full()
             .flex()
             .flex_col()
-            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ResizeOutlineColumn>, _, cx| {
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ResizeOutlineColumn>, window, cx| {
                 let drag = ev.drag(cx);
                 if drag.view != cx.entity_id() {
                     return;
                 }
                 let start_x = *this.resize_start_x.get_or_insert(ev.event.position.x.as_f32());
                 let delta = ev.event.position.x.as_f32() - start_x;
-                this.set_column_width(drag.column.clone(), (drag.start_width + delta).round(), cx);
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| {
-                this.resize_start_x = None;
-            }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| {
-                this.resize_start_x = None;
+                this.set_column_width(drag.column.clone(), (drag.start_width + delta).round(), window, cx);
             }))
             .child(header)
             .child(rows_and_totals);
@@ -3230,21 +2694,15 @@ impl Render for OutlineView {
             .flex_col()
             .bg(c.bg)
             .child({
-                let (width, view) = (self.width.clone(), cx.entity_id());
-                canvas(
-                    move |bounds, window, _| {
-                        let w = bounds.size.width.as_f32();
-                        if (w - width.get()).abs() >= 1.0 {
-                            width.set(w);
-                            // Measured mid-draw: the header and footer were
-                            // already laid out with the old width.
-                            window.on_next_frame(move |_, cx| cx.notify(view));
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0()
+                let width = self.width.clone();
+                widgets::measure(cx.entity_id(), move |bounds, _| {
+                    let w = bounds.size.width.as_f32();
+                    if (w - width.get()).abs() < 1.0 {
+                        return false;
+                    }
+                    width.set(w);
+                    true
+                })
             })
             .children(sorted_banner)
             .child(

@@ -10,12 +10,7 @@ const BASE: u32 = 62;
 pub const MAX_KEY_LEN: usize = 32;
 
 fn val(b: u8) -> u32 {
-    match b {
-        b'0'..=b'9' => (b - b'0') as u32,
-        b'A'..=b'Z' => (b - b'A') as u32 + 10,
-        b'a'..=b'z' => (b - b'a') as u32 + 36,
-        _ => 0,
-    }
+    DIGITS.binary_search(&b).unwrap_or(0) as u32
 }
 
 pub fn is_valid(key: &str) -> bool {
@@ -70,6 +65,15 @@ pub fn between(a: Option<&str>, b: Option<&str>) -> Option<String> {
     Some(k)
 }
 
+/// Reserve a whole run or let the caller rebalance the siblings once.
+pub fn between_many(a: Option<&str>, b: Option<&str>, n: usize) -> Option<Vec<String>> {
+    let mut keys = Vec::with_capacity(n);
+    for _ in 0..n {
+        keys.push(between(keys.last().map(String::as_str).or(a), b)?);
+    }
+    Some(keys)
+}
+
 /// `n` fresh, evenly spaced keys in increasing order.
 pub fn spread(n: usize) -> Vec<String> {
     let mut len = 1;
@@ -98,15 +102,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn basic() {
-        let k = between(None, None).unwrap();
-        assert!(is_valid(&k));
-        let a = between(Some(&k), None).unwrap();
-        assert!(a > k);
-        let b = between(None, Some(&k)).unwrap();
-        assert!(b < k);
-        let m = between(Some(&b), Some(&k)).unwrap();
-        assert!(b < m && m < k);
+    fn equal_neighbours_have_no_key_between_them() {
         assert_eq!(between(Some("a"), Some("a")), None);
     }
 

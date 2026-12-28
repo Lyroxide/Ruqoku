@@ -107,11 +107,7 @@ pub(super) fn hits_tick(at: (f32, f32), x: f32, room: Room) -> bool {
 }
 
 fn short(text: &str) -> String {
-    let text = text.trim();
-    match text.char_indices().nth(LONGEST) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_string(),
-    }
+    ruqoku_core::text::ellipsize(text.trim(), LONGEST)
 }
 
 fn half_width(text: &str) -> f32 {

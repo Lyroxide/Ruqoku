@@ -1,7 +1,6 @@
 //! Settings ▸ General ▸ About and Team: the app, its version and the check
 //! for a newer one, where its source and licences are, and who makes it.
 
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::img;
 
 use ruqoku_core::timestamp::Timestamp;
@@ -10,25 +9,13 @@ use ruqoku_core::web::FetchError;
 
 use super::*;
 use crate::updates::UpdateCheck;
-use crate::widgets::Named;
 use crate::web_view::follow_link;
-
-/// Someone who makes Ruqoku.
-struct Member {
-    name: &'static str,
-    /// The catalogue key of what they do.
-    role: &'static str,
-    profile: &'static str,
-}
-
-const TEAM: &[Member] =
-    &[Member { name: "Lyroxide", role: "about.role_author", profile: "https://github.com/Lyroxide" }];
+use crate::widgets::Named;
 
 /// How tall the seal stands beside the app's name. It is twice as tall as
 /// it is wide.
 const SEAL_H: f32 = 72.0;
 
-/// A team member's monogram.
 const MONOGRAM: f32 = 40.0;
 
 /// Why a check found nothing, in the writer's words.
@@ -92,7 +79,6 @@ impl SettingsPage {
         div().ui_small().text_color(c.muted).child(text).into_any_element()
     }
 
-    /// The seal, the app's name, what it is for, and its version.
     fn about_header(c: &Chrome, lang: Lang, cx: &App) -> AnyElement {
         div()
             .debug_selector(|| "about-header".into())
@@ -180,10 +166,7 @@ impl SettingsPage {
                 terms: terms_of(&["settings.about", "app.tagline"]),
                 element: Self::about_header(c, lang, cx).into(),
             },
-            Entry {
-                terms: terms_of(&["about.updates", "about.check"]),
-                element: Self::updates_row(c, cx),
-            },
+            Entry { terms: terms_of(&["about.updates", "about.check"]), element: Self::updates_row(c, cx) },
             Entry {
                 terms: terms_of(&["about.release_notes"]),
                 element: Self::row_full(
@@ -225,61 +208,51 @@ impl SettingsPage {
                 ),
             },
         ];
-        let on_accent = cx.theme().primary_foreground;
-        let mut team: Vec<Entry> = TEAM
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                let initial = m.name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
-                let monogram = div()
-                        .size(px(MONOGRAM))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(c.primary)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .ui_title()
-                        .text_color(on_accent)
-                .child(initial);
-                let who = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(monogram)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().ui_body().child(m.name))
-                            .child(div().ui_small().text_color(c.muted).child(lang.t(m.role))),
-                    );
-                let mut terms = terms_of(&["settings.team", m.role]);
-                terms.push(m.name.to_string());
-                let id = format!("team-{i}");
-                Entry {
-                    terms,
-                    element: div()
-                        .id(SharedString::from(id.clone()))
-                        .role(Role::Group)
-                        .aria_label(m.name)
-                        .min_h(px(Self::ROW_H))
-                        .px(px(GUTTER))
-                        .py_3()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_6()
-                        .child(who)
-                        .child(Self::link_button(&format!("{id}-profile"), lang.t("about.profile"), m.profile.into()))
-                        .into_any_element()
-                        .into(),
-                }
-            })
-            .collect();
+        let name = "Lyroxide";
+        let monogram = div()
+            .size(px(MONOGRAM))
+            .flex_none()
+            .rounded_full()
+            .bg(c.primary)
+            .flex()
+            .items_center()
+            .justify_center()
+            .ui_title()
+            .text_color(c.on_primary)
+            .child("L");
+        let who = div().flex_1().min_w_0().flex().items_center().gap_3().child(monogram).child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().ui_body().child(name))
+                .child(div().ui_small().text_color(c.muted).child(lang.t("about.role_author"))),
+        );
+        let mut terms = terms_of(&["about.role_author"]);
+        terms.push(name.to_owned());
+        let author = Entry {
+            terms,
+            element: div()
+                .id("team-0")
+                .role(Role::Group)
+                .aria_label(name)
+                .min_h(px(Self::ROW_H))
+                .px(px(GUTTER))
+                .py_3()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_6()
+                .child(who)
+                .child(Self::link_button(
+                    "team-0-profile",
+                    lang.t("about.profile"),
+                    "https://github.com/Lyroxide".into(),
+                ))
+                .into_any_element()
+                .into(),
+        };
+        let mut team = vec![author];
         team.push(Entry {
             terms: terms_of(&["about.contributors"]),
             element: Self::row_full(
@@ -295,7 +268,7 @@ impl SettingsPage {
 
     /// Settings ▸ General, scrolled to About.
     pub fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(Category::General, window, cx);
+        self.set_category(Category::General, window, cx);
         self.reveal = Some("settings.about");
     }
 }

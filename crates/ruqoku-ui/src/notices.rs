@@ -29,7 +29,9 @@ pub struct Jump {
 pub enum NoticeKind {
     Done,
     Information,
+    SkippedReplacement,
     Error,
+    Conflict,
 }
 
 pub struct Notice {
@@ -232,6 +234,7 @@ impl Notices {
             if matches!(n.action, Some(NoticeAction::UndoTree(of)) if Some(of) != step) {
                 n.action = None;
                 if std::mem::take(&mut n.had_keys_last_frame) {
+                    n.linger = (!self.hovered && !n.sticky).then(|| Self::linger(n.id, cx));
                     cx.emit(NoticeEvent::KeysLeft);
                 }
                 cx.notify();
@@ -242,6 +245,22 @@ impl Notices {
     /// An error, shown until dismissed.
     pub fn error(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.post_with(text.into(), Vec::new(), NoticeKind::Error, true, None, cx);
+    }
+
+    pub(crate) fn conflict(&mut self, text: String, sticky: bool, cx: &mut Context<Self>) {
+        self.clear_conflict(cx);
+        self.post_with(text, Vec::new(), NoticeKind::Conflict, sticky, None, cx);
+    }
+
+    pub(crate) fn clear_conflict(&mut self, cx: &mut Context<Self>) {
+        self.remove(|n| n.kind == NoticeKind::Conflict, cx);
+    }
+
+    pub(crate) fn skipped_replacements(&mut self, reasons: impl Iterator<Item = String>, cx: &mut Context<Self>) {
+        self.remove(|n| n.kind == NoticeKind::SkippedReplacement, cx);
+        for reason in reasons {
+            self.post_with(reason, Vec::new(), NoticeKind::SkippedReplacement, true, None, cx);
+        }
     }
 
     pub fn post_with(
@@ -346,7 +365,7 @@ impl Notices {
 
     fn card(&self, n: &Notice, ink: &Ink, c: &Chrome, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = n.id;
-        let error = n.kind == NoticeKind::Error;
+        let error = matches!(n.kind, NoticeKind::Error | NoticeKind::Conflict);
         let style = |ink: Hsla, cx: &App| {
             ButtonCustomVariant::new(cx).foreground(ink).hover(ink.opacity(0.14)).active(ink.opacity(0.24))
         };
@@ -354,8 +373,8 @@ impl Notices {
         let words = widgets::announce(words, if error { Live::Assertive } else { Live::Polite });
         let icon = Icon::from(match n.kind {
             NoticeKind::Done => AssetIcon::Check,
-            NoticeKind::Information => AssetIcon::Info,
-            NoticeKind::Error => AssetIcon::TriangleAlert,
+            NoticeKind::Information | NoticeKind::SkippedReplacement => AssetIcon::Info,
+            NoticeKind::Error | NoticeKind::Conflict => AssetIcon::TriangleAlert,
         });
         let show = cx.t("notice.show");
         let detail = n.detail.iter().enumerate().map(|(k, (text, jump))| {

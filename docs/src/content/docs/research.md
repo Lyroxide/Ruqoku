@@ -55,7 +55,7 @@ Open an image item to show the picture in the pane. The controls are on the tool
 | **Fit** | Fits the whole picture in the pane, never larger than its actual size. **Ctrl+0** does the same. |
 | **Actual size** | Shows one pixel of the picture on one pixel of the screen. |
 | **Rotate image left**, **Rotate image right** | Turns the picture a quarter turn. |
-| **Open in system viewer** | Opens the picture's file in your usual picture app. |
+| **Open in system viewer** | Opens the picture in your usual app. For safety, the file name must have a supported picture extension. |
 
 Press **Ctrl++** and **Ctrl+-** to zoom in and out, or turn the mouse wheel to zoom around the pointer. Drag the picture to move it.
 
@@ -66,6 +66,8 @@ A very large picture is shown reduced. A bar above it says **Shown reduced from*
 The band shows the picture's format, its size and the zoom. If the item has a synopsis, its title and synopsis stand under the picture. In the inspector, the picture appears above the synopsis. In Cards, the card shows a small copy.
 
 ### Find a linked picture that moved
+
+On Windows, Ruqoku doesn't open a network share or device path just because a project contains a link to it. Use **Locate…** to choose a picture you trust. This lets Ruqoku read that file until you close the project. To avoid choosing it again, import a copy instead.
 
 When a linked file is missing, the pane says **This picture cannot be shown**, gives the reason and offers **Locate…**. If you put the file back in its old place, click **Read again**.
 
@@ -94,12 +96,14 @@ You can also drop PDF files on the tree or a pane, or copy files in your file ma
 
 Open the PDF in a [second pane](../panes/) to keep your draft in view. Pages fit the width of the pane and scroll from top to bottom.
 
-- Click the arrows on the toolbar or press **Page Up** or **Page Down** to change pages. To jump, type a page number between the arrows and press **Enter**. The first page of the file is page 1, even if the printed numbers start later.
+- Click the arrows on the toolbar or press **Page Up** or **Page Down** to change pages. To jump, type a page number (such as **3** or **３**) between the arrows and press **Enter**. The first page of the file is page 1, even if the printed numbers start later.
 - Use **Ctrl++** and **Ctrl+-** to zoom. **Fit width** or **Ctrl+0** resets the zoom. Each pane has its own page and zoom while it's open.
 - Drag over text and press **Ctrl+C** to copy it. Press **Ctrl+F**, or click **Find** on the toolbar, to find a passage. A two-tone outline marks the current match. Press **Enter** or **F3** to go forward and **Shift+Enter** or **Shift+F3** to go back. **Esc** closes Find.
 - Record a page number and a quotation in an inspector memo. **Open in system viewer** opens the project copy in your usual PDF app.
 
-Find and copy use the text stored in the PDF. If **取材** ends one line or vertical column and **旅行** starts the next, search for **取材旅行**. Ruqoku joins wrapped lines on the same page, keeping a space between English words. On complex pages the order and spacing can differ from the printed page.
+Double-click a word to select it, then drag to select more words. Find and copy use the text stored in the PDF. If a page’s text can’t be read, Ruqoku skips that page and keeps the others. If **取材** ends one line or vertical column and **旅行** starts the next, search for **取材旅行**. Ruqoku joins wrapped lines on the same page, keeping a space between English words. On complex pages the order and spacing can differ from the printed page.
+
+If copied text looks wrong, check the PDF’s replacement text (`ActualText`). Ruqoku reads it as PDFDocEncoding unless a byte-order mark identifies UTF-8 or UTF-16BE.
 
 If a PDF can't be shown, the pane says why and offers **Read again**.
 
@@ -121,13 +125,14 @@ You can also copy one or more addresses, one to a line, click the tree and press
 
 ### What a saved copy keeps
 
-Ruqoku reads the page in reader mode. It keeps the title and the main text, with its links and the pictures in it. Menus, sidebars, scripts, forms and hidden parts are dropped.
+Ruqoku reads the page in reader mode. It keeps the title, main text, links and pictures, including lists, quotations, tables, superscripts and subscripts. It drops menus, sidebars, scripts, form controls and hidden parts, but keeps prose inside forms.
 
 A capture has these limits:
 
 | Limit | What happens past it |
 |---|---|
-| 15 MB of page | Only the first 15 MB is kept. |
+| 15 MB of downloaded page | Only the first 15 MB is read. |
+| 60 MB after conversion | The page is too large to save. |
 | 200 pictures | Pictures past the first 200 are left out. |
 | 10 MB or 100 megapixels for one picture | That picture is left out. |
 | 100 MB of pictures in all | Further pictures are left out. |

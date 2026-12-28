@@ -56,7 +56,6 @@ impl Name {
     }
 }
 
-/// A name found in a paragraph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NameMatch {
     /// The bytes of the text searched that the name covers.
@@ -71,8 +70,6 @@ struct Spelling {
     names: Arc<[Name]>,
 }
 
-/// Built from the project whenever it changes: the build is cheap, and
-/// [`NameIndex::stamp`] tells a view whether the names it drew with changed.
 #[derive(Debug, Default)]
 pub struct NameIndex {
     names: Vec<Name>,
@@ -87,8 +84,6 @@ pub struct NameIndex {
 struct AsciiSet(u128);
 
 impl AsciiSet {
-    const ALL: Self = Self(u128::MAX);
-
     #[inline]
     fn insert(&mut self, code: u32) {
         self.0 |= 1u128 << code;
@@ -108,13 +103,11 @@ impl AsciiSet {
 #[derive(Clone, Copy, Debug, Default)]
 struct FoldNeed {
     full_width: AsciiSet,
-    half_width_kana: bool,
+    kana_or_punctuation: bool,
     ideographic_space: bool,
 }
 
 impl FoldNeed {
-    const ALL: Self = Self { full_width: AsciiSet::ALL, half_width_kana: true, ideographic_space: true };
-
     fn from_spellings<'a>(spellings: impl IntoIterator<Item = &'a str>) -> Self {
         let mut need = Self::default();
         for s in spellings {
@@ -122,8 +115,18 @@ impl FoldNeed {
                 match c {
                     '!'..='~' => need.full_width.insert(c as u32),
                     ' ' => need.ideographic_space = true,
-                    '。' | '「' | '」' | '、' | '・' | 'ー' | '\u{3099}' | '\u{309A}' | '\u{30A1}'..='\u{30F6}' => {
-                        need.half_width_kana = true;
+                    '⦅'
+                    | '⦆'
+                    | '。'
+                    | '「'
+                    | '」'
+                    | '、'
+                    | '・'
+                    | 'ー'
+                    | '\u{3099}'
+                    | '\u{309A}'
+                    | '\u{3041}'..='\u{30FE}' => {
+                        need.kana_or_punctuation = true;
                     }
                     _ => {}
                 }
@@ -134,7 +137,7 @@ impl FoldNeed {
 
     #[inline]
     fn needs_fold(&self, text: &str) -> bool {
-        if !self.full_width.is_empty() || self.half_width_kana {
+        if !self.full_width.is_empty() || self.kana_or_punctuation {
             let bytes = text.as_bytes();
             let mut i = 0;
             while let Some(rel) = bytes[i..].iter().position(|&b| b == 0xEF) {
@@ -142,22 +145,21 @@ impl FoldNeed {
                 let Some(c) = text[at..].chars().next() else { break };
                 match c {
                     '\u{FF01}'..='\u{FF5E}' if self.full_width.contains(c as u32 - 0xFF01 + 0x21) => return true,
-                    '\u{FF61}'..='\u{FF9F}' if self.half_width_kana => return true,
+                    '\u{FF5F}'..='\u{FF9F}' if self.kana_or_punctuation => return true,
                     _ => {}
                 }
                 i = at + c.len_utf8();
             }
         }
-        self.ideographic_space && text.contains('\u{3000}')
+        (self.ideographic_space && text.contains('\u{3000}'))
+            || (self.kana_or_punctuation && crate::search::has_combining_mark(text))
     }
 }
 
-fn fold(s: &str) -> String {
+/// A name's match key. Case and the distinction between hiragana and
+/// katakana matter; character width does not.
+pub fn fold_spelling(s: &str) -> String {
     Shadow::fold_text_only(s, true, false)
-}
-
-fn fold_cow(s: &str) -> Cow<'_, str> {
-    if FoldNeed::ALL.needs_fold(s) { Cow::Owned(fold(s)) } else { Cow::Borrowed(s) }
 }
 
 /// Characters that are UAX #29 hard word-clause breaks (Word_Break=Other,
@@ -228,16 +230,43 @@ fn is_variation_selector(c: char) -> bool {
     matches!(c, '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
-fn whole_characters(text: &str, range: Range<usize>) -> Option<Range<usize>> {
-    if !text::is_boundary(text, range.start) {
-        return None;
+/// A paragraph prepared for matching names without losing their locations.
+pub struct NameText<'a> {
+    source: &'a str,
+    shadow: Shadow<'a>,
+}
+
+impl<'a> NameText<'a> {
+    pub fn new(source: &'a str) -> Self {
+        Self::for_matching(source, true)
     }
-    if text::is_boundary(text, range.end) {
-        return Some(range);
+
+    fn for_matching(source: &'a str, width: bool) -> Self {
+        Self { source, shadow: Shadow::new(source, width, false) }
     }
-    let rest = &text[range.end..];
-    let end = range.end + rest.len() - rest.trim_start_matches(is_variation_selector).len();
-    (end > range.end && text::is_boundary(text, end)).then_some(range.start..end)
+
+    pub fn folded(&self) -> &str {
+        &self.shadow.text
+    }
+
+    /// Map a match back to the manuscript, taking trailing variation
+    /// selectors with it but never part of a grapheme.
+    pub fn original(&self, matched: Range<usize>) -> Option<Range<usize>> {
+        if matched.is_empty() || self.folded().get(matched.clone()).is_none() {
+            return None;
+        }
+        let text = self.source;
+        let range = self.shadow.original(matched);
+        if !text::is_boundary(text, range.start) {
+            return None;
+        }
+        if text::is_boundary(text, range.end) {
+            return Some(range);
+        }
+        let rest = &text[range.end..];
+        let end = range.end + rest.len() - rest.trim_start_matches(is_variation_selector).len();
+        (end > range.end && text::is_boundary(text, end)).then_some(range.start..end)
+    }
 }
 
 #[derive(Default)]
@@ -273,11 +302,11 @@ struct NameEntry<'a> {
 
 fn visit_names(p: &Project, mut emit: impl FnMut(&NameEntry<'_>)) {
     let manifest = p.manifest();
-    let roots = p.roots();
+    let roots = p.roots_without_trash();
     let mut stack: Vec<(&ItemId, bool)> = Vec::new();
     let mut seen: Vec<Cow<'_, str>> = Vec::new();
     for root in &roots {
-        if *root == manifest.manuscript || *root == manifest.trash {
+        if *root == manifest.manuscript {
             continue;
         }
         stack.push((root, false));
@@ -292,32 +321,23 @@ fn visit_names(p: &Project, mut emit: impl FnMut(&NameEntry<'_>)) {
                     page: &it.id,
                     is_title: true,
                 };
-                if it.names.aliases.is_empty() {
-                    if !title.is_empty() {
-                        emit(&title_entry);
+                let aliases = it.names.aliases.iter().map(|a| NameEntry {
+                    text: &a.text,
+                    reading: a.reading.as_deref(),
+                    ruby: a.ruby,
+                    page: &it.id,
+                    is_title: false,
+                });
+                seen.clear();
+                for mut entry in std::iter::once(title_entry).chain(aliases) {
+                    if entry.text.is_empty() || entry.text.contains(['\r', '\n']) {
+                        continue;
                     }
-                } else {
-                    seen.clear();
-                    if !title.is_empty() {
-                        seen.push(fold_cow(title));
-                        emit(&title_entry);
-                    }
-                    for a in &it.names.aliases {
-                        let text = a.text.as_str();
-                        if text.is_empty() {
-                            continue;
-                        }
-                        let folded = fold_cow(text);
-                        if !seen.iter().any(|s| s.as_ref() == folded.as_ref()) {
-                            seen.push(folded);
-                            emit(&NameEntry {
-                                text,
-                                reading: a.reading.as_deref(),
-                                ruby: a.ruby,
-                                page: &it.id,
-                                is_title: false,
-                            });
-                        }
+                    entry.reading = entry.reading.filter(|s| !s.contains(['\r', '\n']));
+                    let folded = Shadow::new(entry.text, true, false).text;
+                    if !seen.contains(&folded) {
+                        seen.push(folded);
+                        emit(&entry);
                     }
                 }
             }
@@ -331,32 +351,16 @@ fn visit_names(p: &Project, mut emit: impl FnMut(&NameEntry<'_>)) {
     }
 }
 
-fn stamp_of_project(p: &Project) -> u64 {
+fn stamp_of_project(p: &Project, mut collect: impl FnMut(&NameEntry<'_>)) -> u64 {
     let mut h = DefaultHasher::new();
     let mut count = 0usize;
     visit_names(p, |entry| {
         entry.hash(&mut h);
         count += 1;
+        collect(entry);
     });
     count.hash(&mut h);
     h.finish()
-}
-
-fn collect_names_and_stamp(p: &Project) -> (Vec<Name>, u64) {
-    let mut names = Vec::new();
-    let mut h = DefaultHasher::new();
-    visit_names(p, |entry| {
-        entry.hash(&mut h);
-        names.push(Name {
-            text: entry.text.to_string(),
-            reading: entry.reading.map(str::to_string),
-            ruby: entry.ruby,
-            page: entry.page.clone(),
-            is_title: entry.is_title,
-        });
-    });
-    names.len().hash(&mut h);
-    (names, h.finish())
 }
 
 fn longest_first(mut spellings: Vec<&String>) -> Option<regex::Regex> {
@@ -377,24 +381,29 @@ impl NameIndex {
     /// title first. A page that spells one name twice, even only in
     /// another width, has it once.
     pub fn build(p: &Project) -> NameIndex {
-        let (names, stamp) = collect_names_and_stamp(p);
+        let mut names = Vec::new();
+        let stamp = stamp_of_project(p, |entry| {
+            names.push(Name {
+                text: entry.text.to_string(),
+                reading: entry.reading.map(str::to_string),
+                ruby: entry.ruby,
+                page: entry.page.clone(),
+                is_title: entry.is_title,
+            });
+        });
         NameIndex::from_names(names, stamp)
     }
 
     /// Rebuilds the index only when `p`'s name pages produce a different
     /// stamp from `self`.
     pub fn rebuild_if_changed(&self, p: &Project) -> Option<NameIndex> {
-        if stamp_of_project(p) == self.stamp {
-            return None;
-        }
-        let (names, stamp) = collect_names_and_stamp(p);
-        Some(NameIndex::from_names(names, stamp))
+        (stamp_of_project(p, |_| {}) != self.stamp).then(|| NameIndex::build(p))
     }
 
     fn from_names(names: Vec<Name>, stamp: u64) -> NameIndex {
         let mut by_spelling: HashMap<String, Vec<Name>> = HashMap::new();
         for n in &names {
-            by_spelling.entry(fold(&n.text)).or_default().push(n.clone());
+            by_spelling.entry(fold_spelling(&n.text)).or_default().push(n.clone());
         }
         let fold_need = FoldNeed::from_spellings(by_spelling.keys().map(String::as_str));
         let longest_first = longest_first(by_spelling.keys().collect());
@@ -462,48 +471,34 @@ impl NameIndex {
         let Some(re) = &self.longest_first else { return Vec::new() };
         let mut words = ClauseWords::default();
         let mut out = Vec::new();
-        let mut at = 0;
-        if self.fold_need.needs_fold(text) {
-            let shadow = Shadow::new(text, true, false);
-            while let Some(m) = re.find_at(&shadow.text, at) {
-                at = m.end();
-                let spelling = &self.spellings[m.as_str()];
-                let Some(range) = whole_characters(text, shadow.original(m.range())) else { continue };
-                if spelling.whole_word_only && !words.is_word(text, &range) {
-                    continue;
-                }
-                out.push(NameMatch { range, names: spelling.names.clone() });
+        let names = NameText::for_matching(text, self.fold_need.needs_fold(text));
+        for m in re.find_iter(names.folded()) {
+            let spelling = &self.spellings[m.as_str()];
+            let Some(range) = names.original(m.range()) else { continue };
+            if spelling.whole_word_only && !words.is_word(text, &range) {
+                continue;
             }
-        } else {
-            while let Some(m) = re.find_at(text, at) {
-                at = m.end();
-                let spelling = &self.spellings[m.as_str()];
-                let Some(range) = whole_characters(text, m.range()) else { continue };
-                if spelling.whole_word_only && !words.is_word(text, &range) {
-                    continue;
-                }
-                out.push(NameMatch { range, names: spelling.names.clone() });
-            }
+            out.push(NameMatch { range, names: spelling.names.clone() });
         }
         out
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::i18n::Lang;
     use crate::notation;
     use crate::project::{Alias, ItemKind, MetaChange, PageNames, Place, Template, WritingMode};
 
-    struct Cast {
-        p: Project,
-        folder: ItemId,
+    pub(crate) struct Cast {
+        pub(crate) p: Project,
+        pub(crate) folder: ItemId,
         _dir: tempfile::TempDir,
     }
 
     impl Cast {
-        fn new() -> Cast {
+        pub(crate) fn new() -> Cast {
             let dir = tempfile::tempdir().unwrap();
             let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
             let mut p = Project::open_unlocked(&root, Lang::En).unwrap();
@@ -513,7 +508,7 @@ mod tests {
             Cast { p, folder, _dir: dir }
         }
 
-        fn page(&mut self, title: &str, reading: Option<&str>, aliases: &[(&str, Option<&str>)]) -> ItemId {
+        pub(crate) fn page(&mut self, title: &str, reading: Option<&str>, aliases: &[(&str, Option<&str>)]) -> ItemId {
             let id = self.p.create_item(ItemKind::Text, title, Place::LastIn(self.folder.clone())).unwrap();
             let aliases = aliases
                 .iter()
@@ -524,7 +519,7 @@ mod tests {
             id
         }
 
-        fn index(&self) -> NameIndex {
+        pub(crate) fn index(&self) -> NameIndex {
             NameIndex::build(&self.p)
         }
     }
@@ -562,6 +557,17 @@ mod tests {
         c.page("ＡＩ", None, &[("ｶﾞﾛｳ", None)]);
         let index = c.index();
         assert_eq!(found(&index, "AIとＡＩ、ガロウとｶﾞﾛｳ。ai"), ["AI", "ＡＩ", "ガロウ", "ｶﾞﾛｳ"]);
+        assert_eq!(found(&index, "カ\u{3099}ロウ"), ["カ\u{3099}ロウ"]);
+    }
+
+    #[test]
+    fn only_single_line_spellings_and_readings_can_be_inserted() {
+        let mut c = Cast::new();
+        c.page("A\nB", None, &[("C\rD", None), ("safe", Some("one\ntwo"))]);
+        let index = c.index();
+        assert_eq!(index.names().len(), 1);
+        assert_eq!(index.names()[0].text, "safe");
+        assert!(index.names()[0].reading.is_none());
     }
 
     #[test]
@@ -727,14 +733,16 @@ mod tests {
         for u in 0u32..=0xFFFF {
             let Some(ch) = char::from_u32(u) else { continue };
             let raw = ch.to_string();
-            let folded = fold(&raw);
+            let folded = fold_spelling(&raw);
             if folded != raw {
                 let need = FoldNeed::from_spellings([folded.as_str()]);
                 assert!(need.needs_fold(&raw), "U+{u:04X} ({ch:?}) -> {folded:?} missed by FoldNeed");
             }
         }
-        for raw in ["ｶ\u{FF9E}", "カ\u{FF9E}", "ﾊ\u{FF9F}", "ハ\u{FF9F}", "ｳ\u{FF9E}", "ウ\u{FF9E}"] {
-            let folded = fold(raw);
+        for raw in
+            ["ｶ\u{FF9E}", "カ\u{FF9E}", "ﾊ\u{FF9F}", "ハ\u{FF9F}", "ｳ\u{FF9E}", "ウ\u{FF9E}", "か\u{3099}", "ワﾞ", "はﾟ"]
+        {
+            let folded = fold_spelling(raw);
             let need = FoldNeed::from_spellings([folded.as_str()]);
             assert!(need.needs_fold(raw), "{raw:?} -> {folded:?} missed by FoldNeed");
         }

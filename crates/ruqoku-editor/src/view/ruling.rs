@@ -78,7 +78,7 @@ impl EditorView {
                         left_out.push(first);
                     }
                 }
-                RowRef::Para(src, para) if g.breaks_beside_ruby => {
+                RowRef::Para(src, para) if g.breaks_beside_ruby && !self.hidden(src, para) => {
                     let composed = self.composing.as_ref().is_some_and(|c| c.src == src && c.comp.para == para);
                     let l = if composed {
                         self.comp_layout.as_ref().map(|c| &c.layout)
@@ -90,7 +90,7 @@ impl EditorView {
                         let line = |n: i64| usize::try_from(n - first).unwrap_or(0);
                         let from = line(*shown.start());
                         let lines = from..line(*shown.end() + 1).max(from);
-                        gaps.extend(beside_lines(l, lines).map(|(line, ends)| (first + i64::from(line), ends)));
+                        gaps.extend(beside_lines(l, lines, HAIR).map(|(line, ends)| (first + i64::from(line), ends)));
                     }
                 }
                 RowRef::Para(..) => {}
@@ -105,8 +105,12 @@ impl EditorView {
     }
 }
 
-pub(super) fn beside_lines(l: &ParagraphLayout, lines: Range<usize>) -> impl Iterator<Item = (u32, (f32, f32))> {
-    let clear = |i0: f32, i1: f32| (i0 - HAIR, i1 + HAIR);
+pub(super) fn beside_lines(
+    l: &ParagraphLayout,
+    lines: Range<usize>,
+    clearance: f32,
+) -> impl Iterator<Item = (u32, (f32, f32))> {
+    let clear = move |i0: f32, i1: f32| (i0 - clearance, i1 + clearance);
     let readings = l.rubies_on(lines.clone()).iter().map(move |rb| (rb.line, clear(rb.inline0, rb.inline1)));
     let marks = l.glyphs_of(Layer::Mark, l.clusters_on(lines)).iter();
     let marked = marks.filter_map(move |m| l.clusters.get(m.cluster as usize));

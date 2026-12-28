@@ -23,6 +23,7 @@ pub(crate) struct Lexicon {
     vocabulary: Vec<String>,
     common: HashSet<&'static str>,
     style: HashSet<String>,
+    tracked: HashSet<String>,
     ignore: HashSet<String>,
     reserved: HashSet<String>,
     pub groups: Vec<Spelling>,
@@ -158,9 +159,6 @@ fn acronyms(text: &str, cuts: &mut [bool], graphemes: &[bool]) {
 }
 
 fn keep_echo(text: &str, cuts: &mut [bool]) {
-    if text.len() < 18 || !text.starts_with(|c| ('ぁ'..='ゖ').contains(&c)) {
-        return;
-    }
     for unit in [6, 9, 12] {
         if text.len() < unit * 3 || text.as_bytes()[..unit] != text.as_bytes()[unit..unit * 2] {
             continue;
@@ -307,9 +305,6 @@ impl Lexicon {
         b.split_group("ください・補助", "ください・動詞", &["ください", "下さい"], Rule::Request, Class::Plain);
         for line in include_str!("../data/variants.txt").lines() {
             let (class, forms) = Class::parse(line);
-            if forms.is_empty() || forms.iter().any(|&s| b.reserved.contains(s)) {
-                continue;
-            }
             if forms[0] == "できる" {
                 b.split_group(forms[0], "できる・人物評", &forms, Rule::Ability, class);
                 continue;
@@ -323,16 +318,16 @@ impl Lexicon {
             b.group(forms[0], &forms, rule, class);
         }
         let mut style: HashSet<_> = include_str!("../data/style.txt").split_whitespace().map(str::to_owned).collect();
+        let mut tracked = HashSet::new();
         for phrase in settings.phrases.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            style.insert(phrase.to_owned());
-            b.word(&[phrase], Rule::UserPhrase, Class::Plain);
+            if tracked.insert(phrase.to_owned()) && !b.reserved.contains(phrase) {
+                b.word(&[phrase], Rule::UserPhrase, Class::Plain);
+            }
         }
         for line in include_str!("../data/phrases.txt").lines() {
             let forms: Vec<_> = line.split_whitespace().collect();
-            if !forms.is_empty() {
-                style.insert(forms[0].to_owned());
-                b.word(&forms, Rule::Phrase, Class::Plain);
-            }
+            style.insert(forms[0].to_owned());
+            b.word(&forms, Rule::Phrase, Class::Plain);
         }
         style.insert("てしまった".to_owned());
         b.word_as("てしまった", &["てしまう", "でしまう"], Rule::Completion, Class::Godan);
@@ -352,9 +347,7 @@ impl Lexicon {
         }
         for line in include_str!("../data/auxiliary.txt").lines() {
             let forms: Vec<_> = line.split_whitespace().collect();
-            if !forms.is_empty() {
-                b.word(&forms, Rule::Lexeme, Class::Plain);
-            }
+            b.word(&forms, Rule::Lexeme, Class::Plain);
         }
         for line in include_str!("../data/verbs.txt").lines() {
             let (class, words) = Class::parse(line);
@@ -387,6 +380,7 @@ impl Lexicon {
             groups: b.groups,
             reserved: b.reserved,
             style,
+            tracked,
             common: include_str!("../data/common.txt").split_whitespace().collect(),
             ignore: settings.ignore.iter().map(|s| s.trim().to_owned()).collect(),
         })
@@ -423,14 +417,14 @@ impl Lexicon {
         let mut cuts = vec![false; text.len() + 1];
         let mut graphemes = vec![false; text.len() + 1];
         cuts[0] = true;
-        if let Ok(mut sentence) = Sentence::from_raw(text) {
-            predictor().predict(&mut sentence);
-            let mut byte = 0;
-            for token in sentence.iter_tokens() {
-                byte += token.surface().len();
-                cuts[byte] = true;
-            }
+        let mut sentence = Sentence::from_raw(text).expect("nonempty passage checked for NUL");
+        predictor().predict(&mut sentence);
+        let mut byte = 0;
+        for token in sentence.iter_tokens() {
+            byte += token.surface().len();
+            cuts[byte] = true;
         }
+        drop(sentence);
         let mut previous_kana = false;
         let mut run = 0;
         for (i, grapheme) in text.grapheme_indices(true) {
@@ -451,7 +445,6 @@ impl Lexicon {
             }
         }
         keep_echo(&text[run..], &mut cuts[run..]);
-        cuts[text.len()] = true;
         // A lone kana followed by a stranded small っ often belongs to
         // that token (か|っこう). Productive suffixes still stand alone.
         for (i, _) in text.match_indices('っ') {
@@ -471,7 +464,7 @@ impl Lexicon {
             }
         }
         graphemes[text.len()] = true;
-        let protected = self.names.as_ref().map(|n| n.protect(text, &cuts, &graphemes)).unwrap_or_default();
+        let protected = self.names.as_ref().map(|n| n.protect(text, &cuts)).unwrap_or_default();
         acronyms(text, &mut cuts, &graphemes);
         let repaired = self.repair_boundaries(part, reading_vetoes, &mut cuts, &graphemes);
         let mut matches = Vec::new();
@@ -644,8 +637,11 @@ impl Lexicon {
             };
             let word = &text[a..end];
             if word.contains(char::is_alphanumeric) {
+                let tracked = self.tracked.contains(word);
                 let hidden = if name {
                     Some("name")
+                } else if tracked {
+                    self.visibility(word, word, true)
                 } else if (counter(word) && text[..a].ends_with(numeral))
                     || (word == "殿" && text[..a].ends_with(han) && !phrase)
                     || (word == "目"
@@ -662,8 +658,8 @@ impl Lexicon {
                     end,
                     repaired: repaired.binary_search(&a).is_ok(),
                     hidden,
-                    style: accepted && self.is_style(base.as_deref().unwrap_or(word), word),
-                    base,
+                    style: tracked || accepted && self.is_style(base.as_deref().unwrap_or(word), word),
+                    base: if tracked { None } else { base },
                 });
             }
             a = end;
@@ -677,9 +673,9 @@ impl Lexicon {
         words: &[Word],
         scenes: &[crate::Scene],
         readings: &[crate::text::Readings],
-    ) -> Result<usize, String> {
+    ) -> Result<(), String> {
         if pack.is_empty() {
-            return Ok(0);
+            return Ok(());
         }
         let mut observed = HashMap::<&str, Vec<&Word>>::new();
         for w in words {
@@ -699,7 +695,7 @@ impl Lexicon {
         let mut claimed = HashSet::new();
         let mut ambiguous = HashSet::new();
         let mut candidates = Vec::new();
-        let count = visit_pack(pack, |forms| {
+        visit_pack(pack, |forms| {
             let mut hits = 0;
             for &f in forms {
                 if observed.contains_key(f) {
@@ -743,6 +739,6 @@ impl Lexicon {
                 self.groups.push(group);
             }
         }
-        Ok(count)
+        Ok(())
     }
 }

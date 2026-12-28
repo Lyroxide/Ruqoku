@@ -3,11 +3,6 @@
 # It runs only when started by hand: Actions ▸ CI ▸ Run workflow, or
 #
 #     gh workflow run ci.yml -f platform=linux
-#
-# A push starts nothing. On a private repository every minute is billed, and
-# macOS and Windows cost more per minute than Linux, so try a change on Linux
-# first. GitHub drops a cache that no run has used for 7 days; the run after
-# that builds GPUI from scratch and takes far longer.
 
 name: CI
 
@@ -57,17 +52,9 @@ jobs:
       run:
         shell: bash
     steps:
-      # Project files are LF; Windows would check them out as CRLF.
-      - name: Keep line endings
-        run: git config --global core.autocrlf false
-
       - uses: actions/checkout@v7
 
-      - name: Install the Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustc --version
+      - uses: ./.github/actions/prepare
 
       - name: Install system libraries
         if: matrix.platform == 'linux'
@@ -76,19 +63,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libfontconfig-dev
-
-      # The bundled fonts are not in the repository.
-      - name: Restore the bundled fonts
-        uses: actions/cache@v6
-        with:
-          path: |
-            assets/fonts/*/*.otf
-            assets/fonts/*/*.ttf
-          key: fonts-${{ hashFiles('assets/fonts/sources.txt') }}
-
-      # Downloads only the files the cache did not bring back.
-      - name: Fetch the bundled fonts
-        run: scripts/fetch-fonts.sh
 
       # Every crate linked into the app has a licence GPL-3.0 can take.
       - name: Check the dependencies' licences

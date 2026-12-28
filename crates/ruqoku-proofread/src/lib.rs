@@ -38,7 +38,6 @@ pub struct Report {
     pub repeats: Vec<Repeat>,
     pub endings: Vec<Ending>,
     pub spellings: Vec<Spelling>,
-    pub pack_groups: usize,
 }
 
 #[derive(Debug, Default)]
@@ -46,7 +45,6 @@ pub struct Scene {
     pub doc: Document,
     pub narration: Counts,
     pub dialogue: Counts,
-    pub unmatched_quotes: usize,
     pub unmatched_marks: Vec<Hit>,
     pub continued_marks: Vec<Hit>,
     pub dash_marks: Vec<Hit>,

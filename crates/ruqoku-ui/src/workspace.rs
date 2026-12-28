@@ -19,7 +19,6 @@ mod writing;
 
 pub(crate) use spine::SPINE;
 use deferred::Deferred;
-use find::SearchScope;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -28,8 +27,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, Context, DragMoveEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, FutureExt,
-    IntoElement, MouseUpEvent, Render, Subscription, Task, Window,
+    App, AppContext, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, FutureExt, MouseUpEvent,
+    Subscription, Task, WeakEntity, Window,
 };
 
 use ruqoku_core::collections::{CollectionRef, Subject};
@@ -40,7 +39,6 @@ use ruqoku_core::project::{ItemId, ItemKind, Project, Repair, StoreError, Writin
 use ruqoku_core::search::{Field, ItemText, Matcher};
 use ruqoku_core::save_queue::{Failure, SaveQueue, WriteError};
 use ruqoku_core::layout::{self, Layout, MAX_PANES};
-use ruqoku_core::recovery::RecoveredText;
 use ruqoku_core::timestamp::Timestamp;
 use ruqoku_core::keymap::{Scope, command};
 use ruqoku_core::workspace::{INSPECTOR_WIDTHS, InspectorTab, PaneState, ViewKind, WindowState, WorkspaceState};
@@ -49,7 +47,6 @@ use ruqoku_editor::{EditorConfig, Translate};
 use crate::actions::*;
 use crate::collections::{CollectionForm, CollectionsEvent, CollectionsPanel};
 use crate::compare_view::Versions;
-use crate::diff_view::DiffView;
 use crate::finder::{Finder, FinderEvent, FinderKind};
 use crate::export_dialog::ExportDialog;
 use crate::history_dialog::{HistoryDialog, HistoryEvent};
@@ -76,8 +73,6 @@ pub enum WorkspaceEvent {
     OpenEditorSettings,
     OpenLook,
     BackupDue,
-    Close,
-    Quit,
 }
 
 pub const TREE_WIDTHS: (f32, f32) = (160.0, 480.0);
@@ -89,48 +84,21 @@ enum Flushed {
     HeldByConflict,
 }
 
-#[derive(Clone)]
 struct ResizeInspector {
     tree_width_at_grab: Option<f32>,
 }
 
-impl Render for ResizeInspector {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
-}
-
-#[derive(Clone)]
 struct ResizeTree {
     details_width_at_grab: Option<f32>,
 }
 
-impl Render for ResizeTree {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
-}
-
-#[derive(Clone)]
 struct ResizeSplit {
     path: layout::Path,
-}
-
-impl Render for ResizeSplit {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
 }
 
 struct Slot {
     pane: Entity<Pane>,
     _subs: Vec<Subscription>,
-}
-
-struct ConflictCompare {
-    path: PathBuf,
-    title: String,
-    view: Entity<DiffView>,
 }
 
 struct PendingReplace {
@@ -144,7 +112,6 @@ struct PendingReplace {
 
 struct PendingImport {
     dialog: Entity<ImportDialog>,
-    beside: Option<ItemId>,
     _sub: Subscription,
 }
 
@@ -186,9 +153,9 @@ pub struct Workspace {
     pressed_in_panes: bool,
     toolbar_takes_drop: bool,
     active: usize,
-    recovery: Vec<(RecoveredText, Entity<DiffView>)>,
+    recovery: Vec<conflicts::RecoveryCompare>,
     recovery_focus: FocusHandle,
-    compare: Option<ConflictCompare>,
+    compare: Option<conflicts::ConflictCompare>,
     compare_focus: FocusHandle,
     finder: Option<(Entity<Finder>, Subscription)>,
     finder_origin: KeyboardOrigin,
@@ -208,7 +175,6 @@ pub struct Workspace {
     reported: HashSet<&'static str>,
     rescued: HashMap<PathBuf, u64>,
     resizing: bool,
-    restoring: bool,
     window_save: Option<Task<()>>,
     copying: Option<Task<()>>,
     focus_mode: Option<focus_mode::FocusMode>,
@@ -232,21 +198,36 @@ impl Focusable for Workspace {
     }
 }
 
+fn on_item(
+    ws: &WeakEntity<Workspace>,
+    id: &ItemId,
+    run: fn(&mut Workspace, &ItemId, &mut Window, &mut Context<Workspace>),
+) -> Rc<dyn Fn(&mut Window, &mut App)> {
+    let (ws, id) = (ws.clone(), id.clone());
+    Rc::new(move |window, cx| {
+        let _ = ws.update(cx, |ws, cx| run(ws, &id, window, cx));
+    })
+}
+
 impl Workspace {
     pub fn new(project: Project, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut state = WorkspaceState::load(&project.workspace_path());
-        let first = if state == WorkspaceState::default() { first_document(&project) } else { None };
+        let first = if state == WorkspaceState::default() {
+            project.documents_in_order().find(|id| project.item(id).is_some_and(|it| it.kind == ItemKind::Text))
+        } else {
+            None
+        };
         state.card_face.prune(project.manifest());
         let project = cx.new(|cx| ProjectModel::new(project, cx));
         let notices = cx.new(|_| Notices::default());
-        let tree = cx.new(|cx| TreeView::new(project.clone(), notices.clone(), &state.expanded, state.tree_root.clone(), window, cx));
         let this = cx.weak_entity();
-        tree.update(cx, |t, _| {
-            t.set_panes(Rc::new(move |cx: &App| {
-                let Some(ws) = this.upgrade() else { return Default::default() };
-                let ws = ws.read(cx);
-                (ws.pane_titles(cx), ws.can_add_pane())
-            }))
+        let panes = Rc::new(move |cx: &App| {
+            let Some(ws) = this.upgrade() else { return Default::default() };
+            let ws = ws.read(cx);
+            (ws.pane_titles(cx), ws.can_add_pane())
+        });
+        let tree = cx.new(|cx| {
+            TreeView::new(project.clone(), notices.clone(), &state.expanded, state.tree_root.clone(), panes, window, cx)
         });
         let tab = state.inspector_tab.unwrap_or_default();
         let inspector = cx.new(|cx| Inspector::new(project.clone(), notices.clone(), tab, window, cx));
@@ -279,6 +260,9 @@ impl Workspace {
                 InspectorEvent::Changed => ws.save_state(cx),
                 InspectorEvent::Memo(memo, act) => ws.do_memo(memo, *act, window, cx),
                 InspectorEvent::MemosChanged => ws.memos_changed(window, cx),
+                InspectorEvent::TakeSnapshot { item, title } => {
+                    ws.take_snapshots(vec![item.clone()], title, window, cx)
+                }
                 InspectorEvent::Compare { item, versions } => ws.compare_versions(item, versions, window, cx),
                 InspectorEvent::JumpComment { item, comment_id, range } => {
                     ws.jump_comment(item, comment_id.clone(), range.clone(), window, cx);
@@ -325,7 +309,7 @@ impl Workspace {
                     }
                     cx.notify();
                 }
-                ProjectEvent::Counted | ProjectEvent::Loaded(..) | ProjectEvent::BatchLoaded(..) => cx.notify(),
+                ProjectEvent::Counted | ProjectEvent::BatchLoaded(..) => cx.notify(),
                 ProjectEvent::TargetReached(which) => ws.on_target_reached(which, cx),
                 ProjectEvent::HistoryFailed(e) => {
                     let lang = cx.lang();
@@ -429,7 +413,6 @@ impl Workspace {
             reported: HashSet::new(),
             rescued: HashMap::new(),
             resizing: false,
-            restoring: false,
             window_save: None,
             copying: None,
             focus_mode: None,
@@ -451,17 +434,15 @@ impl Workspace {
         ws.restore_focus(window, cx);
         ws.load_report(cx);
         ws.settings_report(cx);
-        ws.offer_recovered(window, cx);
+        ws.offer_recovered(None, window, cx);
         ws
     }
 
     fn restore_panes(&mut self, saved: &Layout<PaneState>, active: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.restoring = true;
         self.active = active.min(self.layout.count() - 1);
         for (slot, state) in self.layout.panes().into_iter().zip(saved.panes()) {
             slot.pane.update(cx, |p, cx| p.restore(state, window, cx));
         }
-        self.restoring = false;
     }
 
     fn load_report(&mut self, cx: &mut Context<Self>) {
@@ -506,7 +487,7 @@ impl Workspace {
         }
         let lang = cx.lang();
         let detail: Vec<(String, Option<Jump>)> = kinds.into_iter().map(|k| (lang.t(k), None)).collect();
-        let action = self.project.read(cx).has_unsaved_repairs().then_some(NoticeAction::SaveRepairs);
+        let action = self.project.read(cx).project().has_unsaved_repairs().then_some(NoticeAction::SaveRepairs);
         let kind = NoticeKind::Information;
         self.notices.update(cx, |n, cx| n.post_with(lang.t(title), detail, kind, true, action, cx));
     }
@@ -527,12 +508,18 @@ impl Workspace {
                     let v = ws.project.read(cx).queue().version();
                     if v != ws.save_seen {
                         ws.save_seen = v;
+                        if ws.project.read(cx).queue().take_kept_outside() {
+                            let message = cx.t("repair.kept_outside");
+                            ws.notices.update(cx, |n, cx| n.text(message, cx));
+                        }
                         ws.refresh_window_status(cx);
                         cx.notify();
                     }
                     ws.check_outside(cx);
                     ws.project.update(cx, |p, cx| {
-                        p.check_day_rollover(Timestamp::now(), cx);
+                        let now = Timestamp::now();
+                        p.expire_collections(now, cx);
+                        p.check_day_rollover(now, cx);
                     });
                     if ws.project.read(cx).daily_due(false, cx).is_some() {
                         cx.emit(WorkspaceEvent::BackupDue);
@@ -639,7 +626,7 @@ impl Workspace {
             Some(Subject::Items(items)) => match items.as_slice() {
                 [] => None,
                 [one] => p.item(one).map(|it| display_title(it, lang)),
-                many => Some(lang.t_args("pane.n_gathered", &[("n", &i18n::format_int(many.len()))])),
+                many => Some(lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))])),
             },
         }
         .unwrap_or_else(|| lang.t("tree.pane_empty"))
@@ -686,7 +673,7 @@ impl Workspace {
                 PaneEvent::Follow(target) => return self.follow_link(None, target, window, cx),
                 PaneEvent::SearchProject(words, opts) => {
                     window.activate_window();
-                    return self.search_in(SearchScope::Project, Some(words.clone()), *opts, window, cx);
+                    return self.search_in(Some(words.clone()), *opts, window, cx);
                 }
                 PaneEvent::Run(command, item) => {
                     return self.run_tree_command(*command, vec![item.clone()], window, cx);
@@ -723,9 +710,7 @@ impl Workspace {
                     self.remember_view(pane, cx);
                     self.activated(window, cx);
                 }
-                if !self.restoring {
-                    self.save_state(cx);
-                }
+                self.save_state(cx);
             }
             PaneEvent::SelectionChanged => {
                 if i == self.active {
@@ -773,10 +758,9 @@ impl Workspace {
             }
             PaneEvent::Follow(target) => self.follow_link(Some(i), target, window, cx),
             PaneEvent::CardsLayoutChanged(layout) => {
-                let clamped = layout.clamped();
-                self.state.cards = clamped;
+                self.state.cards = *layout;
                 for p in self.all_panes(cx) {
-                    p.update(cx, |p, cx| p.set_cards_layout(clamped, cx));
+                    p.update(cx, |p, cx| p.set_cards_layout(*layout, cx));
                 }
                 self.save_state(cx);
             }
@@ -785,17 +769,16 @@ impl Workspace {
                 self.sync_card_face(cx);
             }
             PaneEvent::OutlineConfigChanged(config) => {
-                let clean = config.sanitized_for(&self.project.read(cx).project().manifest().custom_fields);
-                self.state.outline = clean.clone();
+                self.state.outline.clone_from(config);
                 for p in self.all_panes(cx) {
-                    p.update(cx, |p, cx| p.set_outline_config(clean.clone(), cx));
+                    p.update(cx, |p, cx| p.set_outline_config(config.clone(), cx));
                 }
                 self.save_state(cx);
             }
             PaneEvent::FindBeyond { forward } => self.find_beyond(i, *forward, window, cx),
             PaneEvent::SearchProject(words, opts) => {
                 self.activate_pane(i, window, cx);
-                self.search_in(SearchScope::Project, Some(words.clone()), *opts, window, cx);
+                self.search_in(Some(words.clone()), *opts, window, cx);
             }
             PaneEvent::Run(command, item) => self.run_tree_command(*command, vec![item.clone()], window, cx),
             PaneEvent::Trash(id) => self.tree.update(cx, |t, cx| t.trash(std::slice::from_ref(id), cx)),
@@ -968,14 +951,9 @@ impl Workspace {
                 ViewKind::Continuous => {
                     pane.update(cx, |p, cx| p.open_continuous(vec![id.clone()], window, cx));
                 }
-                ViewKind::Cards => {
-                    if view_kind != Some(ViewKind::Cards) || !same_subject {
-                        pane.update(cx, |p, cx| p.open_cards(vec![id.clone()], window, cx));
-                    }
-                }
-                ViewKind::Outline => {
-                    if view_kind != Some(ViewKind::Outline) || !same_subject {
-                        pane.update(cx, |p, cx| p.open_outline(vec![id.clone()], window, cx));
+                ViewKind::Cards | ViewKind::Outline => {
+                    if view_kind != Some(view) || !same_subject {
+                        pane.update(cx, |p, cx| p.open_board(view, vec![id.clone()], None, window, cx));
                     }
                 }
             }
@@ -998,7 +976,7 @@ impl Workspace {
         }
         let n = self.layout.count();
         let target = (1..n).map(|k| (source + k) % n).find(|&i| !self.is_locked(i, cx)).or_else(|| {
-            match self.insert_pane(source, layout::Dir::Right, &PaneState::default(), false, window, cx) {
+            match self.insert_pane(source, layout::Dir::Right, &PaneState::default(), window, cx) {
                 Some(created) => {
                     if created <= self.active {
                         self.active += 1;
@@ -1055,6 +1033,9 @@ impl Workspace {
     }
 
     fn open_in_next(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.project.read(cx).project().opens_in_pane(id) {
+            return;
+        }
         let Some(next) = self.next_unlocked(window, cx) else { return };
         let scrolls = cx.global::<EditorConfig>().settings().tree_click_scrolls;
         self.open_item(next, id, false, scrolls, window, cx);
@@ -1106,11 +1087,6 @@ impl Workspace {
         self.active
     }
 
-    fn toggle_continuous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.active_pane().clone();
-        pane.update(cx, |p, cx| p.toggle_view(window, cx));
-    }
-
     /// `Mod+2` or `Mod+3`: the active pane in Cards or Outline, as `kind`
     /// says. An empty pane shows the tree's selection, or the manuscript.
     fn view_board(&mut self, kind: ViewKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -1136,7 +1112,6 @@ impl Workspace {
         i: usize,
         edge: layout::Dir,
         state: &PaneState,
-        restore: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<usize> {
@@ -1146,9 +1121,7 @@ impl Workspace {
         let slot = make_slot(&self.project, &self.notices, state, &self.state, window, cx);
         let pane = slot.pane.clone();
         let j = self.layout.split_at(i, edge, slot).ok()?;
-        if restore {
-            pane.update(cx, |p, cx| p.restore(state, window, cx));
-        }
+        pane.update(cx, |p, cx| p.restore(state, window, cx));
         Some(j)
     }
 
@@ -1159,7 +1132,7 @@ impl Workspace {
         }
         let Some(from) = self.pane_at(i) else { return };
         let state = PaneState { locked: false, ..from.read(cx).state(cx) };
-        let Some(j) = self.insert_pane(i, edge, &state, true, window, cx) else { return };
+        let Some(j) = self.insert_pane(i, edge, &state, window, cx) else { return };
         self.focus_tile(j, window, cx);
     }
 
@@ -1239,7 +1212,6 @@ impl Workspace {
         self.inspector.update(cx, |i, cx| i.commit_fields(window, cx));
     }
 
-    /// Turns the active pane's picture a quarter turn.
     fn rotate_image(&mut self, clockwise: bool, cx: &mut Context<Self>) {
         if let Some(view) = self.active_pane().read(cx).image().cloned() {
             view.update(cx, |v, cx| v.rotate(clockwise, cx));
@@ -1252,7 +1224,7 @@ impl Workspace {
         }
         let pane = self.active_pane().clone();
         let p = pane.read(cx);
-        let shows = p.editor().is_some() || p.is_cards() || p.is_outline() || p.compare().is_some() || p.image().is_some();
+        let shows = p.content_focus(cx).is_some();
         let tree = self.state.tree_visible && self.sidebar == SidebarTab::Tree;
         if shows || !tree {
             pane.update(cx, |p, cx| p.focus(window, cx));
@@ -1261,21 +1233,32 @@ impl Workspace {
         }
     }
 
-    fn overlay_closed(&mut self, was_open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if was_open {
-            self.restore_focus(window, cx);
-            cx.notify();
+    fn overlay_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_focus(window, cx);
+        cx.notify();
+    }
+
+    fn turn_pane_to(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Pane>> {
+        let p = self.project.read(cx).project();
+        if !p.is_document(id) {
+            return None;
         }
+        self.inspect_result = None;
+        self.leave_thread(window, cx);
+        if self.active_pane().read(cx).shows_text(id, cx) {
+            return Some(self.active_pane().clone());
+        }
+        let i = self.unlocked_pane(window, cx)?;
+        let pane = self.pane_at(i)?;
+        if !pane.read(cx).shows_text(id, cx) {
+            pane.update(cx, |p, cx| p.open(id, window, cx));
+        }
+        self.activate_pane(i, window, cx);
+        Some(pane)
     }
 
     pub fn jump(&mut self, j: Jump, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.active_pane().clone();
-        if !pane.read(cx).shows(&j.item) {
-            if !self.project.read(cx).project().is_document(&j.item) {
-                return;
-            }
-            pane.update(cx, |p, cx| p.open(&j.item, window, cx));
-        }
+        let Some(pane) = self.turn_pane_to(&j.item, window, cx) else { return };
         pane.update(cx, |p, cx| {
             p.jump_to(&j.item, j.pos, cx);
             p.focus(window, cx);
@@ -1290,13 +1273,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = self.active_pane().clone();
-        if !pane.read(cx).shows(item) {
-            if !self.project.read(cx).project().is_document(item) {
-                return;
-            }
-            pane.update(cx, |p, cx| p.open(item, window, cx));
-        }
+        let Some(pane) = self.turn_pane_to(item, window, cx) else { return };
         pane.update(cx, |p, cx| {
             p.jump_to_comment(item, comment_id, range, cx);
             p.focus(window, cx);
@@ -1310,13 +1287,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = self.active_pane().clone();
-        if !pane.read(cx).shows(item) {
-            if !self.project.read(cx).project().is_document(item) {
-                return;
-            }
-            pane.update(cx, |p, cx| p.open(item, window, cx));
-        }
+        let Some(pane) = self.turn_pane_to(item, window, cx) else { return };
         pane.update(cx, |p, cx| {
             p.select_in(item, range, cx);
             p.focus(window, cx);
@@ -1324,16 +1295,10 @@ impl Workspace {
     }
 
     fn add_comment_for(&mut self, item: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.active_pane().clone();
-        if !pane.read(cx).shows(item) {
-            if !self.project.read(cx).project().is_document(item) {
-                return;
-            }
-            pane.update(cx, |p, cx| p.open(item, window, cx));
-        }
+        let Some(pane) = self.turn_pane_to(item, window, cx) else { return };
         pane.update(cx, |p, cx| {
             p.focus(window, cx);
-            p.open_comment_popover(window, cx);
+            p.open_comment_popover(item, window, cx);
         });
     }
 
@@ -1351,20 +1316,12 @@ impl Workspace {
                 pane.update(cx, |p, cx| p.open_continuous(items.clone(), window, cx));
                 self.activate_pane(i, window, cx);
             }
-            TreeEvent::OpenCards(items) => {
+            TreeEvent::OpenCards(items) | TreeEvent::OpenOutline(items) => {
                 let Some(i) = self.unlocked_pane(window, cx) else { return };
                 let Some(pane) = self.pane_at(i) else { return };
+                let view = if matches!(ev, TreeEvent::OpenCards(_)) { ViewKind::Cards } else { ViewKind::Outline };
                 pane.update(cx, |p, cx| {
-                    p.open_cards(items.clone(), window, cx);
-                    p.focus(window, cx);
-                });
-                self.activate_pane(i, window, cx);
-            }
-            TreeEvent::OpenOutline(items) => {
-                let Some(i) = self.unlocked_pane(window, cx) else { return };
-                let Some(pane) = self.pane_at(i) else { return };
-                pane.update(cx, |p, cx| {
-                    p.open_outline(items.clone(), window, cx);
+                    p.open_board(view, items.clone(), None, window, cx);
                     p.focus(window, cx);
                 });
                 self.activate_pane(i, window, cx);
@@ -1400,7 +1357,7 @@ impl Workspace {
                 let Some(i) = self.unlocked_pane(window, cx) else { return };
                 let Some(pane) = self.pane_at(i) else { return };
                 pane.update(cx, |p, cx| {
-                    p.open_collection(collection.clone(), view.unwrap_or(ViewKind::Continuous), window, cx);
+                    p.open_collection(collection.clone(), *view, window, cx);
                     p.focus(window, cx);
                 });
                 self.activate_pane(i, window, cx);
@@ -1410,6 +1367,11 @@ impl Workspace {
                     self.collections.read(cx).focus_handle(cx).focus(window, cx);
                 } else {
                     self.restore_focus(window, cx);
+                }
+            }
+            CollectionsEvent::SelectionPruned => {
+                if self.inspect_source == InspectSource::Collections {
+                    self.update_inspector(window, cx);
                 }
             }
             CollectionsEvent::SelectionChanged => {
@@ -1575,9 +1537,8 @@ impl Workspace {
 
     fn toggle_tree(&mut self, _: &ToggleTree, window: &mut Window, cx: &mut Context<Self>) {
         self.state.tree_visible = self.leave_for_chrome(window, cx) || !self.state.tree_visible;
-        if !self.state.tree_visible {
-            let pane = self.active_pane().clone();
-            pane.update(cx, |p, cx| p.focus(window, cx));
+        if !self.state.tree_visible && self.sidebar_focus(cx).contains_focused(window, cx) {
+            self.restore_focus(window, cx);
         }
         self.save_state(cx);
         cx.notify();
@@ -1599,7 +1560,6 @@ impl Workspace {
         self.show_sidebar(SidebarTab::Tree, window, cx);
         self.tree.update(cx, |t, cx| t.create(kind, reference, window, cx));
         self.save_state(cx);
-        cx.notify();
     }
 
     fn templates(&mut self, mode: crate::templates::Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -1613,8 +1573,8 @@ impl Workspace {
             .or_else(|| self.active_pane().read(cx).item().cloned());
         let dialog = cx.new(|cx| crate::templates::Dialog::new(mode, self.project.clone(), item, &place, window, cx));
         let sub = cx.subscribe_in(&dialog, window, move |ws, _, ev: &crate::templates::Closed, window, cx| {
-            let open = ws.templates.take().is_some();
-            ws.overlay_closed(open, window, cx);
+            ws.templates = None;
+            ws.overlay_closed(window, cx);
             if let Some(key) = &ev.0 {
                 ws.show_sidebar(SidebarTab::Tree, window, cx);
                 ws.tree.update(cx, |t, cx| t.create_placed(ItemKind::Text, place.clone(), Some(key), window, cx));
@@ -1637,19 +1597,24 @@ impl Workspace {
 
     fn toggle_inspector(&mut self, _: &ToggleInspector, window: &mut Window, cx: &mut Context<Self>) {
         self.state.inspector_visible = self.leave_for_chrome(window, cx) || !self.state.inspector_visible;
-        if !self.state.inspector_visible && self.inspector_focused(window, cx) {
+        if !self.state.inspector_visible && self.inspector.read(cx).focus_handle(cx).contains_focused(window, cx) {
             self.restore_focus(window, cx);
         }
         self.save_state(cx);
         cx.notify();
     }
 
-    fn open_comments(&mut self, _: &OpenComments, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_tab(&mut self, tab: InspectorTab, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_for_chrome(window, cx);
         self.state.inspector_visible = true;
         self.inspector.update(cx, |i, cx| {
-            i.set_tab(InspectorTab::Comments, window, cx);
-            i.focus_comments(window, cx);
+            i.set_tab(tab, window, cx);
+            match tab {
+                InspectorTab::Comments => i.focus_comments(window, cx),
+                InspectorTab::Snapshots => i.focus_snapshots(window, cx),
+                InspectorTab::Related => i.focus_related(window, cx),
+                InspectorTab::Details => {}
+            }
         });
         self.save_state(cx);
         cx.notify();
@@ -1679,28 +1644,6 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_snapshots(&mut self, _: &OpenSnapshots, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_for_chrome(window, cx);
-        self.state.inspector_visible = true;
-        self.inspector.update(cx, |i, cx| {
-            i.set_tab(InspectorTab::Snapshots, window, cx);
-            i.focus_snapshots(window, cx);
-        });
-        self.save_state(cx);
-        cx.notify();
-    }
-
-    fn open_related(&mut self, _: &OpenRelated, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_for_chrome(window, cx);
-        self.state.inspector_visible = true;
-        self.inspector.update(cx, |i, cx| {
-            i.set_tab(InspectorTab::Related, window, cx);
-            i.focus_related(window, cx);
-        });
-        self.save_state(cx);
-        cx.notify();
-    }
-
     fn show_foreshadowing(&mut self, _: &ShowForeshadowing, window: &mut Window, cx: &mut Context<Self>) {
         let manuscript = self.project.read(cx).project().manifest().manuscript.clone();
         self.leave_for_chrome(window, cx);
@@ -1716,26 +1659,24 @@ impl Workspace {
     }
 
     fn toggle_typewriter(&mut self, _: &ToggleTypewriterScrolling, _: &mut Window, cx: &mut Context<Self>) {
-        crate::settings_page::update_settings(cx, |s| s.typewriter_scrolling = !s.typewriter_scrolling);
-        crate::menus::install(cx);
+        crate::settings_page::change_and_refresh_menus(cx, |s| s.typewriter_scrolling = !s.typewriter_scrolling);
     }
 
     fn toggle_invisibles(&mut self, _: &ToggleInvisibleCharacters, _: &mut Window, cx: &mut Context<Self>) {
-        crate::settings_page::update_settings(cx, |s| s.show_invisibles = !s.show_invisibles);
-        crate::menus::install(cx);
+        crate::settings_page::change_and_refresh_menus(cx, |s| s.show_invisibles = !s.show_invisibles);
     }
 
     fn toggle_name_underlines(&mut self, _: &ToggleNameUnderlines, _: &mut Window, cx: &mut Context<Self>) {
-        crate::settings_page::update_settings(cx, |s| s.underline_names = !s.underline_names);
-        crate::menus::install(cx);
+        crate::settings_page::change_and_refresh_menus(cx, |s| s.underline_names = !s.underline_names);
     }
 
-    fn inspector_focused(&self, window: &Window, cx: &App) -> bool {
-        let pane_or_sidebar = self.active_pane().read(cx).pane_focused(window, cx)
-            || self.tree.read(cx).focus_handle(cx).contains_focused(window, cx)
-            || self.proofread.read(cx).focus_handle(cx).contains_focused(window, cx)
-            || self.collections.read(cx).focus_handle(cx).contains_focused(window, cx);
-        !pane_or_sidebar && self.focus.contains_focused(window, cx)
+    fn sidebar_focus(&self, cx: &App) -> FocusHandle {
+        match self.sidebar {
+            SidebarTab::Tree => self.tree.read(cx).focus_handle(cx),
+            SidebarTab::Collections => self.collections.read(cx).focus_handle(cx),
+            SidebarTab::Proofread => self.proofread.read(cx).focus_handle(cx),
+            SidebarTab::Search => self.search.read(cx).focus_handle(cx),
+        }
     }
 
     pub fn inspector_width(&self) -> f32 {
@@ -1772,6 +1713,17 @@ impl Workspace {
             return Some(id);
         }
         self.active_pane().read(cx).inspected_items(cx).into_iter().next()
+    }
+
+    fn trash_items(&mut self, items: &[ItemId], window: &mut Window, cx: &mut Context<Self>) {
+        self.show_sidebar(SidebarTab::Tree, window, cx);
+        self.tree.read(cx).focus_handle(cx).focus(window, cx);
+        self.tree.update(cx, |t, cx| {
+            if !items.is_empty() {
+                t.show_items_under_one_root(items, window, cx);
+            }
+            t.trash(items, cx);
+        });
     }
 
     fn chosen_items(&self, window: &Window, cx: &App) -> Vec<ItemId> {
@@ -1826,7 +1778,7 @@ impl Workspace {
                     ws.activate_pane(i, window, cx);
                 }
                 FinderEvent::RevealRoot(folder) => ws.reveal_in_tree(folder, window, cx),
-                FinderEvent::Search(words) => ws.search_in(SearchScope::Project, Some(words.clone()), None, window, cx),
+                FinderEvent::Search(words) => ws.search_in(Some(words.clone()), None, window, cx),
                 FinderEvent::Run("ruqoku::RevealInTree") => {
                     if let Some(id) = &reveal {
                         ws.reveal_in_tree(id, window, cx);
@@ -1848,23 +1800,15 @@ impl Workspace {
                     let tree_scope = scope == Some(Scope::Tree);
                     let on_items = tree_scope && !matches!(*id, "ruqoku::TreeUndo" | "ruqoku::TreeRedo");
                     if on_items && !in_tree {
-                        if !chosen.is_empty() {
-                            ws.tree.update(cx, |t, cx| t.show_items_under_one_root(&chosen, window, cx));
-                        }
                         if chosen.is_empty() || *id == "ruqoku::TreeTrash" {
-                            ws.show_sidebar(SidebarTab::Tree, window, cx);
-                            tree.focus(window, cx);
-                            return ws.tree.update(cx, |t, cx| t.trash(&chosen, cx));
+                            return ws.trash_items(&chosen, window, cx);
                         }
+                        ws.tree.update(cx, |t, cx| t.show_items_under_one_root(&chosen, window, cx));
                     }
-                    let left_focus_mode = tree_scope && ws.leave_for_chrome(window, cx);
-                    let revealed_tree =
-                        tree_scope && (left_focus_mode || !ws.state.tree_visible || ws.sidebar != SidebarTab::Tree);
+                    let revealed_tree = tree_scope
+                        && (ws.focus_mode.is_some() || !ws.state.tree_visible || ws.sidebar != SidebarTab::Tree);
                     if revealed_tree {
-                        ws.state.tree_visible = true;
-                        ws.sidebar = SidebarTab::Tree;
-                        ws.save_state(cx);
-                        cx.notify();
+                        ws.show_sidebar(SidebarTab::Tree, window, cx);
                     }
                     if scope == Some(Scope::Tree) || (in_tree && !pane_scope) {
                         tree.focus(window, cx);
@@ -1901,13 +1845,13 @@ impl Workspace {
     }
 
     fn close_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.finder.take().is_some();
-        self.overlay_closed(open, window, cx);
+        self.finder = None;
+        self.overlay_closed(window, cx);
     }
 
     fn toggle_statistics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.stats.take().is_some() {
-            self.overlay_closed(true, window, cx);
+            self.overlay_closed(window, cx);
             return;
         }
         let project = self.project.clone();
@@ -1930,8 +1874,8 @@ impl Workspace {
     }
 
     fn close_statistics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.stats.take().is_some();
-        self.overlay_closed(open, window, cx);
+        self.stats = None;
+        self.overlay_closed(window, cx);
     }
 
     pub(crate) fn open_writing_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1942,8 +1886,8 @@ impl Workspace {
         let dialog = cx.new(|cx| HistoryDialog::new(&project, cx));
         let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, _, ev: &HistoryEvent, window, cx| match ev {
             HistoryEvent::Close => {
-                let open = ws.history.take().is_some();
-                ws.overlay_closed(open, window, cx);
+                ws.history = None;
+                ws.overlay_closed(window, cx);
             }
         });
         dialog.read(cx).focus_handle(cx).focus(window, cx);
@@ -1954,7 +1898,6 @@ impl Workspace {
     fn reset_session(&mut self, cx: &mut Context<Self>) {
         self.project.update(cx, |p, cx| p.reset_session(cx));
         self.notices.update(cx, |n, cx| n.done(cx.t("target.session_reset"), cx));
-        cx.notify();
     }
 
     fn on_target_reached(&mut self, which: &ReachedTarget, cx: &mut Context<Self>) {
@@ -1979,8 +1922,16 @@ impl Workspace {
     fn flush(&self, timeout: Duration, cx: &App) -> Task<Result<Flushed, Vec<Failure>>> {
         let queue = self.queue(cx);
         cx.background_spawn(async move {
-            queue.flush(timeout)?;
-            Ok(if queue.conflicts().is_empty() { Flushed::Saved } else { Flushed::HeldByConflict })
+            let result = queue.flush(timeout);
+            if !queue.conflicts().is_empty()
+                && result
+                    .as_ref()
+                    .err()
+                    .is_none_or(|failures| failures.iter().all(|f| matches!(f.error, WriteError::TimedOut)))
+            {
+                return Ok(Flushed::HeldByConflict);
+            }
+            result.map(|()| Flushed::Saved)
         })
     }
 
@@ -1995,10 +1946,11 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let r = flush.await;
             let _ = this.update(cx, |ws: &mut Workspace, cx| {
+                if matches!(r, Ok(Flushed::HeldByConflict)) && ws.queue(cx).conflicts().is_empty() {
+                    return;
+                }
                 ws.notices.update(cx, |n, cx| match r {
-                    Ok(Flushed::HeldByConflict) => {
-                        n.post_with(cx.t("save.conflict"), Vec::new(), NoticeKind::Error, false, None, cx)
-                    }
+                    Ok(Flushed::HeldByConflict) => n.conflict(cx.t("save.conflict"), false, cx),
                     Ok(Flushed::Saved) => n.done(saved, cx),
                     Err(f) => n.error(failure_text(&f, cx.lang()), cx),
                 })
@@ -2067,13 +2019,17 @@ impl Workspace {
             let p = model.project();
             let queue = p.queue();
             let docs: Vec<(PathBuf, &ItemId)> = model.open_items().map(|id| (p.text_path(id), id)).collect();
-            let is_doc = |path: &PathBuf| docs.iter().any(|(t, _)| t == path);
-            let failing = queue.failing_paths();
-            let ordered = failing.iter().filter(|p| is_doc(p)).chain(failing.iter().filter(|p| !is_doc(p)));
-            let candidates: Vec<(PathBuf, Vec<u8>)> =
-                ordered.filter_map(|p| queue.pending_bytes(p).map(|b| (p.clone(), b))).collect();
-            let pick = candidates.iter().position(|(p, b)| self.rescued.get(p) != Some(&hash(b))).unwrap_or(0);
-            let Some((path, bytes)) = candidates.into_iter().nth(pick) else { return };
+            let mut failures = queue.copyable_failures();
+            failures.sort_by_key(|(path, _)| !docs.iter().any(|(t, _)| t == path));
+            let mut candidates = failures.into_iter().filter_map(|(p, c)| Some((p, c.recoverable()?)));
+            let Some(first) = candidates.next() else {
+                return self.save_now(&SaveNow, window, cx);
+            };
+            let (path, bytes) = if self.rescued.get(&first.0) == Some(&hash(&first.1)) {
+                candidates.find(|(p, b)| self.rescued.get(p) != Some(&hash(b))).unwrap_or(first)
+            } else {
+                first
+            };
             let name = docs
                 .iter()
                 .find(|(t, _)| *t == path)
@@ -2082,9 +2038,10 @@ impl Workspace {
             (path, bytes, name)
         };
         let dir = ruqoku_core::settings::paths::documents_dir();
-        let rx = cx.prompt_for_new_path(&dir, Some(&format!("{name}.txt")));
+        let name = ruqoku_core::export::file_name("{title}.txt", "", &name, "", "");
+        let rx = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(p))) = rx.await {
+            if let Some(p) = crate::widgets::file_choice(rx.await, cx) {
                 let r = fsx::write_atomic(&p, &bytes);
                 let _ = this.update(cx, |ws: &mut Workspace, cx| {
                     if r.is_ok() {
@@ -2116,18 +2073,9 @@ fn make_slot(
     Slot { pane, _subs: subs }
 }
 
-fn first_document(p: &Project) -> Option<ItemId> {
-    let m = p.manifest();
-    let others = p.roots().into_iter().filter(|r| *r != m.manuscript && *r != m.trash);
-    let is_text = |id: &ItemId| p.item(id).is_some_and(|it| it.kind == ItemKind::Text);
-    std::iter::once(m.manuscript.clone()).chain(others).flat_map(|root| p.subtree(&root)).find(is_text)
-}
-
 fn failure_text(f: &[Failure], lang: Lang) -> String {
-    match f.first() {
-        Some(x) => lang.t_args("save.failed", &[("error", &x.error.message(lang))]),
-        None => lang.t("save.saved"),
-    }
+    let error = f.first().map_or(&WriteError::TimedOut, |x| &x.error);
+    lang.t_args("save.failed", &[("error", &error.message(lang))])
 }
 
 fn hash(b: &[u8]) -> u64 {

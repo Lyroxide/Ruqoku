@@ -18,6 +18,8 @@ pkgbase = ruqoku
 	depends = vulkan-icd-loader
 	depends = vulkan-driver
 	depends = hicolor-icon-theme
+	depends = xdg-desktop-portal
+	optdepends = xdg-desktop-portal-gtk: file chooser for desktops without their own implementation
 	conflicts = ruqoku-bin
 	source = ruqoku::git+https://github.com/Lyroxide/Ruqoku.git#tag=v0.1.0
 	source = NotoSansJP-Bold.otf::https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/JP/NotoSansJP-Bold.otf

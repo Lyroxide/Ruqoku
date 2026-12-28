@@ -1,7 +1,7 @@
 use std::num::NonZeroUsize;
 
 use gpui_kit::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, Role, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*,
     px,
 };
@@ -51,12 +51,6 @@ pub struct StatsPopover {
 
 impl EventEmitter<StatsEvent> for StatsPopover {}
 
-impl Focusable for StatsPopover {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
 impl StatsPopover {
     pub fn new(
         project: Entity<ProjectModel>,
@@ -80,8 +74,7 @@ impl StatsPopover {
 
     pub fn snapshot(&self, cx: &mut App) -> StatsSnapshot {
         let manuscript = self.project.update(cx, |p, cx| p.manuscript_stats(cx));
-        let pane = self.pane.clone();
-        let (document, selection) = pane.update(cx, |p, cx| p.active_stats(cx));
+        let (document, selection) = self.pane.update(cx, |p, cx| p.active_stats(cx));
         StatsSnapshot { manuscript, document, selection }
     }
 }

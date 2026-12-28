@@ -4,12 +4,13 @@ use std::sync::Arc;
 use super::custom::{ChoiceOption, CustomField, CustomFieldKind, CustomFieldType, CustomScalar, CustomValue};
 use super::item::{CardPos, IndentAssist, Item, ItemId, ItemKind, PageNames, TrashInfo};
 use super::snapshots::{Reason, SnapshotKind};
-use super::{Manifest, Project, TemplateDefault, TextKind, naming, normalize_color};
-use crate::collections::CollectionKind;
+use super::{Manifest, Project, TemplateDefault, TextKind, naming};
+use crate::collections::{CollectionKind, KeywordsRuleOp, Rule};
+use crate::comments::{self, AnchoredComments, Comment};
 use crate::doc::{Document, Paragraph, Pos};
 use crate::journal::Operation;
 use crate::order;
-use crate::save_queue::{Accepted, Content, Version};
+use crate::save_queue::{Accepted, Content, Folder, Version};
 use crate::targets::DocumentTarget;
 use crate::timestamp::Timestamp;
 
@@ -40,6 +41,8 @@ pub enum StoreError {
     NotSiblings,
     #[error("select two or more documents to merge")]
     NothingToMerge,
+    #[error("the documents have different export settings")]
+    MixedExport,
     #[error("the item has no text")]
     NotText,
     #[error("a text could not be read")]
@@ -76,6 +79,7 @@ impl StoreError {
             StoreError::Changed => "tree.error.changed",
             StoreError::NotSiblings => "tree.error.not_siblings",
             StoreError::NothingToMerge => "tree.error.nothing_to_merge",
+            StoreError::MixedExport => "tree.error.mixed_export",
             StoreError::NotText => "tree.error.not_text",
             StoreError::TextUnavailable => "tree.error.text_unavailable",
             StoreError::NotDuplicable => "tree.error.not_duplicable",
@@ -126,7 +130,6 @@ pub enum MetaChange {
     Portraits(bool),
     Label(Option<String>),
     Status(Option<String>),
-    Keywords(Vec<String>),
     /// Adds one keyword to each item, keeping the others it has.
     AddKeyword(String),
     /// Takes one keyword off each item that has it.
@@ -204,7 +207,7 @@ impl Text {
 }
 
 /// What a command, an undo or a redo did, so that the tree can show it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outcome {
     /// The item the command was about: for a split, the new document.
     pub subject: Option<ItemId>,
@@ -213,6 +216,9 @@ pub struct Outcome {
     /// The texts it wrote. A document open in a pane takes its new text from
     /// here and starts a fresh history; the files hold them already.
     pub texts: Vec<(ItemId, TextKind, Text)>,
+    pub comments: Vec<(ItemId, Vec<Comment>)>,
+    /// Items skipped by Replace in project because their anchors cannot be read.
+    pub unreadable_comments: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -227,6 +233,7 @@ pub enum ValueKind {
 #[derive(Clone, Debug)]
 pub struct DocumentTexts {
     pub body: Document,
+    pub comments: AnchoredComments,
     pub synopsis: String,
     pub notes: String,
 }
@@ -238,6 +245,13 @@ pub struct Replacement {
     pub id: ItemId,
     pub title: Option<(String, String)>,
     pub texts: Vec<(TextKind, Text, Text)>,
+    pub(crate) body_edits: crate::search::BodyEdits,
+}
+
+impl Replacement {
+    pub fn new(id: ItemId, title: Option<(String, String)>, texts: Vec<(TextKind, Text, Text)>) -> Self {
+        Self { id, title, texts, body_edits: Default::default() }
+    }
 }
 
 const DEPTH: usize = 200;
@@ -250,7 +264,7 @@ enum Target {
 struct Restore {
     id: ItemId,
     /// The item as the command left it; undo is refused once it differs.
-    expect: Option<Box<Item>>,
+    expect: Box<Item>,
     target: Target,
 }
 
@@ -273,6 +287,27 @@ struct Entry {
     restores: Vec<Restore>,
     members: Vec<MemberRestore>,
     texts: Vec<TextRestore>,
+    comments: Vec<CommentEdit>,
+}
+
+struct CommentEdit {
+    id: ItemId,
+    before: Vec<Comment>,
+    after: Vec<Comment>,
+}
+
+impl CommentEdit {
+    fn guard(id: &ItemId, notes: Vec<Comment>) -> Self {
+        Self { id: id.clone(), before: notes.clone(), after: notes }
+    }
+
+    fn update(id: &ItemId, notes: AnchoredComments, after: Vec<Comment>) -> Self {
+        if notes.current == after {
+            Self::guard(id, notes.into_stored())
+        } else {
+            Self { id: id.clone(), before: notes.into_stored(), after }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -288,11 +323,16 @@ pub(super) struct History {
 pub(super) struct Touched {
     pub(super) items: Vec<(ItemId, Option<Item>)>,
     pub(super) members: Vec<(String, Vec<ItemId>)>,
+    comments: Vec<CommentEdit>,
 }
 
 impl Touched {
     pub(super) fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.members.is_empty()
+        self.items.is_empty() && self.members.is_empty() && self.comments.is_empty()
+    }
+
+    fn updated_comments(&self) -> Vec<(ItemId, Vec<Comment>)> {
+        self.comments.iter().filter(|c| c.before != c.after).map(|c| (c.id.clone(), c.after.clone())).collect()
     }
 }
 
@@ -333,13 +373,25 @@ impl Project {
         Ok(items)
     }
 
+    pub(super) fn command<R>(
+        &mut self,
+        subject: Option<ItemId>,
+        f: impl FnOnce(&mut Self) -> Result<R, StoreError>,
+    ) -> Result<R, StoreError> {
+        let (value, changed) = self.run(f)?;
+        self.record(subject, changed);
+        Ok(value)
+    }
+
     pub(super) fn run<R>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<R, StoreError>,
     ) -> Result<(R, Touched), StoreError> {
         let (v, changed) = self.transact(f)?;
-        let op = Operation::journaled(&self.root, "items");
-        self.write_changed(op, &changed, &[]);
+        if !changed.is_empty() {
+            let op = Operation::journaled(&self.root, "items");
+            self.write_changed(op, &changed, &[]);
+        }
         Ok((v, changed))
     }
 
@@ -352,6 +404,7 @@ impl Project {
         let r = f(self);
         let touched = self.tx.take().unwrap_or_default();
         let changed = Touched {
+            comments: touched.comments,
             items: touched
                 .items
                 .into_iter()
@@ -393,6 +446,21 @@ impl Project {
     }
 
     pub(super) fn write_changed(&mut self, mut op: Operation, changed: &Touched, texts: &[(ItemId, TextKind, Text)]) {
+        for edit in &changed.comments {
+            let path = self.item_dir(&edit.id).join(super::COMMENTS_FILE);
+            let bytes = || Content::Bytes(Arc::new(comments::to_toml(&edit.after).into_bytes()));
+            if !self.files.contains_key(&edit.id) {
+                if !edit.after.is_empty() {
+                    op.create_file(path, bytes());
+                }
+            } else if edit.before != edit.after {
+                if edit.after.is_empty() {
+                    op.remove(path);
+                } else {
+                    op.write(path, Folder::Item { create: true }, bytes());
+                }
+            }
+        }
         self.tree_steps(&mut op, changed, texts);
         if op.is_empty() && changed.items.len() <= 1 && op.name() == "items" {
             self.save_index();
@@ -405,7 +473,7 @@ impl Project {
             .items
             .into_iter()
             .map(|(id, before)| Restore {
-                expect: self.items.get(&id).cloned().map(Box::new),
+                expect: Box::new(self.items[&id].clone()),
                 target: before.map_or(Target::Trash, |b| Target::State(Box::new(b))),
                 id,
             })
@@ -424,7 +492,7 @@ impl Project {
             .map(|(id, kind, before, after)| TextRestore { id, kind, expect: after, target: before })
             .collect();
         self.history.made += 1;
-        Entry { id: self.history.made, subject, restores, members, texts }
+        Entry { id: self.history.made, subject, restores, members, texts, comments: changed.comments }
     }
 
     pub(super) fn record(&mut self, subject: Option<ItemId>, changed: Touched) {
@@ -439,9 +507,7 @@ impl Project {
     pub(super) fn rebase_history(&mut self, id: &ItemId, f: impl Fn(&mut Item)) {
         for e in self.history.undo.iter_mut().chain(self.history.redo.iter_mut()) {
             for r in e.restores.iter_mut().filter(|r| r.id == *id) {
-                if let Some(it) = &mut r.expect {
-                    f(it);
-                }
+                f(&mut r.expect);
                 if let Target::State(it) = &mut r.target {
                     f(it);
                 }
@@ -471,8 +537,9 @@ impl Project {
         op: Operation,
         changed: Touched,
         undo: Vec<(ItemId, TextKind, Text, Text)>,
-        done: Outcome,
+        mut done: Outcome,
     ) -> Outcome {
+        done.comments = changed.updated_comments();
         self.write_changed(op, &changed, &done.texts);
         self.record_with_texts(done.subject.clone(), changed, undo);
         done
@@ -539,8 +606,10 @@ impl Project {
 
     /// Whether a command may put another body in place of an item's own.
     pub fn can_rewrite(&self, id: &ItemId) -> Result<(), StoreError> {
-        if self.is_locked(id) {
-            return Err(StoreError::Locked);
+        match self.text_lock(id) {
+            Some(crate::buffer::TextLock::Manual) => return Err(StoreError::Locked),
+            Some(crate::buffer::TextLock::Trash) => return Err(StoreError::InTrash),
+            None => {}
         }
         if self.is_not_utf8(id) {
             return Err(StoreError::NotUtf8);
@@ -553,16 +622,20 @@ impl Project {
         e: Entry,
         current: &dyn Fn(&ItemId, TextKind) -> Option<Text>,
     ) -> Result<(Entry, Outcome), StoreError> {
-        let changed = |r: &Restore| match (self.items.get(&r.id), &r.expect) {
-            (Some(now), Some(expect)) => now.to_toml() != expect.to_toml(),
-            _ => true,
-        };
+        let changed = |r: &Restore| self.items.get(&r.id).is_none_or(|now| now.to_toml() != r.expect.to_toml());
         if e.restores.iter().any(changed)
             || e.members.iter().any(|m| self.manual_items(&m.collection) != Some(m.expect.as_slice()))
         {
             return Err(StoreError::Changed);
         }
         let mut read = Vec::new();
+        for edit in &e.comments {
+            let (now, version) = self.comments_file(&edit.id).read_list().map_err(|_| StoreError::TextUnavailable)?;
+            if now != edit.after {
+                return Err(StoreError::Changed);
+            }
+            read.push(version);
+        }
         for t in &e.texts {
             let (now, version) = self.current_text(&t.id, t.kind, current)?;
             if now != t.expect {
@@ -570,11 +643,19 @@ impl Project {
             }
             read.extend(version);
         }
-        for t in e.texts.iter().filter(|t| t.kind == TextKind::Body) {
-            self.can_rewrite(&t.id)?;
+        let texts = e
+            .texts
+            .iter()
+            .filter(|t| t.expect != t.target)
+            .map(|t| (t.id.clone(), t.kind, t.target.clone()))
+            .collect::<Vec<_>>();
+        for (id, kind, _) in &texts {
+            if *kind == TextKind::Body {
+                self.can_rewrite(id)?;
+            }
         }
         self.accept_last_before_commit(&read)?;
-        let ((), changed) = self.transact(|p| {
+        let ((), mut changed) = self.transact(|p| {
             for m in &e.members {
                 *p.manual_members_mut(&m.collection)? = m.target.clone();
             }
@@ -593,8 +674,8 @@ impl Project {
             }
             Ok(())
         })?;
-        let texts: Vec<(ItemId, TextKind, Text)> =
-            e.texts.iter().map(|t| (t.id.clone(), t.kind, t.target.clone())).collect();
+        changed.comments =
+            e.comments.into_iter().map(|c| CommentEdit { id: c.id, before: c.after, after: c.before }).collect();
         self.write_changed(Operation::journaled(&self.root, "undo"), &changed, &texts);
         let mut items: Vec<ItemId> = e.restores.iter().map(|r| r.id.clone()).collect();
         for t in &e.texts {
@@ -602,7 +683,8 @@ impl Project {
                 items.push(t.id.clone());
             }
         }
-        let outcome = Outcome { subject: e.subject.clone(), items, texts };
+        let outcome =
+            Outcome { subject: e.subject.clone(), items, texts, comments: changed.updated_comments(), ..Outcome::default() };
         let swapped = e.texts.into_iter().map(|t| (t.id, t.kind, t.expect, t.target)).collect();
         Ok((self.entry(e.subject, changed, swapped), outcome))
     }
@@ -631,20 +713,9 @@ impl Project {
 
     fn alloc_keys(&mut self, parent: &ItemId, idx: usize, k: usize, moving: &[ItemId]) -> Vec<String> {
         let sibs = self.siblings(parent, moving);
-        let order_of = |p: &Project, i: usize| p.items[&sibs[i]].order.clone();
-        let hi = sibs.get(idx).map(|_| order_of(self, idx));
-        let mut lo = idx.checked_sub(1).map(|i| order_of(self, i));
-        let mut keys = Vec::with_capacity(k);
-        for _ in 0..k {
-            match order::between(lo.as_deref(), hi.as_deref()) {
-                Some(key) => {
-                    lo = Some(key.clone());
-                    keys.push(key);
-                }
-                None => break,
-            }
-        }
-        if keys.len() == k {
+        let key = |id: &ItemId| self.items[id].order.as_str();
+        let lo = idx.checked_sub(1).map(|i| key(&sibs[i]));
+        if let Some(keys) = order::between_many(lo, sibs.get(idx).map(key), k) {
             return keys;
         }
         let spread = order::spread(sibs.len() + k);
@@ -658,18 +729,12 @@ impl Project {
     }
 
     fn top_level(&self, ids: &[ItemId]) -> Result<Vec<ItemId>, StoreError> {
-        let mut out: Vec<ItemId> = Vec::new();
-        for id in ids {
-            if !self.items.contains_key(id) {
-                return Err(StoreError::NoSuchItem);
-            }
-            if !out.contains(id) {
-                out.push(id.clone());
-            }
+        if ids.iter().any(|id| !self.items.contains_key(id)) {
+            return Err(StoreError::NoSuchItem);
         }
+        let mut out = self.in_tree_order(ids);
         let all = out.clone();
         out.retain(|id| !all.iter().any(|a| a != id && self.is_within(id, a)));
-        out.sort_by_cached_key(|id| self.tree_path(id));
         Ok(out)
     }
 
@@ -687,15 +752,10 @@ impl Project {
 
     fn tree_path(&self, id: &ItemId) -> Vec<usize> {
         let mut path = Vec::new();
-        let mut cur = self.items.get(id);
-        while let Some(it) = cur {
+        for it in std::iter::once(id).chain(self.ancestors(id)).filter_map(|key| self.items.get(key)) {
             match &it.parent {
                 Some(p) => path.push(self.children(p).iter().position(|c| *c == it.id).unwrap_or(usize::MAX)),
                 None => path.push(self.roots().iter().position(|r| *r == it.id).unwrap_or(usize::MAX)),
-            }
-            cur = it.parent.as_ref().and_then(|p| self.items.get(p));
-            if path.len() > self.items.len() {
-                break;
             }
         }
         path.reverse();
@@ -762,7 +822,12 @@ impl Project {
             }
             Ok(id)
         })?;
-        let done = Outcome { subject: Some(id.clone()), items: vec![id.clone()], texts: seed.texts(&id) };
+        let done = Outcome {
+            subject: Some(id.clone()),
+            items: vec![id.clone()],
+            texts: seed.texts(&id),
+            ..Outcome::default()
+        };
         self.finish(Operation::journaled(&self.root, "items"), changed, vec![], done);
         Ok(id)
     }
@@ -788,9 +853,7 @@ impl Project {
 
     /// Applies one property change to every item in `ids` as one command.
     pub fn set_meta(&mut self, ids: &[ItemId], change: MetaChange) -> Result<(), StoreError> {
-        let ((), changed) = self.run(|p| p.set_meta_in(ids, &change))?;
-        self.record(ids.first().cloned(), changed);
-        Ok(())
+        self.command(ids.first().cloned(), |p| p.set_meta_in(ids, &change))
     }
 
     pub(super) fn set_meta_in(&mut self, ids: &[ItemId], change: &MetaChange) -> Result<(), StoreError> {
@@ -799,7 +862,6 @@ impl Project {
             MetaChange::Defaults(d) => d.template.key().is_none_or(|key| self.has_template(key)),
             MetaChange::Label(Some(l)) => m.label(l).is_some(),
             MetaChange::Status(Some(s)) => m.status(s).is_some(),
-            MetaChange::Keywords(ks) => ks.iter().all(|k| m.keyword(k).is_some()),
             MetaChange::AddKeyword(k) => m.keyword(k).is_some(),
             MetaChange::Custom { field, value } => match m.custom_field(field) {
                 None => false,
@@ -847,15 +909,6 @@ impl Project {
                 MetaChange::Portraits(show) => it.portraits = show,
                 MetaChange::Label(l) => it.label = l,
                 MetaChange::Status(s) => it.status = s,
-                MetaChange::Keywords(ks) => {
-                    let mut unique = Vec::with_capacity(ks.len());
-                    for k in ks {
-                        if !unique.contains(&k) {
-                            unique.push(k);
-                        }
-                    }
-                    it.keywords = unique;
-                }
                 MetaChange::AddKeyword(k) => {
                     if !it.keywords.contains(&k) {
                         it.keywords.push(k);
@@ -913,28 +966,17 @@ impl Project {
     /// inside another moved item move with it; the rest keep their tree order.
     /// An item moved out of the trash is restored there.
     pub fn move_items(&mut self, ids: &[ItemId], place: Place) -> Result<(), StoreError> {
-        let ((), changed) = self.run(|p| p.move_in(ids, &place))?;
-        self.record(ids.first().cloned(), changed);
-        Ok(())
+        self.command(ids.first().cloned(), |p| p.move_in(ids, &place))
     }
 
-    /// Stores freeform card positions for `container` on each item.
     pub fn set_card_positions(&mut self, container: &str, positions: &[(ItemId, CardPos)]) -> Result<(), StoreError> {
-        let ((), changed) = self.run(|p| {
-            for (id, _) in positions {
-                if !p.items.contains_key(id) {
-                    return Err(StoreError::NoSuchItem);
-                }
-            }
+        self.command(positions.first().map(|(id, _)| id.clone()), |p| {
             for (id, pos) in positions {
-                if let Some(it) = p.item_mut(id) {
-                    it.card_boards.entry(container.to_string()).or_default().pos = Some(*pos);
-                }
+                let it = p.item_mut(id).ok_or(StoreError::NoSuchItem)?;
+                it.card_boards.entry(container.to_string()).or_default().pos = Some(*pos);
             }
             Ok(())
-        })?;
-        self.record(positions.first().map(|(id, _)| id.clone()), changed);
-        Ok(())
+        })
     }
 
     /// Reversing edits both source items in a single undo step. Never
@@ -949,7 +991,7 @@ impl Project {
         if from == to || board.trim().is_empty() {
             return Err(StoreError::BadPlace);
         }
-        let ((), changed) = self.run(|p| {
+        self.command(None, |p| {
             let dest = p.item(to).ok_or(StoreError::NoSuchItem)?;
             let opposite = dest.card_link(board, from).is_some();
             let source = p.item_mut(from).ok_or(StoreError::NoSuchItem)?;
@@ -967,16 +1009,12 @@ impl Project {
                 }
             }
             Ok(())
-        })?;
-        // An arrow operation should not select a document on undo. Delete
-        // must never switch from removing the arrow to trashing its source.
-        self.record(None, changed);
-        Ok(())
+        })
     }
 
     /// Reorders every direct child of `parent` to match `order`.
     pub fn reorder_children(&mut self, parent: &ItemId, order: &[ItemId]) -> Result<(), StoreError> {
-        let ((), changed) = self.run(|p| {
+        self.command(order.first().cloned(), |p| {
             if !p.items.contains_key(parent) {
                 return Err(StoreError::NoSuchItem);
             }
@@ -1003,11 +1041,8 @@ impl Project {
                     it.order = key;
                 }
             }
-            p.rebuild_children();
             Ok(())
-        })?;
-        self.record(order.first().cloned(), changed);
-        Ok(())
+        })
     }
 
     /// Moves `ids` (when `place` is given) and applies `changes` in one atomic,
@@ -1018,7 +1053,7 @@ impl Project {
         place: Option<Place>,
         changes: &[MetaChange],
     ) -> Result<(), StoreError> {
-        let ((), changed) = self.run(|p| {
+        self.command(ids.first().cloned(), |p| {
             if let Some(place) = &place {
                 p.move_in(ids, place)?;
             }
@@ -1026,9 +1061,7 @@ impl Project {
                 p.set_meta_in(ids, change)?;
             }
             Ok(())
-        })?;
-        self.record(ids.first().cloned(), changed);
-        Ok(())
+        })
     }
 
     pub(super) fn move_in(&mut self, ids: &[ItemId], place: &Place) -> Result<(), StoreError> {
@@ -1112,8 +1145,7 @@ impl Project {
         let sibs = if let Some(parent) = parent {
             self.children(parent)
         } else {
-            let trash = &self.manifest.trash;
-            roots = self.roots().into_iter().filter(|r| r != trash).collect::<Vec<_>>();
+            roots = self.roots_without_trash();
             &roots
         };
         let i = sibs.iter().position(|s| s == id)?;
@@ -1132,7 +1164,7 @@ impl Project {
     /// folders as they stand, the first being above them all. None where it
     /// would stay where it is, and for the trash, which isn't one of them.
     pub fn root_place(&self, id: &ItemId, gap: usize) -> Option<Place> {
-        let folders: Vec<_> = self.roots().into_iter().filter(|r| *r != self.manifest.trash).collect();
+        let folders = self.roots_without_trash();
         let from = folders.iter().position(|r| r == id)?;
         if gap == from || gap == from + 1 {
             return None;
@@ -1146,9 +1178,7 @@ impl Project {
     /// Moves items to the trash with their descendants. The trash
     /// remembers where each came from.
     pub fn move_to_trash(&mut self, ids: &[ItemId]) -> Result<(), StoreError> {
-        let ((), changed) = self.run(|p| p.trash_in(ids))?;
-        self.record(ids.first().cloned(), changed);
-        Ok(())
+        self.command(ids.first().cloned(), |p| p.trash_in(ids))
     }
 
     pub(super) fn trash_in(&mut self, ids: &[ItemId]) -> Result<(), StoreError> {
@@ -1175,13 +1205,15 @@ impl Project {
         Ok(())
     }
 
-    /// Restores a trashed item to where it came from, or to Research when
-    /// that place is gone. An item that was not trashed itself (it is inside
-    /// a trashed item) is left alone.
-    pub fn restore_from_trash(&mut self, id: &ItemId) -> Result<(), StoreError> {
-        let ((), changed) = self.run(|p| p.restore_in(id))?;
-        self.record(Some(id.clone()), changed);
-        Ok(())
+    /// Restore the selection as one tree step, falling back to Research
+    /// when an item's original parent is gone.
+    pub fn restore_from_trash(&mut self, ids: &[ItemId]) -> Result<(), StoreError> {
+        self.command(ids.first().cloned(), |p| {
+            for id in p.top_level(ids)? {
+                p.restore_in(&id)?;
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn restore_in(&mut self, id: &ItemId) -> Result<(), StoreError> {
@@ -1215,7 +1247,14 @@ impl Project {
     /// snapshot is taken first; the new document's text is written
     /// before the original is shortened. The outcome's subject is
     /// the new document.
-    pub fn split(&mut self, id: &ItemId, current: &Document, at: Pos, title: &str) -> Result<Outcome, StoreError> {
+    pub fn split(
+        &mut self,
+        id: &ItemId,
+        current: &Document,
+        notes: AnchoredComments,
+        at: Pos,
+        title: &str,
+    ) -> Result<Outcome, StoreError> {
         let it = self.items.get(id).ok_or(StoreError::NoSuchItem)?;
         if !it.kind.has_text() {
             return Err(StoreError::NotText);
@@ -1224,18 +1263,58 @@ impl Project {
             return Err(StoreError::InTrash);
         }
         let kind = it.kind;
+        let include = it.include_in_export;
         self.can_rewrite(id)?;
+        if self.comments_file(id).is_damaged() {
+            return Err(StoreError::TextUnavailable);
+        }
         let at = current.clamp(at);
-        let (head, tail) = split_at(current, at);
-        let (new, changed) = self.transact(|p| p.create_in(kind, title, &Place::After(id.clone())))?;
+        let (head, tail, tail_start) = split_at(current, at);
+        let (new, mut changed) = self.transact(|p| {
+            let new = p.create_in(kind, title, &Place::After(id.clone()))?;
+            p.item_mut(&new).unwrap().include_in_export = include;
+            Ok(new)
+        })?;
+        let (mut moved, mut kept): (Vec<_>, Vec<_>) =
+            notes.current.iter().cloned().partition(|c| c.start >= tail_start);
+        for c in &mut moved {
+            for pos in [&mut c.start, &mut c.end] {
+                pos.para -= tail_start.para;
+                if pos.para == 0 {
+                    pos.off -= tail_start.off;
+                }
+            }
+            if c.start.para == 0 && tail_start.off > 0 && matches!(c.kind, comments::Kind::Illustration(_)) {
+                c.quote = comments::extract_quote(&tail, c.range());
+            }
+        }
+        for c in &mut kept {
+            if c.end > head.end() {
+                c.end = head.end();
+                c.start = c.start.min(c.end);
+                c.quote = comments::extract_quote(&head, c.range());
+            }
+        }
+        comments::sort_comments(&mut kept);
+        changed.comments.push(CommentEdit::update(id, notes, kept));
+        changed.comments.push(CommentEdit::guard(&new, moved));
         let mut op = Operation::journaled(&self.root, "split");
         let original = self.items[id].title.clone();
         self.snapshot_steps(&mut op, id, current, SnapshotKind::Auto, &original, Some(Reason::Split));
-        let texts =
-            vec![(new.clone(), TextKind::Body, Text::Body(tail.clone())), (id.clone(), TextKind::Body, Text::Body(head.clone()))];
+        let texts = vec![
+            (new.clone(), TextKind::Body, Text::Body(tail.clone())),
+            (id.clone(), TextKind::Body, Text::Body(head.clone())),
+        ];
         let items = changed.items.iter().map(|(i, _)| i.clone()).collect();
-        let undo = vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(head))];
-        Ok(self.finish(op, changed, undo, Outcome { subject: Some(new), items, texts }))
+        let mut undo = vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(head))];
+        for (kind, text) in [
+            (TextKind::Body, Text::Body(tail)),
+            (TextKind::Notes, Text::Plain(String::new())),
+            (TextKind::Synopsis, Text::Plain(String::new())),
+        ] {
+            undo.push((new.clone(), kind, text.clone(), text));
+        }
+        Ok(self.finish(op, changed, undo, Outcome { subject: Some(new), items, texts, ..Outcome::default() }))
     }
 
     /// The documents a merge of `ids` joins, in tree order, the survivor
@@ -1269,6 +1348,9 @@ impl Project {
         }
         for id in &plan {
             self.can_rewrite(id)?;
+            if self.items[id].include_in_export != self.items[&plan[0]].include_in_export {
+                return Err(StoreError::MixedExport);
+            }
         }
         Ok(plan)
     }
@@ -1285,14 +1367,15 @@ impl Project {
         if self.merge_plan(plan)? != plan || texts.len() != plan.len() {
             return Err(StoreError::Changed);
         }
-        let (mut bodies, mut synopses, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut bodies, mut synopses, mut notes, mut anchors) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for t in texts {
             bodies.push(t.body);
             synopses.push(t.synopsis);
             notes.push(t.notes);
+            anchors.push(t.comments);
         }
         let survivor = plan[0].clone();
-        let ((), changed) = self.transact(|p| {
+        let ((), mut changed) = self.transact(|p| {
             let mut keywords = p.items[&survivor].keywords.clone();
             for id in &plan[1..] {
                 for k in &p.items[id].keywords {
@@ -1303,9 +1386,7 @@ impl Project {
             }
             p.item_mut(&survivor).ok_or(StoreError::NoSuchItem)?.keywords = keywords;
             let children: Vec<ItemId> = plan[1..].iter().flat_map(|id| p.children(id).to_vec()).collect();
-            if !children.is_empty() {
-                p.move_in(&children, &Place::LastIn(survivor.clone()))?;
-            }
+            p.move_in(&children, &Place::LastIn(survivor.clone()))?;
             p.trash_in(&plan[1..])
         })?;
         let mut op = Operation::journaled(&self.root, "merge");
@@ -1313,9 +1394,20 @@ impl Project {
             let title = self.items[id].title.clone();
             self.snapshot_steps(&mut op, id, body, SnapshotKind::Auto, &title, Some(Reason::Merge));
         }
-        let body = join_bodies(&bodies);
+        let (body, combined) = join_bodies(&bodies, &anchors);
+        changed.comments.push(CommentEdit::update(&survivor, std::mem::take(&mut anchors[0]), combined));
         let mut texts = vec![(survivor.clone(), TextKind::Body, Text::Body(body.clone()))];
         let mut undo = vec![(survivor.clone(), TextKind::Body, Text::Body(bodies[0].clone()), Text::Body(body))];
+        for (i, id) in plan.iter().enumerate().skip(1) {
+            changed.comments.push(CommentEdit::guard(id, std::mem::take(&mut anchors[i]).into_stored()));
+            for (kind, text) in [
+                (TextKind::Body, Text::Body(bodies[i].clone())),
+                (TextKind::Synopsis, Text::Plain(synopses[i].clone())),
+                (TextKind::Notes, Text::Plain(notes[i].clone())),
+            ] {
+                undo.push((id.clone(), kind, text.clone(), text));
+            }
+        }
         for (kind, parts) in [(TextKind::Synopsis, &synopses), (TextKind::Notes, &notes)] {
             let joined = if kind == TextKind::Notes && parts.iter().any(|s| {
                 s.contains(crate::memos::SEPARATOR) || !crate::memos::parse(s).images.is_empty()
@@ -1330,19 +1422,7 @@ impl Project {
             }
         }
         let items = changed.items.iter().map(|(i, _)| i.clone()).collect();
-        Ok(self.finish(op, changed, undo, Outcome { subject: Some(survivor), items, texts }))
-    }
-
-    /// [`Self::merge_with`] with the synopses and notes that are in the queue
-    /// or on disk.
-    #[cfg(test)]
-    pub fn merge(&mut self, plan: &[ItemId], bodies: Vec<Document>) -> Result<Outcome, StoreError> {
-        let mut texts = Vec::new();
-        for (id, body) in plan.iter().zip(bodies) {
-            let read = |kind| self.plain_file(id, kind).read().map_err(|_| StoreError::TextUnavailable);
-            texts.push(DocumentTexts { body, synopsis: read(TextKind::Synopsis)?, notes: read(TextKind::Notes)? });
-        }
-        self.merge_with(plan, texts)
+        Ok(self.finish(op, changed, undo, Outcome { subject: Some(survivor), items, texts, ..Outcome::default() }))
     }
 
     /// Adds a label, status or keyword with a fresh ID and returns the ID.
@@ -1401,14 +1481,10 @@ impl Project {
                 *n = name.to_string();
             }
         });
-        self.bump_revision_for_keyword_index(kind);
-        Ok(())
-    }
-
-    fn bump_revision_for_keyword_index(&mut self, kind: ValueKind) {
         if kind == ValueKind::Keyword {
             self.revision += 1;
         }
+        Ok(())
     }
 
     /// Recolours a label or keyword to `color`, `#RRGGBB`.
@@ -1476,6 +1552,16 @@ impl Project {
         self.value_exists(ValueKind::Keyword, into)?;
         if from == into {
             return Ok(());
+        }
+        for collection in &mut self.collections.collections {
+            let CollectionKind::Rules { rules, .. } = &mut collection.kind else { continue };
+            for rule in rules {
+                if let Rule::Keywords(KeywordsRuleOp::Includes(id) | KeywordsRuleOp::NotIncludes(id)) = rule
+                    && id == from
+                {
+                    *id = into.to_owned();
+                }
+            }
         }
         self.rewrite_users(
             ValueKind::Keyword,
@@ -1596,15 +1682,9 @@ impl Project {
         Ok(())
     }
 
-    /// How many items (including trashed items) have an entry for each custom field ID.
-    pub fn custom_field_usage(&self) -> HashMap<String, usize> {
-        let mut usage = HashMap::new();
-        for it in self.items.values() {
-            for k in it.custom.keys() {
-                *usage.entry(k.clone()).or_insert(0) += 1;
-            }
-        }
-        usage
+    /// Includes trashed items.
+    pub fn custom_field_usage(&self, id: &str) -> usize {
+        self.items.values().filter(|it| it.custom.contains_key(id)).count()
     }
 
     /// Deletes a custom field and removes its values from all items in one
@@ -1635,6 +1715,13 @@ impl Project {
         )
     }
 
+    fn choice_options(&self, field_id: &str) -> Result<&[ChoiceOption], StoreError> {
+        match self.manifest.custom_field(field_id) {
+            Some(CustomField { kind: CustomFieldKind::Choice(options), .. }) => Ok(options),
+            _ => Err(StoreError::UnknownValue),
+        }
+    }
+
     /// Adds an option to a `Choice` custom field and returns its ID.
     pub fn add_choice_option(
         &mut self,
@@ -1642,10 +1729,7 @@ impl Project {
         name: &str,
         color: Option<&str>,
     ) -> Result<String, StoreError> {
-        let opts = match self.manifest.custom_field(field_id) {
-            Some(CustomField { kind: CustomFieldKind::Choice(opts), .. }) => opts,
-            _ => return Err(StoreError::UnknownValue),
-        };
+        let opts = self.choice_options(field_id)?;
         let name = name.trim();
         if name.is_empty() {
             return Err(StoreError::EmptyName);
@@ -1657,11 +1741,10 @@ impl Project {
         let opt = ChoiceOption {
             id: id.clone(),
             name: name.to_string(),
-            color: normalize_color(color),
+            color: super::item::trimmed(color),
         };
         self.update_manifest(move |m| {
-            if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == field_id)
-                && let CustomFieldKind::Choice(opts) = &mut f.kind
+            if let Some(opts) = m.choice_options_mut(field_id)
             {
                 opts.push(opt);
             }
@@ -1671,10 +1754,7 @@ impl Project {
 
     /// Renames an option of a `Choice` custom field. Only the manifest is written.
     pub fn rename_choice_option(&mut self, field_id: &str, opt_id: &str, name: &str) -> Result<(), StoreError> {
-        let opts = match self.manifest.custom_field(field_id) {
-            Some(CustomField { kind: CustomFieldKind::Choice(opts), .. }) => opts,
-            _ => return Err(StoreError::UnknownValue),
-        };
+        let opts = self.choice_options(field_id)?;
         if !opts.iter().any(|o| o.id == opt_id) {
             return Err(StoreError::UnknownValue);
         }
@@ -1688,8 +1768,7 @@ impl Project {
             None => {}
         }
         self.update_manifest(|m| {
-            if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == field_id)
-                && let CustomFieldKind::Choice(opts) = &mut f.kind
+            if let Some(opts) = m.choice_options_mut(field_id)
                 && let Some(opt) = opts.iter_mut().find(|o| o.id == opt_id)
             {
                 opt.name = name.to_string();
@@ -1705,19 +1784,13 @@ impl Project {
         opt_id: &str,
         color: Option<&str>,
     ) -> Result<(), StoreError> {
-        let opt = match self.manifest.custom_field(field_id) {
-            Some(CustomField { kind: CustomFieldKind::Choice(opts), .. }) => {
-                opts.iter().find(|o| o.id == opt_id).ok_or(StoreError::UnknownValue)?
-            }
-            _ => return Err(StoreError::UnknownValue),
-        };
-        let color = normalize_color(color);
+        let opt = self.choice_options(field_id)?.iter().find(|o| o.id == opt_id).ok_or(StoreError::UnknownValue)?;
+        let color = super::item::trimmed(color);
         if opt.color == color {
             return Ok(());
         }
         self.update_manifest(move |m| {
-            if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == field_id)
-                && let CustomFieldKind::Choice(opts) = &mut f.kind
+            if let Some(opts) = m.choice_options_mut(field_id)
                 && let Some(opt) = opts.iter_mut().find(|o| o.id == opt_id)
             {
                 opt.color = color;
@@ -1728,19 +1801,14 @@ impl Project {
 
     /// Moves an option of a `Choice` custom field to place `to`; past the end is the end.
     pub fn move_choice_option(&mut self, field_id: &str, opt_id: &str, to: usize) -> Result<(), StoreError> {
-        let opts = match self.manifest.custom_field(field_id) {
-            Some(CustomField { kind: CustomFieldKind::Choice(opts), .. }) => opts,
-            _ => return Err(StoreError::UnknownValue),
-        };
+        let opts = self.choice_options(field_id)?;
         let from = opts.iter().position(|o| o.id == opt_id).ok_or(StoreError::UnknownValue)?;
         let to = to.min(opts.len() - 1);
         if from == to {
             return Ok(());
         }
         self.update_manifest(|m| {
-            if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == field_id)
-                && let CustomFieldKind::Choice(opts) = &mut f.kind
-            {
+            if let Some(opts) = m.choice_options_mut(field_id) {
                 let opt = opts.remove(from);
                 opts.insert(to, opt);
             }
@@ -1748,28 +1816,22 @@ impl Project {
         Ok(())
     }
 
-    /// How many items (including trashed items) currently choose each option ID
-    /// of `field_id`.
-    pub fn choice_option_usage(&self, field_id: &str) -> HashMap<String, usize> {
-        let mut usage = HashMap::new();
-        if !matches!(self.manifest.custom_field(field_id), Some(CustomField { kind: CustomFieldKind::Choice(_), .. })) {
-            return usage;
+    /// Includes trashed items.
+    pub fn choice_option_usage(&self, field_id: &str, option: &str) -> usize {
+        if self.choice_options(field_id).is_err() {
+            return 0;
         }
-        for it in self.items.values() {
-            if let Some(CustomScalar::Str(opt_id)) = it.custom.get(field_id) {
-                *usage.entry(opt_id.clone()).or_insert(0) += 1;
-            }
-        }
-        usage
+        self.items
+            .values()
+            .filter(|it| matches!(it.custom.get(field_id), Some(CustomScalar::Str(s)) if s == option))
+            .count()
     }
 
     /// Deletes an option from a `Choice` custom field and clears it from every
     /// item that holds it in one journaled operation.
     pub fn remove_choice_option(&mut self, field_id: &str, opt_id: &str) -> Result<(), StoreError> {
-        match self.manifest.custom_field(field_id) {
-            Some(CustomField { kind: CustomFieldKind::Choice(opts), .. })
-                if opts.iter().any(|o| o.id == opt_id) => {}
-            _ => return Err(StoreError::UnknownValue),
+        if !self.choice_options(field_id)?.iter().any(|o| o.id == opt_id) {
+            return Err(StoreError::UnknownValue);
         }
         let users: Vec<ItemId> = self
             .items
@@ -1784,9 +1846,7 @@ impl Project {
                 it.custom.remove(field_id);
             },
             |m| {
-                if let Some(f) = m.custom_fields.iter_mut().find(|f| f.id == field_id)
-                    && let CustomFieldKind::Choice(opts) = &mut f.kind
-                {
+                if let Some(opts) = m.choice_options_mut(field_id) {
                     opts.retain(|o| o.id != opt_id);
                 }
             },
@@ -1797,13 +1857,6 @@ impl Project {
     pub fn empty_trash(&mut self) -> usize {
         let all = self.trash_plan(None).unwrap();
         self.delete_planned(None, &all).unwrap()
-    }
-
-    /// Deletes items in the trash for good, each with its descendants, with
-    /// nobody to ask. Returns how many items went.
-    pub fn delete_from_trash(&mut self, ids: &[ItemId]) -> Result<usize, StoreError> {
-        let all = self.trash_plan(Some(ids))?;
-        self.delete_planned(Some(ids), &all)
     }
 
     /// Every item that goes when `ids` in the trash are deleted for good,
@@ -1822,9 +1875,10 @@ impl Project {
 
     /// Deletes the items the writer confirmed, as [`Self::trash_plan`] of
     /// `ids` gave them, for good. It refuses when the plan is another by now:
-    /// something they were not asked about would go. Each item's folder goes,
-    /// snapshots included, as one operation. The tree's undo history is
-    /// cleared, since it may name them. Returns how many items went.
+    /// something they were not asked about would go. One operation removes
+    /// each item's file, attachments and snapshots, and removes tree folders
+    /// only when empty. Clears the tree's undo history, since it may name
+    /// deleted items. Returns how many items went.
     pub fn delete_planned(&mut self, ids: Option<&[ItemId]>, confirmed: &[ItemId]) -> Result<usize, StoreError> {
         if self.trash_plan(ids)? != confirmed {
             return Err(StoreError::Changed);
@@ -1838,19 +1892,13 @@ impl Project {
             return 0;
         }
         let count = gone.len();
-        if !self.missing.is_empty() {
-            let folders: HashSet<_> = gone
+        let folders: HashSet<_> =
+            gone.iter().filter_map(|id| self.files.get(id)).filter(|l| l.directory).map(|l| l.path.as_path()).collect();
+        gone.extend(
+            self.missing
                 .iter()
-                .filter_map(|id| self.files.get(id))
-                .filter(|l| l.directory)
-                .map(|l| l.path.as_path())
-                .collect();
-            gone.extend(
-                self.missing
-                    .iter()
-                    .filter_map(|(id, (_, loc))| loc.path.ancestors().any(|p| folders.contains(p)).then(|| id.clone())),
-            );
-        }
+                .filter_map(|(id, (_, loc))| loc.path.ancestors().any(|p| folders.contains(p)).then(|| id.clone())),
+        );
         let mut op = Operation::journaled(&self.root, name);
         let mut empty = Vec::new();
         for id in &gone {
@@ -1883,7 +1931,7 @@ impl Project {
     /// the trash. The outcome lists the new documents.
     pub fn import_documents(&mut self, docs: Vec<(String, Document)>, place: Place) -> Result<Outcome, StoreError> {
         if docs.is_empty() {
-            return Ok(Outcome { subject: None, items: Vec::new(), texts: Vec::new() });
+            return Ok(Outcome::default());
         }
         let (ids, changed) = self.transact(|p| {
             let mut ids: Vec<ItemId> = Vec::new();
@@ -1896,9 +1944,13 @@ impl Project {
             }
             Ok(ids)
         })?;
-        let texts: Vec<(ItemId, TextKind, Text)> =
-            ids.iter().zip(docs).filter(|(_, (_, d))| !d.is_empty()).map(|(id, (_, d))| (id.clone(), TextKind::Body, Text::Body(d))).collect();
-        let done = Outcome { subject: ids.first().cloned(), items: ids, texts };
+        let texts: Vec<(ItemId, TextKind, Text)> = ids
+            .iter()
+            .zip(docs)
+            .filter(|(_, (_, d))| !d.is_empty())
+            .map(|(id, (_, d))| (id.clone(), TextKind::Body, Text::Body(d)))
+            .collect();
+        let done = Outcome { subject: ids.first().cloned(), items: ids, texts, ..Outcome::default() };
         Ok(self.finish(Operation::journaled(&self.root, "import"), changed, Vec::new(), done))
     }
 
@@ -1915,7 +1967,8 @@ impl Project {
         self.snapshot_steps(&mut op, id, current, SnapshotKind::Auto, &title, Some(Reason::Restore));
         let texts = vec![(id.clone(), TextKind::Body, Text::Body(snapshot.clone()))];
         let undo = vec![(id.clone(), TextKind::Body, Text::Body(current.clone()), Text::Body(snapshot))];
-        Ok(self.finish(op, Touched::default(), undo, Outcome { subject: Some(id.clone()), items: vec![id.clone()], texts }))
+        let done = Outcome { subject: Some(id.clone()), items: vec![id.clone()], texts, ..Outcome::default() };
+        Ok(self.finish(op, Touched::default(), undo, done))
     }
 }
 
@@ -1965,7 +2018,7 @@ impl Project {
         }
         let tops = self.top_level(ids)?;
         let titles: Vec<String> = tops.iter().map(|t| copy_title(&self.items[t])).collect();
-        let (copies, changed) = self.transact(|p| {
+        let (copies, mut changed) = self.transact(|p| {
             let mut copies: Vec<(ItemId, ItemId)> = Vec::new();
             for (top, title) in tops.iter().zip(&titles) {
                 let copy = p.copy_in(top, &Place::After(top.clone()), title)?;
@@ -1981,10 +2034,31 @@ impl Project {
             }
             Ok(copies)
         })?;
-        let copy_of: HashMap<&ItemId, &ItemId> = copies.iter().map(|(o, c)| (o, c)).collect();
         let mut new_texts: Vec<(ItemId, TextKind, Text)> = Vec::new();
-        for (original, DocumentTexts { body, synopsis, notes }) in texts {
-            let copy = copy_of[&original];
+        let mut texts = texts;
+        let mut note_ids = HashMap::new();
+        for ((original, copy), (_, text)) in copies.iter().zip(&mut texts) {
+            for c in &mut text.comments.current {
+                let old = std::mem::replace(&mut c.id, comments::new_note_id());
+                note_ids.insert(
+                    comments::Target::Note { doc: original.clone(), note: old },
+                    comments::Target::Note { doc: copy.clone(), note: c.id.clone() },
+                );
+            }
+        }
+        for ((_, copy), (_, DocumentTexts { body, comments, synopsis, notes })) in copies.iter().zip(texts) {
+            let mut comments = comments.current;
+            for c in &mut comments {
+                if let comments::Kind::Link(target) = &mut c.kind
+                    && let Some(new) = note_ids.get(target)
+                {
+                    target.clone_from(new);
+                }
+            }
+            if !comments.is_empty() {
+                comments::sort_comments(&mut comments);
+                changed.comments.push(CommentEdit::guard(copy, comments));
+            }
             if !body.is_empty() {
                 new_texts.push((copy.clone(), TextKind::Body, Text::Body(body)));
             }
@@ -1994,8 +2068,8 @@ impl Project {
                 }
             }
         }
-        let items = self.in_tree_order(&copies.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>());
-        let done = Outcome { subject: copies.first().map(|(_, c)| c.clone()), items, texts: new_texts };
+        let items: Vec<_> = copies.into_iter().map(|(_, c)| c).collect();
+        let done = Outcome { subject: items.first().cloned(), items, texts: new_texts, ..Outcome::default() };
         Ok(self.finish(Operation::journaled(&self.root, "duplicate"), changed, Vec::new(), done))
     }
 
@@ -2004,6 +2078,8 @@ impl Project {
         let id = self.create_in(src.kind, title, place)?;
         let it = self.item_mut(&id).ok_or(StoreError::NoSuchItem)?;
         it.include_in_export = src.include_in_export;
+        it.mode_lock = src.mode_lock;
+        it.target = src.target;
         it.defaults = src.defaults;
         it.indent_assist = src.indent_assist;
         it.icon = src.icon;
@@ -2057,12 +2133,41 @@ impl Project {
         current: &dyn Fn(&ItemId, TextKind) -> Option<Text>,
     ) -> Result<Outcome, StoreError> {
         let mut read = Vec::new();
-        let items: Vec<&Replacement> = items
-            .iter()
-            .filter(|r| self.as_seen(r, current).map(|versions| read.extend(versions)).is_some())
-            .collect();
+        let mut confirmed = Vec::with_capacity(items.len());
+        let mut notes = Vec::new();
+        let mut note_versions = Vec::new();
+        let mut unreadable_comments = 0;
+        for r in items {
+            let Some(versions) = self.as_seen(r, current) else { continue };
+            if !r.body_edits.is_empty()
+                && let Some((_, Text::Body(old), Text::Body(new))) = r.texts.iter().find(|t| t.0 == TextKind::Body)
+            {
+                let file = self.comments_file(&r.id);
+                let (before, version) = match file.read_list() {
+                    Ok(notes) if !file.is_damaged() => notes,
+                    _ => {
+                        unreadable_comments += 1;
+                        continue;
+                    }
+                };
+                if file.seen.is_tracked(&file.path) && !self.queue.knows(&version) {
+                    continue;
+                }
+                if !before.is_empty() {
+                    let mut after = before.clone();
+                    comments::replace_in_project(&mut after, old, &r.body_edits, new);
+                    if after != before {
+                        notes.push(CommentEdit { id: r.id.clone(), before, after });
+                        note_versions.push(version);
+                    }
+                }
+            }
+            read.extend(versions);
+            confirmed.push(r);
+        }
+        let items = confirmed;
         if items.is_empty() {
-            return Ok(Outcome::default());
+            return Ok(Outcome { unreadable_comments, ..Outcome::default() });
         }
         for r in &items {
             let it = self.items.get(&r.id).ok_or(StoreError::NoSuchItem)?;
@@ -2079,9 +2184,9 @@ impl Project {
         if read.iter().any(|(kind, version)| *kind == TextKind::Body && version.not_utf8()) {
             return Err(StoreError::NotUtf8);
         }
-        self.accept_last_before_commit(read.iter().map(|(_, version)| version))?;
+        self.accept_last_before_commit(read.iter().map(|(_, version)| version).chain(&note_versions))?;
         let titles: Vec<String> = items.iter().map(|r| self.items[&r.id].title.clone()).collect();
-        let ((), changed) = self.transact(|p| {
+        let ((), mut changed) = self.transact(|p| {
             for r in &items {
                 if let Some((_, t)) = &r.title {
                     p.item_mut(&r.id).ok_or(StoreError::NoSuchItem)?.title = t.clone();
@@ -2089,6 +2194,7 @@ impl Project {
             }
             Ok(())
         })?;
+        changed.comments = notes;
         let mut op = Operation::journaled(&self.root, "replace");
         for (r, title) in items.iter().zip(&titles) {
             for (kind, before, _) in &r.texts {
@@ -2099,21 +2205,19 @@ impl Project {
         }
         let texts: Vec<(ItemId, TextKind, Text)> =
             items.iter().flat_map(|r| r.texts.iter().map(|(k, _, after)| (r.id.clone(), *k, after.clone()))).collect();
-        let mut ids: Vec<ItemId> = changed.items.iter().map(|(i, _)| i.clone()).collect();
-        for r in &items {
-            if !ids.contains(&r.id) && (r.title.is_some() || !r.texts.is_empty()) {
-                ids.push(r.id.clone());
-            }
-        }
+        let renamed = changed.items.iter().map(|(id, _)| id);
+        let replaced = items.iter().filter(|r| r.title.is_some() || !r.texts.is_empty()).map(|r| &r.id);
+        let mut seen = HashSet::with_capacity(items.len());
+        let ids = renamed.chain(replaced).filter(|&id| seen.insert(id)).cloned().collect();
         let undo = items
             .iter()
             .flat_map(|r| r.texts.iter().map(|(k, before, after)| (r.id.clone(), *k, before.clone(), after.clone())))
             .collect();
-        Ok(self.finish(op, changed, undo, Outcome { subject: None, items: ids, texts }))
+        Ok(self.finish(op, changed, undo, Outcome { items: ids, texts, unreadable_comments, ..Outcome::default() }))
     }
 }
 
-fn split_at(d: &Document, at: Pos) -> (Document, Document) {
+fn split_at(d: &Document, at: Pos) -> (Document, Document, Pos) {
     let (head_end, tail_start) = if at.para > 0 && at.off == 0 {
         (Pos::new(at.para - 1, d.para(at.para - 1).len()), at)
     } else if at.para + 1 < d.len() && at.off == d.para(at.para).len() {
@@ -2124,18 +2228,34 @@ fn split_at(d: &Document, at: Pos) -> (Document, Document) {
     (
         Document::from_paragraphs(d.fragment(d.start()..head_end)),
         Document::from_paragraphs(d.fragment(tail_start..d.end())),
+        tail_start,
     )
 }
 
-fn join_bodies(bodies: &[Document]) -> Document {
+fn join_bodies(bodies: &[Document], anchors: &[AnchoredComments]) -> (Document, Vec<Comment>) {
     let mut paras: Vec<Arc<Paragraph>> = Vec::new();
-    for b in bodies.iter().filter(|b| !b.is_empty()) {
+    let mut notes = Vec::new();
+    let mut ids = HashSet::new();
+    for (b, anchored) in bodies.iter().zip(anchors) {
+        let list = &anchored.current;
+        if b.is_empty() && list.is_empty() {
+            continue;
+        }
         if !paras.is_empty() {
             paras.push(Arc::new(Paragraph::default()));
         }
+        for mut c in list.iter().cloned() {
+            if !ids.insert(c.id.clone()) {
+                c.id = comments::new_note_id();
+            }
+            c.start.para += paras.len();
+            c.end.para += paras.len();
+            notes.push(c);
+        }
         paras.extend(b.paragraphs().iter().cloned());
     }
-    Document::from_arcs(paras)
+    comments::sort_comments(&mut notes);
+    (Document::from_arcs(paras), notes)
 }
 
 fn join_plain(parts: &[String]) -> String {

@@ -140,9 +140,7 @@ impl MyersSearch {
                 }
             }
         }
-        let Some(end) = whole.or_else(|| self.furthest_in_last_level()) else {
-            return (n as usize, m as usize);
-        };
+        let end = whole.unwrap_or_else(|| self.furthest_in_last_level());
         let mut diagonal = end.diagonal;
         for edits in (0..=end.edits).rev() {
             let (entered, from_diagonal) = self.entry(edits, diagonal, n, m);
@@ -157,12 +155,14 @@ impl MyersSearch {
         (end.x as usize, (end.x - end.diagonal) as usize)
     }
 
-    fn furthest_in_last_level(&self) -> Option<PathEnd> {
-        let level = self.levels.last()?;
+    fn furthest_in_last_level(&self) -> PathEnd {
+        let level = &self.levels[self.levels.len() - 1];
         let edits = self.levels.len() as isize - 1;
         let reached = self.furthest_x[level.first..].iter().zip((level.lowest_diagonal..).step_by(2));
         let reached = reached.filter_map(|(&x, diagonal)| Some(PathEnd { edits, diagonal, x: x? }));
-        reached.max_by_key(|end| end.x + (end.x - end.diagonal))
+        reached
+            .max_by_key(|end| end.x + (end.x - end.diagonal))
+            .expect("each unfinished edit path can advance at least one step")
     }
 
     fn furthest_x_at(&self, edits: isize, diagonal: isize) -> Option<isize> {

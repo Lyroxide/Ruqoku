@@ -6,7 +6,7 @@ use gpui_kit::{
     canvas, fill, outline, point, px, quad,
 };
 
-use ruqoku_core::compare::{Extent, Marked};
+use ruqoku_core::compare::{Comparison, Extent, Marked};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::project::WritingMode;
 use ruqoku_editor::{DocPos, EditorView, Typeface};
@@ -104,12 +104,12 @@ struct Placed {
     numbers: Vec<(usize, Cell)>,
     missing_here: Vec<(usize, Cell)>,
     edges: Vec<Place>,
-    pitch: Option<f32>,
+    pitch: f32,
 }
 
 fn placed(text: &Marked, editor: &mut EditorView, current: Option<usize>, cx: &App) -> Placed {
     let mode = editor.mode();
-    let mut out = Placed { pitch: editor.page_box().map(|b| b.pitch), ..Placed::default() };
+    let mut out = Placed { pitch: editor.page_box().map_or(0.0, |b| b.pitch), ..Placed::default() };
     let Some((first, last)) = editor.visible_text() else { return out };
     let (first, last) = (first.pos.para, last.pos.para);
     let Marked { doc, marks, anchors } = text;
@@ -122,9 +122,8 @@ fn placed(text: &Marked, editor: &mut EditorView, current: Option<usize>, cx: &A
     let mut runs = Vec::new();
     let from = marks.partition_point(|m| m.para < first);
     for (i, m) in marks.iter().enumerate().skip(from).take_while(|(_, m)| m.para <= last) {
-        let Some(para) = doc.paragraphs().get(m.para) else { break };
         let bytes = match &m.extent {
-            Extent::Paragraph => 0..para.text.len(),
+            Extent::Paragraph => 0..doc.para(m.para).len(),
             Extent::Range(r) => r.clone(),
         };
         let begins = i == 0 || marks[i - 1].change != m.change;
@@ -151,25 +150,25 @@ fn placed(text: &Marked, editor: &mut EditorView, current: Option<usize>, cx: &A
 
 pub(super) fn laid_over(
     editor: &Entity<EditorView>,
-    text: &Arc<Marked>,
+    comparison: Arc<Comparison>,
+    text: fn(&Comparison) -> &Marked,
     current: Option<usize>,
     c: &Chrome,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let (editor, text, c) = (editor.clone(), text.clone(), c.clone());
+    let (editor, c) = (editor.clone(), c.clone());
     let mode = editor.read(cx).mode();
     let font = Typeface::Gothic.font(cx);
     canvas(
-        move |_, _, cx| editor.update(cx, |e, cx| placed(&text, e, current, cx)),
+        move |_, _, cx| editor.update(cx, |e, cx| placed(text(&comparison), e, current, cx)),
         move |bounds, placed, window, cx| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 let mark = |k: usize| if current == Some(k) { c.accent } else { c.faint };
                 for (k, before) in &placed.missing_here {
                     window.paint_quad(fill(before.at.bar().in_window(mode), mark(*k)));
                 }
-                let pitch = |at: &Place| placed.pitch.unwrap_or(at.size() * 1.8);
                 for at in &placed.edges {
-                    let edge = outline(at.edged(pitch(at)).in_window(mode), c.accent, BorderStyle::Solid);
+                    let edge = outline(at.edged(placed.pitch).in_window(mode), c.accent, BorderStyle::Solid);
                     window.paint_quad(edge.border_widths(px(EDGE)).corner_radii(px(3.0)));
                 }
                 let start = Place::on_page(bounds, mode).along.0;
@@ -187,7 +186,7 @@ pub(super) fn laid_over(
                     };
                     let line = window.text_system().shape_line(digits, scale::COUNT, &[run], None);
                     let width = line.width.as_f32();
-                    let circle = at.number(width, annotation_spans, pitch(at), start, mode).in_window(mode);
+                    let circle = at.number(width, annotation_spans, placed.pitch, start, mode).in_window(mode);
                     let round = circle.size.width.min(circle.size.height) / 2.0;
                     window.paint_quad(quad(circle, round, ground, px(1.0), mark(*k), BorderStyle::Solid));
                     let origin = point(circle.center().x - line.width / 2.0, circle.top());

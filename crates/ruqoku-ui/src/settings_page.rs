@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement,
@@ -21,43 +21,44 @@ use ruqoku_core::names::RubyRule;
 use ruqoku_core::project::{CustomFieldType, WritingMode};
 use ruqoku_core::save_queue::{Folder, SaveQueue};
 use ruqoku_core::settings::{
-    AppSettings, AssistSettings, BoundaryStyle, CardLabel, DAY_START_HOUR, GridDirection, HeadMargin, HeadNotes,
-    ModeAppearance, READING_SPEED, SNAPSHOT_LIMIT, TabInserts, Tcy, TreeBadge, TreeLabel, paths,
+    AppSettings, AssistSettings, BoundaryStyle, CardLabel, GridDirection, HeadMargin, HeadNotes, ModeAppearance,
+    TabInserts, Tcy, TreeBadge, TreeLabel, paths,
 };
 use ruqoku_core::targets::{ProjectTargets, SessionTarget, Weekday, WeekdaySet};
 use ruqoku_core::text::Strictness;
 use ruqoku_core::timestamp;
-use ruqoku_editor::{EditorConfig, EditorView, Translate};
 use ruqoku_editor::keymap::context::SETTINGS;
+use ruqoku_editor::{EditorConfig, EditorView, Translate};
 use ruqoku_text::{
-    FaceInfo, IssueSeverity, SystemFontEntry, faces_in_file, import_font_file, remove_imported_family,
+    FaceInfo, FontValidation, IssueSeverity, SystemFontEntry, faces_in_file, import_font_file, remove_imported_family,
 };
 
 use crate::actions::*;
-use crate::page::{self, Go, StrokeGroup};
 use crate::custom_field_settings::CustomFieldSettings;
 use crate::fonts_ui::{self, SystemCatalogue};
+use crate::page::{self, Go, StrokeGroup};
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::{self, TypeScale};
 use crate::shortcuts::ShortcutEditor;
 use crate::stats_popover::deadline_note;
 use crate::theme::{Chrome, chrome};
 use crate::value_settings::ValueSettings;
-use crate::widgets::{self, IconButton};
 use crate::widgets::Named;
+use crate::widgets::{self, IconButton};
 
 mod about;
 mod backups;
 mod discord;
 mod fonts;
 mod given;
+pub(crate) use given::NameField;
 pub(crate) mod look;
 mod paper;
 mod presets;
 mod rows;
 
-pub(crate) use rows::GUTTER;
 use rows::{Entry, Group, Shown, f32_changed, mark_found, matches_terms, only_found, terms_of};
+pub(crate) use rows::{GUTTER, move_buttons, sync_color};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
@@ -74,7 +75,7 @@ pub enum Category {
 }
 
 impl Category {
-    const ALL: [Category; 9] = [
+    pub const ALL: [Category; 9] = [
         Category::General,
         Category::Look,
         Category::Editor,
@@ -163,11 +164,31 @@ enum RowsFor {
     Band,
 }
 
+fn step_spacing(value: f32, delta: i32) -> f32 {
+    ((value + delta as f32 * 0.1) * 100.0).round() / 100.0
+}
+
+struct ProjectFields {
+    model: WeakEntity<ProjectModel>,
+    backdrop: paper::BackdropEditor,
+    pairs: Entity<InputState>,
+    closing: Entity<InputState>,
+    title: Entity<InputState>,
+    author: Entity<InputState>,
+    separator: Entity<InputState>,
+    ms_target: Entity<InputState>,
+    deadline: Entity<InputState>,
+    session_fixed: Entity<InputState>,
+    defaults: Entity<crate::templates::Defaults>,
+    values: Entity<ValueSettings>,
+    custom_fields: Entity<CustomFieldSettings>,
+}
+
 pub struct SettingsPage {
     focus: FocusHandle,
     category: Category,
     mode: WritingMode,
-    project: Option<WeakEntity<ProjectModel>>,
+    project: Option<ProjectFields>,
     search: Entity<InputState>,
     tabs: Vec<FocusHandle>,
     body: page::Body,
@@ -184,7 +205,6 @@ pub struct SettingsPage {
     fonts_revealed: std::collections::HashMap<&'static str, Option<FamilyId>>,
     /// A sample of writing as the editor settings set it out.
     preview: Entity<EditorView>,
-    editor_backdrop: Option<paper::BackdropEditor>,
     /// The focus-mode preset shown; `None`: the default one.
     preset: Option<String>,
     preset_editor: Option<presets::PresetEditor>,
@@ -197,24 +217,12 @@ pub struct SettingsPage {
     /// editor" follows.
     pane_mode: Option<WritingMode>,
     show_all_system_fonts: bool,
-    font_validation: Option<(String, Vec<(IssueSeverity, String)>)>,
+    font_validation: std::collections::HashMap<FamilyId, FontValidation>,
     font_notice: Option<(String, bool)>,
     pending_collection: Option<PendingCollection>,
     fonts_dir_override: Option<PathBuf>,
     pairs: Entity<InputState>,
     closing: Entity<InputState>,
-    proj_pairs: Option<Entity<InputState>>,
-    proj_closing: Option<Entity<InputState>>,
-    title: Option<Entity<InputState>>,
-    author: Option<Entity<InputState>>,
-    separator: Option<Entity<InputState>>,
-    ms_target: Option<Entity<InputState>>,
-    defaults: Option<Entity<crate::templates::Defaults>>,
-    deadline: Option<Entity<InputState>>,
-    deadline_invalid: bool,
-    session_fixed: Option<Entity<InputState>>,
-    values: Option<Entity<ValueSettings>>,
-    custom_fields: Option<Entity<CustomFieldSettings>>,
     shortcuts: Entity<ShortcutEditor>,
     untyped: given::UntypedFields,
     _subs: Vec<Subscription>,
@@ -262,9 +270,18 @@ impl AppFiles {
 impl Global for AppFiles {}
 
 pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
+    let before = cx.lang();
     cx.global_mut::<EditorConfig>().update_settings(f);
+    if cx.lang() != before {
+        gpui_kit::component::set_locale(cx.lang().code());
+    }
     save_settings(cx);
     cx.refresh_windows();
+}
+
+pub(crate) fn change_and_refresh_menus(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
+    update_settings(cx, f);
+    crate::menus::install(cx);
 }
 
 pub(crate) fn save_settings(cx: &App) {
@@ -330,8 +347,7 @@ impl SettingsPage {
                 let v = i.read(cx).value().to_string();
                 if v.chars().count() % 2 == 0 {
                     this.untyped.keep(&i, cx);
-                    update_settings(cx, |s| s.assists.pairs = v);
-                    this.changed(cx);
+                    this.set(cx, |s| s.assists.pairs = v);
                 }
             }
         }));
@@ -339,19 +355,14 @@ impl SettingsPage {
             if matches!(ev, InputEvent::Change) && !this.untyped.untouched(&i, cx) {
                 let v = i.read(cx).value().to_string();
                 this.untyped.keep(&i, cx);
-                update_settings(cx, |s| s.assists.warn_closing = v);
-                this.changed(cx);
+                this.set(cx, |s| s.assists.warn_closing = v);
             }
         }));
-        let (mut title, mut author, mut separator, mut values, mut custom_fields) = (None, None, None, None, None);
-        let (mut proj_pairs, mut proj_closing) = (None, None);
-        let (mut ms_target, mut deadline, mut session_fixed) = (None, None, None);
-        let mut defaults = None;
         let mut paper = None;
-        let mut editor_backdrop = None;
-        if let Some(p) = project.as_ref().and_then(|p| p.upgrade()) {
+        let project = project.and_then(|model| {
+            let p = model.upgrade()?;
             let editor_paper = p.read(cx).paper.clone();
-            editor_backdrop = Some(paper::BackdropEditor::new(window, cx));
+            let backdrop = paper::BackdropEditor::new(window, cx);
             subs.push(cx.observe(&editor_paper, |_, _, cx| cx.notify()));
             paper = Some(editor_paper);
             // The Discord preview may open before the first manuscript count finishes.
@@ -361,17 +372,15 @@ impl SettingsPage {
                 }
             }));
             let m = p.read(cx).project().manifest().clone();
-            defaults = Some(cx.new(|cx| crate::templates::Defaults::new(p.clone(), m.manuscript.clone(), window, cx)));
+            let defaults = cx.new(|cx| crate::templates::Defaults::new(p.clone(), m.manuscript.clone(), window, cx));
             let pa = p.read(cx).effective_assists(cx);
             let t = cx.new(|cx| InputState::new(window, cx).default_value(m.title.clone()));
             let a = cx.new(|cx| InputState::new(window, cx).default_value(m.author.clone()));
             let sep =
                 cx.new(|cx| InputState::new(window, cx).placeholder("＊＊＊").default_value(m.separator_line.clone()));
-            for (input, field) in [
-                (&t, ProjectField::Title),
-                (&a, ProjectField::Author),
-                (&sep, ProjectField::Separator),
-            ] {
+            for (input, field) in
+                [(&t, ProjectField::Title), (&a, ProjectField::Author), (&sep, ProjectField::Separator)]
+            {
                 subs.push(cx.subscribe(input, move |this: &mut Self, i, ev: &InputEvent, cx| {
                     if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                         this.commit_field(field, &i, cx);
@@ -389,11 +398,7 @@ impl SettingsPage {
             let dl_val = m.targets.deadline.map(timestamp::format_day).unwrap_or_default();
             let dl_in = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD").default_value(dl_val));
             subs.push(cx.subscribe(&dl_in, |this: &mut Self, i, ev: &InputEvent, cx| match ev {
-                InputEvent::Change => {
-                    let raw = i.read(cx).value().trim().to_string();
-                    this.deadline_invalid = !raw.is_empty() && timestamp::parse_day(&raw).is_none();
-                    cx.notify();
-                }
+                InputEvent::Change => cx.notify(),
                 InputEvent::Blur | InputEvent::PressEnter { .. } => this.commit_deadline(&i, cx),
                 _ => {}
             }));
@@ -412,7 +417,7 @@ impl SettingsPage {
             let pc = cx.new(|cx| InputState::new(window, cx).default_value(pa.warn_closing.clone()));
             subs.push(cx.subscribe(&pp, |this: &mut Self, i, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) && !this.untyped.untouched(&i, cx) {
-                    let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) else { return };
+                    let Some((_, p)) = this.active_project() else { return };
                     if p.read(cx).project().manifest().use_app_assists {
                         return;
                     }
@@ -425,7 +430,7 @@ impl SettingsPage {
             }));
             subs.push(cx.subscribe(&pc, |this: &mut Self, i, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) && !this.untyped.untouched(&i, cx) {
-                    let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) else { return };
+                    let Some((_, p)) = this.active_project() else { return };
                     if p.read(cx).project().manifest().use_app_assists {
                         return;
                     }
@@ -434,17 +439,22 @@ impl SettingsPage {
                     this.update_project_assists(cx, |a| a.warn_closing = v);
                 }
             }));
-            title = Some(t);
-            author = Some(a);
-            separator = Some(sep);
-            ms_target = Some(ms_in);
-            deadline = Some(dl_in);
-            session_fixed = Some(sf_in);
-            values = Some(cx.new(|cx| ValueSettings::new(&p, window, cx)));
-            custom_fields = Some(cx.new(|cx| CustomFieldSettings::new(&p, window, cx)));
-            proj_pairs = Some(pp);
-            proj_closing = Some(pc);
-        }
+            Some(ProjectFields {
+                model,
+                backdrop,
+                pairs: pp,
+                closing: pc,
+                title: t,
+                author: a,
+                separator: sep,
+                ms_target: ms_in,
+                deadline: dl_in,
+                session_fixed: sf_in,
+                defaults,
+                values: cx.new(|cx| ValueSettings::new(&p, window, cx)),
+                custom_fields: cx.new(|cx| CustomFieldSettings::new(&p, window, cx)),
+            })
+        });
         let body = page::Body::default();
         let shortcuts = cx.new(|cx| ShortcutEditor::new(body.clone(), window, cx));
         SettingsPage {
@@ -466,7 +476,6 @@ impl SettingsPage {
             preset_font_scroll: gpui_kit::UniformListScrollHandle::new(),
             fonts_revealed: Default::default(),
             preview: fonts::sample_view(paper, window, cx),
-            editor_backdrop,
             preset: None,
             preset_editor: None,
             preset_error: None,
@@ -475,66 +484,60 @@ impl SettingsPage {
             preset_preview: fonts::sample_view(None, window, cx),
             pane_mode: None,
             show_all_system_fonts: false,
-            font_validation: None,
+            font_validation: Default::default(),
             font_notice: None,
             pending_collection: None,
             fonts_dir_override: None,
             pairs,
             closing,
-            proj_pairs,
-            proj_closing,
-            title,
-            author,
-            separator,
-            ms_target,
-            defaults,
-            deadline,
-            deadline_invalid: false,
-            session_fixed,
-            values,
-            custom_fields,
             shortcuts,
             untyped: given::UntypedFields::default(),
             _subs: subs,
         }
     }
 
+    fn active_project(&self) -> Option<(&ProjectFields, Entity<ProjectModel>)> {
+        let form = self.project.as_ref()?;
+        Some((form, form.model.upgrade()?))
+    }
+
     fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app = &cx.global::<EditorConfig>().settings().assists;
-        let mut fields = vec![
-            (Some(self.pairs.clone()), app.pairs.clone()),
-            (Some(self.closing.clone()), app.warn_closing.clone()),
-        ];
-        if let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) {
+        let mut fields = vec![(&self.pairs, app.pairs.clone()), (&self.closing, app.warn_closing.clone())];
+        if let Some(form) = &self.project
+            && let Some(p) = form.model.upgrade()
+        {
             let p = p.read(cx);
             let (m, assists) = (p.project().manifest(), p.effective_assists(cx));
             fields.extend([
-                (self.title.clone(), m.title.clone()),
-                (self.author.clone(), m.author.clone()),
-                (self.separator.clone(), m.separator_line.clone()),
-                (self.ms_target.clone(), m.targets.manuscript.map(|n| n.get().to_string()).unwrap_or_default()),
-                (self.deadline.clone(), m.targets.deadline.map(timestamp::format_day).unwrap_or_default()),
-                (self.proj_pairs.clone(), assists.pairs),
-                (self.proj_closing.clone(), assists.warn_closing),
+                (&form.title, m.title.clone()),
+                (&form.author, m.author.clone()),
+                (&form.separator, m.separator_line.clone()),
+                (&form.ms_target, m.targets.manuscript.map(|n| n.get().to_string()).unwrap_or_default()),
+                (&form.deadline, m.targets.deadline.map(timestamp::format_day).unwrap_or_default()),
+                (&form.pairs, assists.pairs),
+                (&form.closing, assists.warn_closing),
             ]);
             if let Some(SessionTarget::Fixed(n)) = m.targets.session {
-                fields.push((self.session_fixed.clone(), n.get().to_string()));
+                fields.push((&form.session_fixed, n.get().to_string()));
             }
         }
         for (field, now) in fields {
-            if let Some(field) = field {
-                self.untyped.follow(&field, &now, window, cx);
-            }
+            self.untyped.follow(field, &now, window, cx);
         }
     }
 
     fn commit_field(&mut self, field: ProjectField, input: &Entity<InputState>, cx: &mut Context<Self>) {
-        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        let Some((_, p)) = self.active_project() else { return };
         if self.untyped.untouched(input, cx) {
             return;
         }
         let raw = input.read(cx).value().to_string();
-        let v = raw.trim().to_string();
+        let v = match field {
+            ProjectField::Separator => raw.trim_end(),
+            _ => raw.trim(),
+        }
+        .to_owned();
         let m = p.read(cx).project().manifest();
         let now = match field {
             ProjectField::Title => &m.title,
@@ -556,23 +559,18 @@ impl SettingsPage {
     }
 
     fn update_project_targets(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProjectTargets)) {
-        if let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) {
+        if let Some((_, p)) = self.active_project() {
             p.update(cx, |p, cx| p.update_targets(cx, f));
             cx.notify();
         }
     }
 
     fn commit_ms_target(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
-        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        let Some((_, p)) = self.active_project() else { return };
         if self.untyped.untouched(input, cx) {
             return;
         }
-        let raw = input.read(cx).value().trim().to_string();
-        let next = if raw.is_empty() {
-            Some(None)
-        } else {
-            widgets::parse_count(&raw).map(NonZeroUsize::new)
-        };
+        let next = widgets::typed_count(&input.read(cx).value()).map(NonZeroUsize::new);
         if let Some(val) = next
             && p.read(cx).project().manifest().targets.manuscript != val
         {
@@ -582,49 +580,28 @@ impl SettingsPage {
     }
 
     fn commit_deadline(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
-        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        let Some((_, p)) = self.active_project() else { return };
         if self.untyped.untouched(input, cx) {
             return;
         }
-        let raw = input.read(cx).value().trim().to_string();
-        if raw.is_empty() {
-            self.deadline_invalid = false;
-            if p.read(cx).project().manifest().targets.deadline.is_some() {
-                self.untyped.keep(input, cx);
-                self.update_project_targets(cx, |t| t.deadline = None);
-            }
-            cx.notify();
-            return;
+        let text = input.read(cx).value();
+        let raw = text.trim();
+        let day = timestamp::parse_day(raw);
+        if (raw.is_empty() || day.is_some()) && p.read(cx).project().manifest().targets.deadline != day {
+            self.untyped.keep(input, cx);
+            self.update_project_targets(cx, |t| t.deadline = day);
         }
-        match timestamp::parse_day(&raw) {
-            Some(day) => {
-                self.deadline_invalid = false;
-                if p.read(cx).project().manifest().targets.deadline != Some(day) {
-                    self.untyped.keep(input, cx);
-                    self.update_project_targets(cx, |t| t.deadline = Some(day));
-                }
-                cx.notify();
-            }
-            None => {
-                self.deadline_invalid = true;
-                cx.notify();
-            }
-        }
+        cx.notify();
     }
 
     fn commit_session_fixed(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
-        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        let Some((_, p)) = self.active_project() else { return };
         if !matches!(p.read(cx).project().manifest().targets.session, Some(SessionTarget::Fixed(_)))
             || self.untyped.untouched(input, cx)
         {
             return;
         }
-        let raw = input.read(cx).value().trim().to_string();
-        let next = if raw.is_empty() {
-            Some(None)
-        } else {
-            widgets::parse_count(&raw).map(SessionTarget::fixed)
-        };
+        let next = widgets::typed_count(&input.read(cx).value()).map(SessionTarget::fixed);
         if let Some(val) = next
             && p.read(cx).project().manifest().targets.session != val
         {
@@ -634,33 +611,23 @@ impl SettingsPage {
     }
 
     pub fn commit_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(defaults) = &self.defaults {
-            defaults.update(cx, |d, cx| d.commit(cx));
-        }
-        let fields = [
-            (ProjectField::Title, self.title.clone()),
-            (ProjectField::Author, self.author.clone()),
-            (ProjectField::Separator, self.separator.clone()),
-        ];
-        for (field, input) in fields {
-            if let Some(input) = input {
+        if let Some(form) = &self.project {
+            form.defaults.update(cx, |d, cx| d.commit(cx));
+            let fields = [
+                (ProjectField::Title, form.title.clone()),
+                (ProjectField::Author, form.author.clone()),
+                (ProjectField::Separator, form.separator.clone()),
+            ];
+            let (target, deadline, fixed) = (form.ms_target.clone(), form.deadline.clone(), form.session_fixed.clone());
+            let (values, custom) = (form.values.clone(), form.custom_fields.clone());
+            for (field, input) in fields {
                 self.commit_field(field, &input, cx);
             }
-        }
-        if let Some(i) = self.ms_target.clone() {
-            self.commit_ms_target(&i, cx);
-        }
-        if let Some(i) = self.deadline.clone() {
-            self.commit_deadline(&i, cx);
-        }
-        if let Some(i) = self.session_fixed.clone() {
-            self.commit_session_fixed(&i, cx);
-        }
-        if let Some(v) = &self.values {
-            v.update(cx, |v, cx| v.commit_all(window, cx));
-        }
-        if let Some(cf) = &self.custom_fields {
-            cf.update(cx, |cf, cx| cf.commit_all(window, cx));
+            self.commit_ms_target(&target, cx);
+            self.commit_deadline(&deadline, cx);
+            self.commit_session_fixed(&fixed, cx);
+            values.update(cx, |v, cx| v.commit_all(window, cx));
+            custom.update(cx, |cf, cx| cf.commit_all(window, cx));
         }
         self.commit_preset_name(window, cx);
     }
@@ -671,28 +638,19 @@ impl SettingsPage {
     }
 
     pub fn values(&self) -> Option<&Entity<ValueSettings>> {
-        self.values.as_ref()
+        Some(&self.project.as_ref()?.values)
     }
 
     pub fn custom_fields(&self) -> Option<&Entity<CustomFieldSettings>> {
-        self.custom_fields.as_ref()
+        Some(&self.project.as_ref()?.custom_fields)
     }
 
     pub fn category(&self) -> Category {
         self.category
     }
 
-    pub fn set_category(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(category, window, cx);
-    }
-
     pub fn font_search(&self) -> &Entity<InputState> {
         &self.font_search
-    }
-
-    pub fn set_show_all_system_fonts(&mut self, all: bool, cx: &mut Context<Self>) {
-        self.show_all_system_fonts = all;
-        cx.notify();
     }
 
     pub fn set_fonts_dir(&mut self, dir: PathBuf) {
@@ -729,7 +687,7 @@ impl SettingsPage {
 
     pub fn import_font_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let lang = cx.lang();
-        if !fonts_ui::is_supported_font_file(&path) {
+        if !ruqoku_text::fonts::is_font_extension(&path) {
             let reason = lang.t("fonts.error.not_a_font");
             let msg = lang.t_args("fonts.import_refused", &[("reason", &reason)]);
             self.emit_font_notice(msg, true, cx);
@@ -758,17 +716,10 @@ impl SettingsPage {
         let lang = cx.lang();
         match import_font_file(path, &dir, selected, &registry) {
             Ok(summaries) => {
-                let names: Vec<String> = summaries.iter().map(|s| s.family.clone()).collect();
-                let joined = names.join(", ");
-                let mut issues: Vec<(IssueSeverity, String)> = Vec::new();
-                for summary in &summaries {
-                    for item in fonts_ui::validation_messages(&summary.validation, lang) {
-                        if !issues.contains(&item) {
-                            issues.push(item);
-                        }
-                    }
+                let joined = summaries.iter().map(|s| s.family.as_str()).collect::<Vec<_>>().join(", ");
+                for summary in summaries {
+                    self.font_validation.insert(FamilyId::Imported(summary.family), summary.validation);
                 }
-                self.font_validation = (!issues.is_empty()).then_some((joined.clone(), issues));
                 let msg = lang.t_args("fonts.import_ok", &[("name", &joined)]);
                 self.emit_font_notice(msg, false, cx);
                 cx.refresh_windows();
@@ -788,6 +739,9 @@ impl SettingsPage {
         let lang = cx.lang();
         match remove_imported_family(&id, &dir, &registry) {
             Ok(_) => {
+                self.font_validation.remove(&id);
+                let in_presets = !crate::focus::presets(cx).user().is_empty()
+                    && crate::focus::update_presets(cx, |p| p.forget_font(&id));
                 let was_used = {
                     let s = cx.global::<EditorConfig>().settings();
                     s.vertical.font == id || s.horizontal.font == id
@@ -801,14 +755,17 @@ impl SettingsPage {
                             s.horizontal.font = ModeAppearance::default_for(WritingMode::Horizontal).font;
                         }
                     });
-                    let msg = lang.t_args("fonts.removed_fallback", &[("name", &display)]);
-                    self.emit_font_notice(msg, false, cx);
                     self.changed(cx);
-                } else {
-                    let msg = lang.t_args("fonts.removed", &[("name", &display)]);
-                    self.emit_font_notice(msg, false, cx);
+                } else if !in_presets {
                     cx.refresh_windows();
                 }
+                let key = match (was_used, in_presets) {
+                    (false, false) => "fonts.removed",
+                    (true, false) => "fonts.removed_fallback",
+                    (false, true) => "fonts.removed_presets",
+                    (true, true) => "fonts.removed_both",
+                };
+                self.emit_font_notice(lang.t_args(key, &[("name", &display)]), false, cx);
             }
             Err(e) => {
                 let reason = fonts_ui::font_error_reason(&e, lang);
@@ -821,10 +778,8 @@ impl SettingsPage {
         let lang = cx.lang();
         match fonts_ui::register_system_font(&entry, cx) {
             Ok((id, validation)) => {
+                self.font_validation.insert(id.clone(), validation);
                 self.set_font(target, Some(id), cx);
-                let msgs = fonts_ui::validation_messages(&validation, lang);
-                let label = format!("{} ({})", entry.family, entry.style);
-                self.font_validation = (!msgs.is_empty()).then_some((label, msgs));
             }
             Err(e) => {
                 let reason = fonts_ui::font_error_reason(&e, lang);
@@ -835,15 +790,8 @@ impl SettingsPage {
 
     fn prompt_add_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = Some(cx.t("fonts.add").into());
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut v))) = rx.await
-                && let Some(p) = v.pop()
-            {
-                let _ = this.update(cx, |page: &mut SettingsPage, cx| page.import_font_path(p, cx));
-            }
-        })
-        .detach();
+        let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt };
+        widgets::ask_path(options, window, cx, |page, path, _, cx| page.import_font_path(path, cx));
     }
 
     fn emit_font_notice(&mut self, msg: String, is_error: bool, cx: &mut Context<Self>) {
@@ -856,20 +804,15 @@ impl SettingsPage {
         &self.search
     }
 
-    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.update(cx, |s, cx| s.set_value("", window, cx));
-        cx.notify();
-    }
-
     pub fn shortcuts(&self) -> &Entity<ShortcutEditor> {
         &self.shortcuts
     }
 
-    fn show(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_category(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
         self.close_look_dialog(window, cx);
         self.shortcuts.update(cx, |s, cx| s.stop_recording(cx));
         if !self.search.read(cx).value().is_empty() {
-            self.clear_search(window, cx);
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
         }
         // A field on the tab being left is not drawn once it goes, and keys
         // sent to a handle that isn't drawn reach none of the page's
@@ -893,9 +836,8 @@ impl SettingsPage {
 
     fn show_found(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
         let searching = !self.search.read(cx).value().trim().is_empty();
-        let mut tabs = Category::ALL.into_iter().zip(self.first_found.iter().copied());
-        let found = tabs.find_map(|(k, at)| at.filter(|_| searching && k == category));
-        self.show(category, window, cx);
+        let found = self.first_found.get(category as usize).copied().flatten().filter(|_| searching);
+        self.set_category(category, window, cx);
         if let Some(at) = found {
             self.show_row(at, false, window, cx);
         }
@@ -927,10 +869,7 @@ impl SettingsPage {
         if self.look.is_open() {
             return;
         }
-        self.search.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
+        widgets::focus_all(&self.search, window, cx);
     }
 
     fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -958,47 +897,28 @@ impl SettingsPage {
     }
 
     fn update_project(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ruqoku_core::project::Manifest)) {
-        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else { return };
+        let Some((_, p)) = self.active_project() else { return };
         p.update(cx, |p, cx| p.update_manifest(cx, f));
         cx.notify();
     }
 
-    fn update_project_assists(
-        &mut self,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&mut AssistSettings),
-    ) {
+    fn update_project_assists(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut AssistSettings)) {
         let app = cx.global::<EditorConfig>().settings().assists.clone();
-        self.update_project(cx, |m| {
-            let mut next = m.assists.clone().unwrap_or_else(|| m.effective_assists(&app));
-            f(&mut next);
-            m.assists = Some(next);
-        });
+        self.update_project(cx, |m| f(m.assists.get_or_insert(app)));
     }
 
     fn set_use_app_assists(&mut self, use_app: bool, window: &mut Window, cx: &mut Context<Self>) {
         let app = cx.global::<EditorConfig>().settings().assists.clone();
-        let sync = if !use_app {
-            self.project.as_ref().and_then(|p| p.upgrade()).map(|p| {
-                let m = p.read(cx).project().manifest();
-                m.assists.clone().unwrap_or_else(|| m.effective_assists(&app))
-            })
-        } else {
-            None
-        };
         self.update_project(cx, |m| {
             m.use_app_assists = use_app;
-            if !use_app && m.assists.is_none() {
-                m.assists = Some(m.effective_assists(&app));
+            if !use_app {
+                m.assists.get_or_insert(app);
             }
         });
-        if let Some(pa) = sync {
-            if let Some(i) = self.proj_pairs.clone() {
-                i.update(cx, |i, cx| i.set_value(pa.pairs.clone(), window, cx));
-            }
-            if let Some(i) = self.proj_closing.clone() {
-                i.update(cx, |i, cx| i.set_value(pa.warn_closing.clone(), window, cx));
-            }
+        if !use_app && let Some((form, p)) = self.active_project() {
+            let pa = p.read(cx).effective_assists(cx);
+            form.pairs.update(cx, |i, cx| i.set_value(pa.pairs, window, cx));
+            form.closing.update(cx, |i, cx| i.set_value(pa.warn_closing, window, cx));
         }
     }
 
@@ -1008,32 +928,14 @@ impl SettingsPage {
         let lang = cx.lang();
         let mut langs = vec![(None, lang.t("theme.system"))];
         langs.extend(Lang::ALL.map(|l| (Some(l), l.native_name().to_string())));
-        let mut lang_terms = terms_of(&["settings.language"]);
-        lang_terms.extend(langs.iter().map(|(_, n)| n.clone()));
-        let (min, max) = SNAPSHOT_LIMIT;
-        let interface = vec![
-            Entry {
-                terms: lang_terms,
-                element: Self::row_with_reset(
-                    c,
-                    "lang",
-                    lang.t("settings.language"),
-                    Self::choice("lang", langs, s.language, cx, |this, l, cx| this.set(cx, |s| s.language = l)),
-                    s.language != def.language,
-                    cx,
-                    |this, _, cx| this.set(cx, |s| s.language = None),
-                ),
-            },
-        ];
-        let startup = vec![Self::toggle_row(
-            c,
-            "settings.reopen_last",
-            "reopen",
-            s.reopen_last,
-            def.reopen_last,
-            cx,
-            |s, v| s.reopen_last = v,
-        )];
+        let interface =
+            vec![Self::choice_row(c, "settings.language", "lang", langs, s.language, def.language, cx, |s, l| {
+                s.language = l
+            })];
+        let startup =
+            vec![Self::toggle_row(c, "settings.reopen_last", "reopen", s.reopen_last, def.reopen_last, cx, |s, v| {
+                s.reopen_last = v
+            })];
         let snapshots = vec![
             Self::toggle_row(
                 c,
@@ -1051,7 +953,7 @@ impl SettingsPage {
                 i18n::format_int(s.snapshot_limit as usize),
                 s.snapshot_limit != def.snapshot_limit,
                 cx,
-                move |s, d| s.snapshot_limit = s.snapshot_limit.saturating_add_signed(d).clamp(min, max),
+                move |s, d| s.snapshot_limit = s.snapshot_limit.saturating_add_signed(d),
                 move |s| s.snapshot_limit = def.snapshot_limit,
             ),
         ];
@@ -1067,8 +969,10 @@ impl SettingsPage {
         .collect()
     }
 
-    fn render_validation_banner(c: &Chrome, name: &str, issues: &[(IssueSeverity, String)]) -> AnyElement {
+    fn font_warning(&self, c: &Chrome, id: &FamilyId, name: &str, lang: Lang) -> Option<Entry> {
+        let validation = self.font_validation.get(id).filter(|v| !v.is_empty())?;
         let mut box_el = div()
+            .debug_selector(|| "font-validation".into())
             .p_3()
             .rounded(px(widgets::CONTROL_RADIUS))
             .bg(c.well)
@@ -1078,20 +982,22 @@ impl SettingsPage {
             .flex_col()
             .gap_1()
             .child(div().ui_body().child(name.to_string()));
-        for (sev, text) in issues {
-            let color = match sev {
+        for issue in validation {
+            let color = match issue.severity() {
                 IssueSeverity::Warning => c.warning,
                 IssueSeverity::Note => c.muted,
             };
-            box_el = box_el.child(div().ui_small().text_color(color).child(text.clone()));
+            box_el = box_el.child(div().ui_small().text_color(color).child(lang.t(issue.key())));
         }
-        box_el.into_any_element()
+        Some(Entry {
+            terms: vec![name.to_owned(), lang.t("settings.font")],
+            element: div().px(px(GUTTER)).py_3().child(box_el).into_any_element().into(),
+        })
     }
 
     /// Sets the font the picker for `target` chose: `None` is the editor's,
     /// which only a preset can take.
     fn set_font(&mut self, target: &FontTarget, id: Option<FamilyId>, cx: &mut Context<Self>) {
-        self.font_validation = None;
         match (target, id) {
             (FontTarget::Mode(mode), Some(id)) => self.set(cx, |s| s.appearance_mut(*mode).font = id),
             (FontTarget::Mode(_), None) => {}
@@ -1143,12 +1049,12 @@ impl SettingsPage {
                 c,
                 "settings.line_spacing",
                 "lsp",
-                format!("{:.1}", ap.line_spacing),
+                widgets::line_spacing(ap.line_spacing),
                 f32_changed(ap.line_spacing, def_ap.line_spacing),
                 cx,
                 move |s, d| {
                     let a = s.appearance_mut(mode);
-                    a.line_spacing = ((a.line_spacing + d as f32 * 0.1) * 10.0).round() / 10.0;
+                    a.line_spacing = step_spacing(a.line_spacing, d);
                 },
                 move |s| s.appearance_mut(mode).line_spacing = def_ap.line_spacing,
             ),
@@ -1169,7 +1075,7 @@ impl SettingsPage {
                 c,
                 "settings.line_length",
                 "llen",
-                lang.t_args("settings.chars_n", &[("n", &ap.line_length.to_string())]),
+                lang.t_args("unit.chars", &[("n", &ap.line_length.to_string())]),
                 ap.line_length != def_ap.line_length,
                 cx,
                 move |s, d| {
@@ -1274,10 +1180,10 @@ impl SettingsPage {
     fn head_note_rows(c: &Chrome, h: &HeadNotes, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
         let kinds: [(&'static str, &'static str, bool, fn(&mut HeadNotes, bool)); 4] = [
-            ("head_notes.synopsis", "head-synopsis", h.synopsis, |h, v| h.synopsis = v),
-            ("head_notes.revisions", "head-revisions", h.revisions, |h, v| h.revisions = v),
-            ("head_notes.foreshadowing", "head-foreshadowing", h.foreshadowing, |h, v| h.foreshadowing = v),
-            ("head_notes.links", "head-links", h.links, |h, v| h.links = v),
+            ("inspector.synopsis", "head-synopsis", h.synopsis, |h, v| h.synopsis = v),
+            ("inspector.kind_revision", "head-revisions", h.revisions, |h, v| h.revisions = v),
+            ("inspector.kind_foreshadowing", "head-foreshadowing", h.foreshadowing, |h, v| h.foreshadowing = v),
+            ("inspector.kind_links", "head-links", h.links, |h, v| h.links = v),
         ];
         let mut rows = Vec::new();
         for (key, id, on, write) in kinds {
@@ -1310,10 +1216,11 @@ impl SettingsPage {
 
     fn writing(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         let a = cx.global::<EditorConfig>().settings().assists.clone();
+        let def = AssistSettings::default();
         vec![
             Group::titled("settings.typesetting", self.typesetting(c, cx)),
-            Group::titled("settings.assists", self.assists(c, &a, cx)),
-            self.writing_checks(c, &a, &AssistSettings::default(), false, cx),
+            Group::titled("settings.assists", self.assists(c, &a, &def, None, cx)),
+            self.writing_checks(c, &a, &def, None, cx),
         ]
     }
 
@@ -1370,106 +1277,98 @@ impl SettingsPage {
         ]
     }
 
-    fn assists(&mut self, c: &Chrome, a: &AssistSettings, cx: &mut Context<Self>) -> Vec<Entry> {
-        let lang = cx.lang();
-        let def = AssistSettings::default();
-        let tabs = tab_inserts(lang);
-        let def_pairs = def.pairs.clone();
-        vec![
-            Self::toggle_row(
-                c,
-                "settings.bracket_pairing",
-                "pairing",
-                a.bracket_pairing,
-                def.bracket_pairing,
-                cx,
-                |s, v| s.assists.bracket_pairing = v,
-            ),
-            Entry {
-                terms: terms_of(&["settings.pairs"]),
-                element: Self::row_with_reset(
-                    c,
-                    "pairs",
-                    lang.t("settings.pairs"),
-                    div()
-                        .w(px(Self::TEXT_W))
-                        .child(Self::field(&self.pairs).aria_label(lang.t("settings.pairs"))),
-                    a.pairs != def.pairs,
-                    cx,
-                    move |this, window, cx| {
-                        let v = def_pairs.clone();
-                        this.pairs.update(cx, |i, cx| i.set_value(v.clone(), window, cx));
-                        this.set(cx, |s| s.assists.pairs = v);
-                    },
-                ),
-            },
-            Self::toggle_row(
-                c,
-                "settings.wrap_selection",
-                "wrap",
-                a.wrap_selection,
-                def.wrap_selection,
-                cx,
-                |s, v| s.assists.wrap_selection = v,
-            ),
-            Self::toggle_row(
-                c,
-                "settings.convert_notation",
-                "conv",
-                a.convert_notation,
-                def.convert_notation,
-                cx,
-                |s, v| s.assists.convert_notation = v,
-            ),
-            Self::toggle_row(
-                c,
-                "settings.indent_manuscript",
-                "indm",
-                a.indent_manuscript,
-                def.indent_manuscript,
-                cx,
-                |s, v| s.assists.indent_manuscript = v,
-            ),
-            Self::toggle_row(
-                c,
-                "settings.indent_elsewhere",
-                "inde",
-                a.indent_elsewhere,
-                def.indent_elsewhere,
-                cx,
-                |s, v| s.assists.indent_elsewhere = v,
-            ),
-            Self::toggle_row(
-                c,
-                "settings.indent_pasted",
-                "indp",
-                a.indent_pasted,
-                def.indent_pasted,
-                cx,
-                |s, v| s.assists.indent_pasted = v,
-            ),
-            Self::toggle_row(
-                c,
+    fn assists(
+        &self,
+        c: &Chrome,
+        a: &AssistSettings,
+        def: &AssistSettings,
+        form: Option<&ProjectFields>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Entry> {
+        let project = form.is_some();
+        let mut toggle = |key: &str, id: &str, on, default, set: fn(&mut AssistSettings, bool)| {
+            if project {
+                Self::proj_assist_toggle(c, key, &format!("p-{id}"), on, default, cx, set)
+            } else {
+                Self::toggle_row(c, key, id, on, default, cx, move |s, v| set(&mut s.assists, v))
+            }
+        };
+        let mut rows = vec![
+            toggle("settings.bracket_pairing", "pairing", a.bracket_pairing, def.bracket_pairing, |a, v| {
+                a.bracket_pairing = v
+            }),
+            toggle("settings.wrap_selection", "wrap", a.wrap_selection, def.wrap_selection, |a, v| {
+                a.wrap_selection = v
+            }),
+            toggle("settings.convert_notation", "conv", a.convert_notation, def.convert_notation, |a, v| {
+                a.convert_notation = v
+            }),
+            toggle("settings.indent_manuscript", "indm", a.indent_manuscript, def.indent_manuscript, |a, v| {
+                a.indent_manuscript = v
+            }),
+            toggle("settings.indent_elsewhere", "inde", a.indent_elsewhere, def.indent_elsewhere, |a, v| {
+                a.indent_elsewhere = v
+            }),
+            toggle("settings.indent_pasted", "indp", a.indent_pasted, def.indent_pasted, |a, v| a.indent_pasted = v),
+            toggle(
                 "settings.substitute_marks",
                 "substitute-marks",
                 a.substitute_marks,
                 def.substitute_marks,
-                cx,
-                |s, v| s.assists.substitute_marks = v,
+                |a, v| a.substitute_marks = v,
             ),
-            Self::toggle_row(
-                c,
+            toggle(
                 "settings.space_after_marks",
                 "space-after-marks",
                 a.space_after_marks,
                 def.space_after_marks,
-                cx,
-                |s, v| s.assists.space_after_marks = v,
+                |a, v| a.space_after_marks = v,
             ),
-            Self::choice_row(c, "settings.tab_inserts", "tab", tabs, a.tab_inserts, def.tab_inserts, cx, |s, v| {
-                s.assists.tab_inserts = v
-            }),
-        ]
+        ];
+        let pairs = form.map_or(&self.pairs, |p| &p.pairs).clone();
+        let default = def.pairs.clone();
+        let name = cx.t("settings.pairs");
+        let element = Self::row_with_reset(
+            c,
+            if project { "p-pairs" } else { "pairs" },
+            name.clone(),
+            div().w(px(Self::TEXT_W)).child(widgets::input(&pairs).aria_label(name)),
+            a.pairs != default,
+            cx,
+            move |this, window, cx| {
+                pairs.update(cx, |i, cx| i.set_value(default.clone(), window, cx));
+                if project {
+                    this.update_project_assists(cx, |a| a.pairs = default.clone());
+                } else {
+                    this.set(cx, |s| s.assists.pairs = default.clone());
+                }
+            },
+        );
+        rows.insert(1, Entry { terms: terms_of(&["settings.pairs"]), element });
+        let id = if project { "p-tab" } else { "tab" };
+        let tabs = tab_inserts(cx.lang());
+        let mut terms = terms_of(&["settings.tab_inserts"]);
+        terms.extend(tabs.iter().map(|(_, label)| label.clone()));
+        let set = move |this: &mut Self, v, cx: &mut Context<Self>| {
+            if project {
+                this.update_project_assists(cx, |a| a.tab_inserts = v);
+            } else {
+                this.set(cx, |s| s.assists.tab_inserts = v);
+            }
+        };
+        let default = def.tab_inserts;
+        let control = Self::choice(id, tabs, a.tab_inserts, cx, set);
+        let element = Self::row_with_reset(
+            c,
+            id,
+            cx.t("settings.tab_inserts"),
+            control,
+            a.tab_inserts != default,
+            cx,
+            move |this, _, cx| set(this, default, cx),
+        );
+        rows.push(Entry { terms, element });
+        rows
     }
 
     fn writing_checks(
@@ -1477,9 +1376,10 @@ impl SettingsPage {
         c: &Chrome,
         a: &AssistSettings,
         def: &AssistSettings,
-        project: bool,
+        form: Option<&ProjectFields>,
         cx: &mut Context<Self>,
     ) -> Group {
+        let project = form.is_some();
         let mut toggle = |key: &str, id: &str, on, default, set: fn(&mut AssistSettings, bool)| {
             if project {
                 Self::proj_assist_toggle(c, key, &format!("p-{id}"), on, default, cx, set)
@@ -1491,37 +1391,37 @@ impl SettingsPage {
             toggle("settings.warn_paired_marks", "warn-marks", a.warn_paired_marks, def.warn_paired_marks, |a, v| {
                 a.warn_paired_marks = v
             }),
-            toggle("settings.warn_spacing", "warn-spacing", a.warn_spacing, def.warn_spacing, |a, v| a.warn_spacing = v),
+            toggle("settings.warn_spacing", "warn-spacing", a.warn_spacing, def.warn_spacing, |a, v| {
+                a.warn_spacing = v
+            }),
             toggle("settings.warn_indent", "warn-indent", a.warn_indent, def.warn_indent, |a, v| a.warn_indent = v),
             toggle("settings.warn_trailing", "warn-trailing", a.warn_trailing, def.warn_trailing, |a, v| {
                 a.warn_trailing = v
             }),
             toggle("settings.warn_period", "warn", a.warn_period, def.warn_period, |a, v| a.warn_period = v),
         ];
-        let input = if project { self.proj_closing.clone() } else { Some(self.closing.clone()) };
-        if let Some(input) = input {
-            let default = def.warn_closing.clone();
-            let name = cx.t("settings.warn_closing");
-            rows.push(Entry {
-                terms: terms_of(&["settings.warn_closing"]),
-                element: Self::row_with_reset(
-                    c,
-                    if project { "p-closing" } else { "closing" },
-                    name.clone(),
-                    div().w(px(Self::TEXT_W)).child(Self::field(&input).aria_label(name)),
-                    a.warn_closing != default,
-                    cx,
-                    move |this, window, cx| {
-                        input.update(cx, |i, cx| i.set_value(default.clone(), window, cx));
-                        if project {
-                            this.update_project_assists(cx, |a| a.warn_closing = default.clone());
-                        } else {
-                            this.set(cx, |s| s.assists.warn_closing = default.clone());
-                        }
-                    },
-                ),
-            });
-        }
+        let input = form.map_or(&self.closing, |p| &p.closing).clone();
+        let default = def.warn_closing.clone();
+        let name = cx.t("settings.warn_closing");
+        rows.push(Entry {
+            terms: terms_of(&["settings.warn_closing"]),
+            element: Self::row_with_reset(
+                c,
+                if project { "p-closing" } else { "closing" },
+                name.clone(),
+                div().w(px(Self::TEXT_W)).child(widgets::input(&input).aria_label(name)),
+                a.warn_closing != default,
+                cx,
+                move |this, window, cx| {
+                    input.update(cx, |i, cx| i.set_value(default.clone(), window, cx));
+                    if project {
+                        this.update_project_assists(cx, |a| a.warn_closing = default.clone());
+                    } else {
+                        this.set(cx, |s| s.assists.warn_closing = default.clone());
+                    }
+                },
+            ),
+        });
         Group::titled("settings.writing_checks", rows)
     }
 
@@ -1529,10 +1429,12 @@ impl SettingsPage {
         let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
         let def = AppSettings::default();
-        let labels =
-            vec![(TreeLabel::Icon, lang.t("settings.tree_label_icon")), (TreeLabel::Tint, lang.t("settings.tree_label_tint"))];
-        let status = match self.project.as_ref().and_then(|p| p.upgrade()) {
-            Some(p) => p.read(cx).project().manifest().status_title.clone(),
+        let labels = vec![
+            (TreeLabel::Icon, lang.t("settings.tree_label_icon")),
+            (TreeLabel::Tint, lang.t("settings.tree_label_tint")),
+        ];
+        let status = match self.active_project() {
+            Some((_, p)) => p.read(cx).project().manifest().status_title.clone(),
             None => lang.t("field.status"),
         };
         let badges = vec![
@@ -1639,8 +1541,6 @@ impl SettingsPage {
         let lang = cx.lang();
         let s = cx.global::<EditorConfig>().settings().clone();
         let def = AppSettings::default();
-        let (day_min, day_max) = DAY_START_HOUR;
-        let (speed_min, speed_max) = READING_SPEED;
         let app = vec![
             Self::toggle_row(
                 c,
@@ -1658,10 +1558,7 @@ impl SettingsPage {
                 format!("{:02}:00", s.day_start_hour),
                 s.day_start_hour != def.day_start_hour,
                 cx,
-                move |s, d| {
-                    let next = (s.day_start_hour as i32 + d).clamp(day_min as i32, day_max as i32) as u8;
-                    s.day_start_hour = next;
-                },
+                |s, d| s.day_start_hour = s.day_start_hour.saturating_add_signed(d as i8),
                 move |s| s.day_start_hour = def.day_start_hour,
             ),
             Self::toggle_row(
@@ -1680,15 +1577,12 @@ impl SettingsPage {
                 i18n::format_int(s.reading_speed as usize),
                 s.reading_speed != def.reading_speed,
                 cx,
-                move |s, d| {
-                    let next = (s.reading_speed as i32 + d * 50).clamp(speed_min as i32, speed_max as i32) as u32;
-                    s.reading_speed = next;
-                },
+                |s, d| s.reading_speed = s.reading_speed.saturating_add_signed(d * 50),
                 move |s| s.reading_speed = def.reading_speed,
             ),
         ];
 
-        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
+        let Some((form, p)) = self.active_project() else {
             let none = Entry {
                 terms: terms_of(&["settings.no_project"]),
                 element: Self::note(c, lang.t("settings.no_project")).into(),
@@ -1703,64 +1597,62 @@ impl SettingsPage {
         let daily_needed = p.update(cx, |m, cx| m.daily_needed(cx));
         let session_count = p.read(cx).session_count();
 
-        if let Some(ms_in) = self.ms_target.clone() {
-            let ms_reset = ms_in.clone();
-            out.push(Entry {
-                terms: terms_of(&["target.manuscript", "settings.targets"]),
-                element: Self::row_with_reset(
-                    c,
-                    "tg-manuscript",
-                    lang.t("target.manuscript"),
-                    div()
-                        .w(px(Self::NUMBER_W))
-                        .child(Self::field(&ms_in).aria_label(lang.t("target.manuscript"))),
-                    targets.manuscript.is_some(),
-                    cx,
-                    move |this, window, cx| {
-                        ms_reset.update(cx, |i, cx| i.set_value("", window, cx));
-                        this.update_project_targets(cx, |t| t.manuscript = None);
-                    },
-                ),
-            });
-        }
+        let ms_reset = form.ms_target.clone();
+        out.push(Entry {
+            terms: terms_of(&["target.manuscript", "settings.targets"]),
+            element: Self::row_with_reset(
+                c,
+                "tg-manuscript",
+                lang.t("target.manuscript"),
+                div()
+                    .debug_selector(|| "tg-goal-input".into())
+                    .w(px(Self::NUMBER_W))
+                    .child(widgets::input(&form.ms_target).aria_label(lang.t("target.manuscript"))),
+                targets.manuscript.is_some(),
+                cx,
+                move |this, window, cx| {
+                    ms_reset.update(cx, |i, cx| i.set_value("", window, cx));
+                    this.update_project_targets(cx, |t| t.manuscript = None);
+                },
+            ),
+        });
 
-        if let Some(dl_in) = self.deadline.clone() {
-            let dl_reset = dl_in.clone();
-            let hint: Option<(String, bool)> = if self.deadline_invalid {
-                Some((lang.t("target.deadline_invalid"), true))
-            } else if let Some(dl) = targets.deadline {
-                // With no manuscript goal there is no pace to give, only
-                // that the deadline has passed.
-                match targets.manuscript {
-                    None if remaining_days.is_some() => None,
-                    manuscript => {
-                        let met = manuscript.zip(ms_count).is_some_and(|(goal, count)| count >= goal.get());
-                        Some(deadline_note(lang, dl, remaining_days, met, daily_needed))
-                    }
+        let dl_reset = form.deadline.clone();
+        let deadline_text = form.deadline.read(cx).value();
+        let raw = deadline_text.trim();
+        let hint: Option<(String, bool)> = if !raw.is_empty() && timestamp::parse_day(raw).is_none() {
+            Some((lang.t("target.deadline_invalid"), true))
+        } else if let Some(dl) = targets.deadline {
+            match targets.manuscript {
+                None if remaining_days.is_some() => None,
+                manuscript => {
+                    let met = manuscript.zip(ms_count).is_some_and(|(goal, count)| count >= goal.get());
+                    Some(deadline_note(lang, dl, remaining_days, met, daily_needed))
                 }
-            } else {
-                None
-            };
-            let control =
-                div().w(px(Self::NUMBER_W)).child(Self::field(&dl_in).aria_label(lang.t("target.deadline")));
-            out.push(Entry {
-                terms: terms_of(&["target.deadline", "settings.targets"]),
-                element: Self::row_with_hint(
-                    c,
-                    "tg-deadline",
-                    lang.t("target.deadline"),
-                    hint,
-                    control,
-                    targets.deadline.is_some(),
-                    cx,
-                    move |this, window, cx| {
-                        this.deadline_invalid = false;
-                        dl_reset.update(cx, |i, cx| i.set_value("", window, cx));
-                        this.update_project_targets(cx, |t| t.deadline = None);
-                    },
-                ),
-            });
-        }
+            }
+        } else {
+            None
+        };
+        let control = div()
+            .debug_selector(|| "tg-date-input".into())
+            .w(px(Self::NUMBER_W))
+            .child(widgets::input(&form.deadline).aria_label(lang.t("target.deadline")));
+        out.push(Entry {
+            terms: terms_of(&["target.deadline", "settings.targets"]),
+            element: Self::row_with_hint(
+                c,
+                "tg-deadline",
+                lang.t("target.deadline"),
+                hint,
+                control,
+                targets.deadline.is_some(),
+                cx,
+                move |this, window, cx| {
+                    dl_reset.update(cx, |i, cx| i.set_value("", window, cx));
+                    this.update_project_targets(cx, |t| t.deadline = None);
+                },
+            ),
+        });
 
         // A segmented control any number of whose days can be chosen, each
         // chosen one raised as a chosen segment is.
@@ -1769,13 +1661,11 @@ impl SettingsPage {
             let on = targets.writing_days.contains(day);
             let b = widgets::button(SharedString::from(format!("tg-day-{i}"))).px_3().min_w(px(40.0));
             days_row = days_row.child(
-                widgets::segment(b, on, cx)
-                    .h(scale::SEGMENT)
-                    .named(lang.t(day.key()))
-                    .toggled(on)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                widgets::segment(b, on, cx).h(scale::SEGMENT).named(lang.t(day.key())).toggled(on).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         this.update_project_targets(cx, |t| t.writing_days.toggle(day));
-                    })),
+                    }),
+                ),
             );
         }
         out.push(Entry {
@@ -1801,27 +1691,27 @@ impl SettingsPage {
             (SessionTargetMode::Fixed, lang.t("target.session_fixed"), true),
             (SessionTargetMode::Daily, lang.t("target.session_daily"), true),
         ];
-        let sf_for_mode = self.session_fixed.clone();
-        let mode_control = widgets::page_choices("tg-session-mode", mode_options, session_mode, cx, move |this, m, window, cx| {
-            match m {
-                SessionTargetMode::None => this.update_project_targets(cx, |t| t.session = None),
-                SessionTargetMode::Fixed => {
-                    let existing = sf_for_mode
-                        .as_ref()
-                        .and_then(|i| widgets::parse_count(i.read(cx).value().as_ref()))
-                        .filter(|&n| n > 0)
-                        .unwrap_or(1000);
-                    if let Some(i) = &sf_for_mode {
-                        i.update(cx, |s, cx| s.set_value(existing.to_string(), window, cx));
+        let sf_for_mode = form.session_fixed.clone();
+        let mode_control =
+            widgets::choices("tg-session-mode", mode_options, session_mode, cx, move |this, m, window, cx| {
+                if m != SessionTargetMode::Fixed && sf_for_mode.read(cx).focus_handle(cx).is_focused(window) {
+                    this.focus.focus(window, cx);
+                }
+                match m {
+                    SessionTargetMode::None => this.update_project_targets(cx, |t| t.session = None),
+                    SessionTargetMode::Fixed => {
+                        let existing = widgets::parse_count(sf_for_mode.read(cx).value().as_ref())
+                            .filter(|&n| n > 0)
+                            .unwrap_or(1000);
+                        sf_for_mode.update(cx, |s, cx| s.set_value(existing.to_string(), window, cx));
+                        this.update_project_targets(cx, |t| t.session = SessionTarget::fixed(existing));
                     }
-                    this.update_project_targets(cx, |t| t.session = SessionTarget::fixed(existing));
+                    SessionTargetMode::Daily => {
+                        this.update_project_targets(cx, |t| t.session = Some(SessionTarget::Daily));
+                    }
                 }
-                SessionTargetMode::Daily => {
-                    this.update_project_targets(cx, |t| t.session = Some(SessionTarget::Daily));
-                }
-            }
-        })
-        .justify_end();
+            })
+            .justify_end();
 
         // The fixed count's field before the choices, on one line, so the
         // row keeps its height whichever is chosen.
@@ -1829,11 +1719,12 @@ impl SettingsPage {
         let mut session_hint = None;
         match session_mode {
             SessionTargetMode::Fixed => {
-                if let Some(sf_in) = &self.session_fixed {
-                    session_col = session_col.child(
-                        div().w(px(120.0)).child(Self::field(sf_in).aria_label(lang.t("target.session_fixed"))),
-                    );
-                }
+                session_col = session_col.child(
+                    div()
+                        .debug_selector(|| "session-amount".into())
+                        .w(px(120.0))
+                        .child(widgets::input(&form.session_fixed).aria_label(lang.t("target.session_fixed"))),
+                );
             }
             SessionTargetMode::Daily => {
                 let note = match daily_needed {
@@ -1846,12 +1737,7 @@ impl SettingsPage {
         }
         let session_col = session_col.child(mode_control);
         out.push(Entry {
-            terms: terms_of(&[
-                "target.session_target",
-                "target.session_fixed",
-                "target.session_daily",
-                "settings.targets",
-            ]),
+            terms: terms_of(&["target.session_target", "target.session_fixed", "target.session_daily"]),
             element: Self::row_with_hint(
                 c,
                 "tg-session",
@@ -1872,36 +1758,33 @@ impl SettingsPage {
                 "tg-reset-session",
                 lang.t("target.session"),
                 Some(div().ui_body().text_color(c.muted).child(session_label).into_any_element()),
-                widgets::button("tg-reset-session-btn")
-                    .outline()
-                    .named(lang.t("cmd.reset_session"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(p) = this.project.as_ref().and_then(|p| p.upgrade()) {
+                widgets::button("tg-reset-session-btn").outline().named(lang.t("cmd.reset_session")).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some((_, p)) = this.active_project() {
                             p.update(cx, |p, cx| p.reset_session(cx));
                             cx.emit(SettingsEvent::Notice(reset_msg.clone(), false));
                             cx.notify();
                         }
-                    })),
+                    }),
+                ),
                 None,
             ),
         });
 
         let mut groups = vec![Group::untitled(app), Group::titled("settings.project_targets", out)];
-        if let Some(defaults) = &self.defaults {
-            groups.push(Group::titled(
-                "sheet.manuscript",
-                vec![Entry {
-                    terms: terms_of(&["sheet.manuscript", "sheet.defaults", "inspector.target"]),
-                    element: div().px(px(GUTTER)).pt_1().pb_3().child(defaults.clone()).into_any_element().into(),
-                }],
-            ));
-        }
+        groups.push(Group::titled(
+            "sheet.manuscript",
+            vec![Entry {
+                terms: terms_of(&["sheet.manuscript", "sheet.defaults", "inspector.target"]),
+                element: div().px(px(GUTTER)).pt_1().pb_3().child(form.defaults.clone()).into_any_element().into(),
+            }],
+        ));
         groups
     }
 
     fn project(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Group> {
         let lang = cx.lang();
-        let Some(p) = self.project.as_ref().and_then(|p| p.upgrade()) else {
+        let Some((form, p)) = self.active_project() else {
             let none = Entry {
                 terms: terms_of(&["settings.no_project"]),
                 element: Self::note(c, lang.t("settings.no_project")).into(),
@@ -1915,16 +1798,15 @@ impl SettingsPage {
         narou.extend(ExplicitMark::ALL.iter().map(|x| (x.char(), x.char(), lang.t(x.key()))));
         let mut out = Vec::new();
         let mut groups = Vec::new();
-        if let Some(t) = &self.title {
-            let name = lang.t("settings.project_title");
-            let input = div().w(px(Self::TEXT_W)).child(Self::field(t).aria_label(name.clone()));
-            let element = Self::named_row("ptitle", name, input);
-            out.push(Entry { terms: terms_of(&["settings.project_title"]), element });
-        }
-        if let Some(a) = &self.author {
-            let name = lang.t("settings.author");
-            let input = div().w(px(Self::TEXT_W)).child(Self::field(a).aria_label(name.clone()));
-            out.push(Entry { terms: terms_of(&["settings.author"]), element: Self::named_row("author", name, input) });
+        for (id, key, field) in
+            [("ptitle", "settings.project_title", &form.title), ("author", "settings.author", &form.author)]
+        {
+            let name = lang.t(key);
+            let input = div()
+                .debug_selector(move || format!("{id}-input"))
+                .w(px(Self::TEXT_W))
+                .child(widgets::input(field).aria_label(name.clone()));
+            out.push(Entry { terms: terms_of(&[key]), element: Self::named_row(id, name, input) });
         }
         out.push(Entry {
             terms: terms_of(&["settings.default_mode"]),
@@ -1946,7 +1828,9 @@ impl SettingsPage {
                 "count-spaces",
                 name.clone(),
                 Self::toggle("count-spaces", &name, enabled, cx, |this, v, cx| {
-                    this.update_project(cx, |m| m.primary_count = if v { CountBasis::All } else { CountBasis::NoWhitespace })
+                    this.update_project(cx, |m| {
+                        m.primary_count = if v { CountBasis::All } else { CountBasis::NoWhitespace }
+                    })
                 }),
                 enabled,
                 cx,
@@ -2012,7 +1896,7 @@ impl SettingsPage {
                 c,
                 "sep",
                 name.clone(),
-                Self::stepper("sep", &name, m.separator_blank_lines.to_string(), cx, |this, d, cx| {
+                Self::stepper("sep", &name, m.separator_blank_lines.to_string(), false, cx, |this, d, cx| {
                     this.update_project(cx, |m| {
                         m.separator_blank_lines = (m.separator_blank_lines as i32 + d).clamp(0, 5) as usize
                     })
@@ -2022,26 +1906,25 @@ impl SettingsPage {
                 |this, _, cx| this.update_project(cx, |m| m.separator_blank_lines = 1),
             ),
         });
-        if let Some(s) = self.separator.clone() {
-            let s_reset = s.clone();
-            out.push(Entry {
-                terms: terms_of(&["settings.separator_line"]),
-                element: Self::row_with_reset(
-                    c,
-                    "sepline",
-                    lang.t("settings.separator_line"),
-                    div()
-                        .w(px(Self::TEXT_W))
-                        .child(Self::field(&s).aria_label(lang.t("settings.separator_line"))),
-                    !m.separator_line.is_empty(),
-                    cx,
-                    move |this, window, cx| {
-                        s_reset.update(cx, |i, cx| i.set_value("", window, cx));
-                        this.update_project(cx, |m| m.separator_line.clear());
-                    },
-                ),
-            });
-        }
+        let s_reset = form.separator.clone();
+        out.push(Entry {
+            terms: terms_of(&["settings.separator_line"]),
+            element: Self::row_with_reset(
+                c,
+                "sepline",
+                lang.t("settings.separator_line"),
+                div()
+                    .w(px(Self::TEXT_W))
+                    .debug_selector(|| "separator-line".into())
+                    .child(widgets::input(&form.separator).aria_label(lang.t("settings.separator_line"))),
+                !m.separator_line.is_empty(),
+                cx,
+                move |this, window, cx| {
+                    s_reset.update(cx, |i, cx| i.set_value("", window, cx));
+                    this.update_project(cx, |m| m.separator_line.clear());
+                },
+            ),
+        });
         groups.push(Group::titled("settings.export", std::mem::take(&mut out)));
         let use_app_name = lang.t("settings.use_app_assists");
         out.push(Entry {
@@ -2050,151 +1933,44 @@ impl SettingsPage {
                 c,
                 "p-use-app-assists",
                 use_app_name.clone(),
-                Self::toggle_in("p-use-app-assists", &use_app_name, m.use_app_assists, cx, |this, v, window, cx| {
-                    this.set_use_app_assists(v, window, cx);
-                }),
+                Self::toggle_in(
+                    "p-use-app-assists",
+                    &use_app_name,
+                    m.use_app_assists,
+                    false,
+                    cx,
+                    |this, v, window, cx| {
+                        this.set_use_app_assists(v, window, cx);
+                    },
+                ),
                 !m.use_app_assists,
                 cx,
                 |this, window, cx| this.set_use_app_assists(true, window, cx),
             ),
         });
         if !m.use_app_assists {
-            let tabs = tab_inserts(lang);
-            out.push(Self::proj_assist_toggle(
-                c,
-                "settings.bracket_pairing",
-                "p-pairing",
-                pa.bracket_pairing,
-                app_assists.bracket_pairing,
-                cx,
-                |a, v| a.bracket_pairing = v,
-            ));
-            if let Some(pp) = self.proj_pairs.clone() {
-                let def_pairs = app_assists.pairs.clone();
-                let pp_reset = pp.clone();
-                out.push(Entry {
-                    terms: terms_of(&["settings.pairs"]),
-                    element: Self::row_with_reset(
-                        c,
-                        "p-pairs",
-                        lang.t("settings.pairs"),
-                        div().w(px(Self::TEXT_W)).child(Self::field(&pp).aria_label(lang.t("settings.pairs"))),
-                        pa.pairs != app_assists.pairs,
-                        cx,
-                        move |this, window, cx| {
-                            let v = def_pairs.clone();
-                            pp_reset.update(cx, |i, cx| i.set_value(v.clone(), window, cx));
-                            this.update_project_assists(cx, |a| a.pairs = v);
-                        },
-                    ),
-                });
-            }
-            out.push(Self::proj_assist_toggle(
-                c,
-                "settings.wrap_selection",
-                "p-wrap",
-                pa.wrap_selection,
-                app_assists.wrap_selection,
-                cx,
-                |a, v| a.wrap_selection = v,
-            ));
-            out.push(Self::proj_assist_toggle(
-                c,
-                "settings.convert_notation",
-                "p-conv",
-                pa.convert_notation,
-                app_assists.convert_notation,
-                cx,
-                |a, v| a.convert_notation = v,
-            ));
-            out.push(Self::proj_assist_toggle(
-                c,
-                "settings.indent_manuscript",
-                "p-indm",
-                pa.indent_manuscript,
-                app_assists.indent_manuscript,
-                cx,
-                |a, v| a.indent_manuscript = v,
-            ));
-            out.push(Self::proj_assist_toggle(
-                c,
-                "settings.indent_elsewhere",
-                "p-inde",
-                pa.indent_elsewhere,
-                app_assists.indent_elsewhere,
-                cx,
-                |a, v| a.indent_elsewhere = v,
-            ));
-            out.push(Self::proj_assist_toggle(
-                c,
-                "settings.indent_pasted",
-                "p-indp",
-                pa.indent_pasted,
-                app_assists.indent_pasted,
-                cx,
-                |a, v| a.indent_pasted = v,
-            ));
-            out.push(Self::proj_assist_toggle(
-                c,
-                "settings.substitute_marks",
-                "p-substitute-marks",
-                pa.substitute_marks,
-                app_assists.substitute_marks,
-                cx,
-                |a, v| a.substitute_marks = v,
-            ));
-            out.push(Self::proj_assist_toggle(
-                c,
-                "settings.space_after_marks",
-                "p-space-after-marks",
-                pa.space_after_marks,
-                app_assists.space_after_marks,
-                cx,
-                |a, v| a.space_after_marks = v,
-            ));
-            let def_tab = app_assists.tab_inserts;
-            let mut tab_terms = terms_of(&["settings.tab_inserts"]);
-            tab_terms.extend(tabs.iter().map(|(_, l)| l.clone()));
-            out.push(Entry {
-                terms: tab_terms,
-                element: Self::row_with_reset(
-                    c,
-                    "p-tab",
-                    lang.t("settings.tab_inserts"),
-                    Self::choice("p-tab", tabs, pa.tab_inserts, cx, |this, v, cx| {
-                        this.update_project_assists(cx, |a| a.tab_inserts = v)
-                    }),
-                    pa.tab_inserts != def_tab,
-                    cx,
-                    move |this, _, cx| this.update_project_assists(cx, |a| a.tab_inserts = def_tab),
-                ),
-            });
+            out.extend(self.assists(c, &pa, &app_assists, Some(form), cx));
         }
         groups.push(Group::titled("settings.assists", out));
         if !m.use_app_assists {
-            groups.push(self.writing_checks(c, &pa, &app_assists, true, cx));
+            groups.push(self.writing_checks(c, &pa, &app_assists, Some(form), cx));
         }
-        if let Some(v) = &self.values {
-            let mut terms = terms_of(&["field.label", "field.status", "inspector.keywords"]);
-            terms.push(m.label_title.clone());
-            terms.push(m.status_title.clone());
-            groups.push(Group::bare("field.label", Entry { terms, element: v.clone().into_any_element().into() }));
+        let mut terms = terms_of(&["field.label", "field.status", "field.keywords"]);
+        terms.push(m.label_title.clone());
+        terms.push(m.status_title.clone());
+        groups
+            .push(Group::bare("field.label", Entry { terms, element: form.values.clone().into_any_element().into() }));
+        let mut keys: Vec<&str> = vec!["settings.custom_fields", "settings.add_custom_field"];
+        keys.extend(CustomFieldType::ALL.iter().map(|t| t.key()));
+        let mut terms = terms_of(&keys);
+        for f in &m.custom_fields {
+            terms.push(f.name.clone());
         }
-        if let Some(cf) = &self.custom_fields {
-            let mut keys: Vec<&str> = vec!["settings.custom_fields", "settings.add_custom_field"];
-            keys.extend(CustomFieldType::ALL.iter().map(|t| t.key()));
-            let mut terms = terms_of(&keys);
-            for f in &m.custom_fields {
-                terms.push(f.name.clone());
-            }
-            let element = cf.clone().into_any_element().into();
-            groups.push(Group::bare("settings.custom_fields", Entry { terms, element }));
-        }
+        let element = form.custom_fields.clone().into_any_element().into();
+        groups.push(Group::bare("settings.custom_fields", Entry { terms, element }));
         groups
     }
 
-    /// Settings ▸ Editor ▸ Imported fonts: adding a font file, and the
-    /// fonts added so far.
     fn imported_fonts(&mut self, c: &Chrome, cx: &mut Context<Self>) -> Vec<Entry> {
         let lang = cx.lang();
         let registry = cx.global::<EditorConfig>().engine().fonts.clone();
@@ -2221,7 +1997,12 @@ impl SettingsPage {
             let color = if *is_error { c.danger } else { c.muted };
             out.push(Entry {
                 terms: terms_of(&["fonts.add"]),
-                element: Self::line().ui_body().text_color(color).child(msg.clone()).into_any_element().into(),
+                element: Self::line()
+                    .ui_body()
+                    .text_color(color)
+                    .child(widgets::readout("fonts-notice", msg.clone(), *is_error).flex_1().min_w_0())
+                    .into_any_element()
+                    .into(),
             });
         }
         if let Some(col) = &self.pending_collection {
@@ -2230,7 +2011,7 @@ impl SettingsPage {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().ui_list().child(lang.t_args("fonts.collection_title", &[("file", &col.file_name)])),);
+                .child(div().ui_list().child(lang.t_args("fonts.collection_title", &[("file", &col.file_name)])));
             for (i, (face, checked)) in col.faces.iter().enumerate() {
                 let family = if face.family.is_empty() { col.file_name.clone() } else { face.family.clone() };
                 let style = if face.style.is_empty() { face.weight.to_string() } else { face.style.clone() };
@@ -2290,7 +2071,9 @@ impl SettingsPage {
                                 .min_w_0()
                                 .ui_title()
                                 .truncate()
-                                .when_some(face, |d, face| d.font_family(face))
+                                .when_some(face, |d, face| {
+                                    d.debug_selector(|| format!("font-preview-{face}")).font_family(face)
+                                })
                                 .child(fam.name.clone()),
                         )
                         .child(
@@ -2305,6 +2088,7 @@ impl SettingsPage {
                         .into_any_element()
                         .into(),
                 });
+                out.extend(self.font_warning(c, &fam.id, &fam.name, lang));
             }
         }
         out
@@ -2495,7 +2279,7 @@ impl Render for SettingsPage {
             .icon(IconName::ArrowLeft)
             .named(lang.t("common.back"))
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
-            .key_tip(lang.t("settings.close"), "ruqoku::CloseSettings", cx);
+            .key_tip(lang.t("cmd.close_settings"), "ruqoku::CloseSettings", cx);
         let bar = crate::toolbar::bar(self.project.is_some(), back, window, cx);
         let search = page::search(&self.search, window, cx);
         let dialog = self.look_dialog(&c, cx);
@@ -2511,7 +2295,7 @@ impl Render for SettingsPage {
                 } else {
                     // A focused result (for example a palette button) goes
                     // away with the results, just like a field on another tab.
-                    this.show(this.category, window, cx);
+                    this.set_category(this.category, window, cx);
                 }
             }))
             .on_action(cx.listener(Self::focus_search))

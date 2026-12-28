@@ -1,7 +1,3 @@
-//! The bundled faces the interface is set in. Each has one job, and weight is
-//! only ever Noto Serif JP's at 18 px or more: bold thickens the strokes of
-//! small kanji until they close up.
-
 use gpui_kit::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Styled};
 use ruqoku_core::font::FamilyId;
 use ruqoku_core::settings::InterfaceFont;
@@ -12,11 +8,10 @@ use crate::config::EditorConfig;
 
 const LATIN_FROM: &str = "noto-sans-jp";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Typeface {
     /// Everything that is read at a glance: buttons, lists, labels, menus. The
     /// writer picks which gothic it is.
-    #[default]
     Gothic,
     /// Large figures, such as the count on the band.
     Figures,
@@ -31,15 +26,6 @@ pub enum Typeface {
 }
 
 impl Typeface {
-    pub const ALL: [Typeface; 6] = [
-        Typeface::Gothic,
-        Typeface::Figures,
-        Typeface::Serif,
-        Typeface::SerifBold,
-        Typeface::Mincho,
-        Typeface::Pencil,
-    ];
-
     /// The bundled family's id and the weight taken from it.
     pub fn bundled(self, cx: &App) -> (&'static str, u16) {
         match self {
@@ -62,10 +48,6 @@ impl Typeface {
         ruqoku_text::fonts::BUNDLED.iter().find(|f| f.id == id).map_or("Noto Sans JP", |f| f.name)
     }
 
-    pub fn weight(self, cx: &App) -> FontWeight {
-        FontWeight(f32::from(self.bundled(cx).1))
-    }
-
     /// For text the framework sets. A gothic takes its Latin letters from a
     /// face that holds only those, since BIZ UDGothic's are all one width. What
     /// none of the bundled faces has comes from the system's own interface font.
@@ -81,7 +63,7 @@ impl Typeface {
             family: family.into(),
             features: FontFeatures::default(),
             fallbacks: Some(FontFallbacks::from_fonts(fallbacks)),
-            weight: self.weight(cx),
+            weight: FontWeight(f32::from(self.bundled(cx).1)),
             style: FontStyle::Normal,
         }
     }
@@ -91,7 +73,7 @@ impl Typeface {
     pub fn chain(self, cx: &App) -> Vec<FaceId> {
         let (id, weight) = self.bundled(cx);
         let config = cx.global::<EditorConfig>();
-        let mut chain = config.font_chain(&FamilyId::Bundled(id.into()), weight);
+        let mut chain = config.engine().fonts.chain(&FamilyId::Bundled(id.into()), weight);
         if self == Typeface::Gothic && id != LATIN_FROM {
             chain.splice(0..0, config.engine().fonts.load_ascii(&FamilyId::Bundled(LATIN_FROM.into()), weight));
         }

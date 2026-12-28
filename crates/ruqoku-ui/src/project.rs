@@ -10,7 +10,7 @@ use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Subscript
 use ruqoku_core::band::Lines;
 use ruqoku_core::buffer::Delta;
 use ruqoku_core::collections::{
-    self, CollectionKind, CollectionRef, EvalData, EvalNeeds, RECENTLY_EDITED_LIMIT, Subject,
+    self, CollectionKind, CollectionRef, EvalData, EvalNeeds, Subject, non_trash_items,
 };
 use ruqoku_core::comments::Comment;
 use ruqoku_core::count::{self, Counts};
@@ -19,9 +19,9 @@ use ruqoku_core::images::ImageError;
 use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::backup::{BackupError, BackupSettings, Schedule, Source};
 use ruqoku_core::project::{
-    Body, BodyFile, CommentsFile, ImageRef, ItemId, ItemKind, Manifest, Outcome, PlainFile, Project, ReadError, Reason,
-    Repair, Replacement, Scan, Scanner, Settled, SnapshotInfo, SnapshotKind, StoreError, Text, TextKind, ValueKind, WebPageRef,
-    WritingMode, display_title,
+    Body, BodyFile, CommentsFile, ConflictError, ConflictVersion, DropAt, ImageRef, ItemId, ItemKind, Manifest,
+    Outcome, Project, ReadError, Reason, Repair, Replacement, Scan, Scanner, Settled, SnapshotKind, StoreError, Text,
+    TextKind, ValueKind, WebPageRef, WritingMode, display_title,
 };
 use ruqoku_core::save_queue::{Accepted, ProjectRevision, SaveQueue, Version, WriteError};
 use ruqoku_core::settings::AssistSettings;
@@ -57,15 +57,12 @@ pub enum ProjectEvent {
     TextChanged(ItemId, TextKind),
     Counted,
     Repaired,
-    /// A document read in the background is open: panes waiting for
-    /// it show it. The error says why it could not be read.
-    Loaded(ItemId, Option<String>),
-    /// Several documents read in parallel finished loading in one batch.
+    /// Finished background reads, with an error for each document that failed to load.
     BatchLoaded(Vec<(ItemId, Option<String>)>),
     PlainChanged(ItemId, TextKind, String),
     PlainSaved(ItemId),
     CommentsChanged(ItemId),
-    SnapshotTaken(ItemId, SnapshotInfo),
+    SnapshotTaken(ItemId),
     TargetReached(ReachedTarget),
     /// A history line could not be written; it is tried again later. Sent
     /// once until an append succeeds.
@@ -88,7 +85,6 @@ pub enum ProjectEvent {
 impl ProjectEvent {
     pub(crate) fn loaded(&self, id: &ItemId) -> bool {
         match self {
-            ProjectEvent::Loaded(loaded, _) => loaded == id,
             ProjectEvent::BatchLoaded(items) => items.iter().any(|(loaded, _)| loaded == id),
             _ => false,
         }
@@ -146,7 +142,7 @@ const THUMB_SIDE: u32 = 512;
 
 pub enum DocState {
     Ready(Entity<DocModel>),
-    /// Being read in the background; [`ProjectEvent::Loaded`] follows.
+    /// Being read in the background; [`ProjectEvent::BatchLoaded`] follows.
     Loading,
 }
 
@@ -201,11 +197,11 @@ pub struct ProjectModel {
     modified_times: HashMap<ItemId, Timestamp>,
     modified_seeded: bool,
     modified_scanning: bool,
+    modified_requested: HashSet<ItemId>,
     eval_gen: u64,
     manifest_gen: u64,
     doc_order: Option<(u64, Arc<[ItemId]>)>,
     rule_eval_cache: HashMap<String, RuleEvalEntry>,
-    rule_eval_pending: HashMap<String, RuleKey>,
     appearances: Appearances,
     notes: NoteIndex,
     /// Thumbnails asked for, with the request that made each.
@@ -230,9 +226,41 @@ pub struct ProjectModel {
     _subs: Vec<Subscription>,
 }
 
+#[derive(Default)]
 struct RuleEvalEntry {
-    key: RuleKey,
+    key: Option<RuleKey>,
+    needs: EvalNeeds,
+    dirty: HashSet<ItemId>,
     items: Vec<ItemId>,
+    expires: Option<i64>,
+    pending: Option<async_channel::Receiver<()>>,
+}
+
+impl RuleEvalEntry {
+    fn expired(&self, now: Timestamp) -> bool {
+        self.expires.is_some_and(|t| t <= now.datetime().unix_timestamp())
+    }
+
+    fn apply(
+        &mut self,
+        project: &Project,
+        key: RuleKey,
+        match_mode: collections::MatchMode,
+        rules: &[collections::Rule],
+        data: &EvalData,
+        changed: Option<&HashSet<ItemId>>,
+    ) -> bool {
+        let now = Timestamp::now();
+        let previous = changed.map(|ids| (self.items.as_slice(), ids));
+        let items = collections::evaluate_rules(project, match_mode, rules, data, now, previous);
+        self.expires = collections::next_rule_change(project, rules, &data.modified, now);
+        self.key = Some(key);
+        if items == self.items {
+            return false;
+        }
+        self.items = items;
+        true
+    }
 }
 
 type RuleKey = (u64, u64, u64);
@@ -265,10 +293,10 @@ impl Daily {
 impl EventEmitter<ProjectEvent> for ProjectModel {}
 
 impl ProjectModel {
-    pub fn new(project: Project, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut project: Project, cx: &mut Context<Self>) -> Self {
         let subs = vec![
             cx.observe_global::<EditorConfig>(|this: &mut Self, cx| {
-                this.project.set_template_language(cx.lang());
+                this.project.set_language(cx.lang());
                 this.sync_docs(cx);
                 this.snapshot_settings(cx);
                 let setting = cx.global::<EditorConfig>().settings().backups.get(this.backups.key());
@@ -292,8 +320,7 @@ impl ProjectModel {
             let s = cx.global::<EditorConfig>().settings();
             (s.snapshot_limit as usize, s.day_start_hour)
         };
-        let mut project = project;
-        project.set_template_language(cx.lang());
+        project.set_language(cx.lang());
         project.set_snapshot_limit(snapshot_limit);
         let root = project.root().to_path_buf();
         let start = cx.background_spawn(async move { FolderWatcher::start(&root) });
@@ -348,11 +375,11 @@ impl ProjectModel {
             modified_times: HashMap::new(),
             modified_seeded: false,
             modified_scanning: false,
+            modified_requested: HashSet::new(),
             eval_gen: 0,
             manifest_gen: 0,
             doc_order: None,
             rule_eval_cache: HashMap::new(),
-            rule_eval_pending: HashMap::new(),
             appearances: Appearances::default(),
             notes: NoteIndex::default(),
             thumbs: HashMap::new(),
@@ -391,16 +418,20 @@ impl ProjectModel {
         let root = self.project.root().to_path_buf();
         let session = self.session.session_id().to_string();
         let read = cx.background_spawn(async move {
-            let mut net = DualCount::ZERO;
-            for s in writing_history::read(&root).into_iter().filter(|s| s.day == today && s.session != session) {
-                net.add(s.manuscript_net);
+            let mut totals = HashMap::<Day, DualCount>::new();
+            for s in writing_history::read(&root) {
+                if s.session != session && (s.day - today).whole_days().abs() <= 1 {
+                    totals.entry(s.day).or_default().add(s.manuscript_net);
+                }
             }
-            net
+            totals
         });
         cx.spawn(async move |this, cx| {
-            let net = read.await;
+            let totals = read.await;
             let _ = this.update(cx, |m, cx| {
-                m.session.add_day_net(today, net);
+                for (day, net) in totals {
+                    m.session.add_day_net(day, net);
+                }
                 m.reseed_project_targets(cx);
                 cx.notify();
             });
@@ -490,7 +521,7 @@ impl ProjectModel {
     ) -> Result<Outcome, StoreError> {
         let r = self.command(cx, f);
         if let Ok(o) = &r {
-            self.apply_texts(&o.texts, cx);
+            self.apply_outcome(o, cx);
         }
         r
     }
@@ -505,6 +536,10 @@ impl ProjectModel {
         let manifest = self.project.manifest();
         if let Some(id) = manifest.value_named(ValueKind::Keyword, name) {
             return id.to_string();
+        }
+        let folded = name.to_lowercase();
+        if let Some(keyword) = manifest.keywords.iter().find(|k| k.name.to_lowercase() == folded) {
+            return keyword.id.clone();
         }
         let color = manifest.fresh_color(ValueKind::Keyword);
         self.add_value(ValueKind::Keyword, name, color, cx)
@@ -547,12 +582,9 @@ impl ProjectModel {
         self.counts.warnings.remove(id);
         self.counts.disk.remove(id);
         self.hidden.retain(|h| h != id);
-        self.modified_times.remove(id);
         self.search_results.retain(|s| s != id);
         self.forget_cast(id);
         self.forget_notes(id);
-        self.eval_gen += 1;
-        self.manifest_gen += 1;
     }
 
     pub fn update_manifest(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Manifest)) {
@@ -621,14 +653,14 @@ impl ProjectModel {
         cx.notify();
     }
 
-    pub fn check_day_rollover(&mut self, now: Timestamp, cx: &mut Context<Self>) -> bool {
+    pub fn check_day_rollover(&mut self, now: Timestamp, cx: &mut Context<Self>) {
         let (day_start, restart) = {
             let s = cx.global::<EditorConfig>().settings();
             (s.day_start_hour, s.restart_session_on_day_change)
         };
         let today = targets::history_day(now, day_start);
         if today == self.session.day() {
-            return false;
+            return;
         }
         self.record_history(cx);
         let restarted = self.session.maybe_rollover(today, restart, targets::history_day_start(today, day_start));
@@ -640,7 +672,6 @@ impl ProjectModel {
             self.notice_tracker.seed_session(self.session_count(), target);
         }
         cx.notify();
-        restarted
     }
 
     /// The manuscript total now, and the target in force on the session's
@@ -660,6 +691,9 @@ impl ProjectModel {
     /// The open segment as a history line. Like its end, its figures are
     /// those of its last counted edit.
     fn history_segment(&self) -> Option<Segment> {
+        if self.session.revision() == self.history_revision {
+            return None;
+        }
         let (total, target) = self.segment_figures;
         self.session.segment(total, target)
     }
@@ -668,12 +702,9 @@ impl ProjectModel {
     /// append, with the lines earlier appends could not write, on
     /// the background executor.
     pub fn record_history(&mut self, cx: &mut Context<Self>) {
-        let revision = self.session.revision();
-        if revision != self.history_revision {
-            self.history_revision = revision;
-            if let Some(s) = self.history_segment() {
-                self.history_unsaved.insert((s.session.clone(), s.day), s);
-            }
+        if let Some(s) = self.history_segment() {
+            self.history_revision = self.session.revision();
+            self.history_unsaved.insert((s.session.clone(), s.day), s);
         }
         if self.history_unsaved.is_empty() {
             return;
@@ -843,12 +874,8 @@ impl ProjectModel {
     }
 
     fn reseed_manuscript_if_complete(&mut self, cx: &App) {
-        if self.manuscript_seeded
-            && let Some(ms_count) = self.manuscript_count(cx)
-        {
-            let target = self.project.manifest().targets.manuscript.map(NonZeroUsize::get);
-            self.notice_tracker.seed_manuscript(ms_count, target);
-        }
+        self.manuscript_seeded = false;
+        self.manuscript_stats(cx);
     }
 
     fn reseed_project_targets(&mut self, cx: &App) {
@@ -859,7 +886,7 @@ impl ProjectModel {
     }
 
     /// The document's buffer when it is open; otherwise it is read on the
-    /// background executor and [`ProjectEvent::Loaded`] tells when it is,
+    /// background executor and [`ProjectEvent::BatchLoaded`] tells when it is,
     /// so a manuscript of hundreds of documents never stalls the interface.
     pub fn load_doc(&mut self, id: &ItemId, cx: &mut Context<Self>) -> DocState {
         self.load_docs(std::slice::from_ref(id), cx).pop().map_or(DocState::Loading, |(_, state)| state)
@@ -867,8 +894,7 @@ impl ProjectModel {
 
     /// Loads many documents in parallel on the background executor (used by the
     /// Continuous view), inserting all loaded models in one UI update and
-    /// emitting a single [`ProjectEvent::BatchLoaded`]. A lone document read
-    /// is told by [`ProjectEvent::Loaded`].
+    /// emitting a single [`ProjectEvent::BatchLoaded`].
     pub fn load_docs(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> Vec<(ItemId, DocState)> {
         let mut out = Vec::with_capacity(ids.len());
         let mut to_read = Vec::new();
@@ -892,22 +918,7 @@ impl ProjectModel {
             }
             out.push((id.clone(), DocState::Loading));
         }
-        if to_read.len() == 1 {
-            let files = to_read.pop().unwrap();
-            let read = cx.background_spawn(async move { files.read() });
-            cx.spawn(async move |this, cx| {
-                let (item, token, r) = read.await;
-                let _ = this.update(cx, |this, cx| {
-                    let repairs = this.project.repairs().len();
-                    let Some(error) = this.take_loaded(&item, token, r, cx) else { return };
-                    if this.project.repairs().len() != repairs {
-                        cx.emit(ProjectEvent::Repaired);
-                    }
-                    cx.emit(ProjectEvent::Loaded(item, error));
-                });
-            })
-            .detach();
-        } else if to_read.len() > 1 {
+        if !to_read.is_empty() {
             let read = cx.background_spawn(async move { par_map(to_read, DocFiles::read) });
             cx.spawn(async move |this, cx| {
                 let results = read.await;
@@ -923,6 +934,9 @@ impl ProjectModel {
                         cx.emit(ProjectEvent::Repaired);
                     }
                     if !done.is_empty() {
+                        if !this.manuscript_seeded {
+                            this.manuscript_stats(cx);
+                        }
                         cx.emit(ProjectEvent::BatchLoaded(done));
                     }
                 });
@@ -947,7 +961,12 @@ impl ProjectModel {
         self.loading.remove(item);
         let LoadedDoc { body: (body, version), comments, reckoned } = match r {
             Ok(loaded) => loaded,
-            Err(e) => return Some(Some(e.message(cx.lang()))),
+            Err(e) => {
+                if self.project.in_manuscript(item) {
+                    self.count_files(vec![item.clone()], true, cx);
+                }
+                return Some(Some(e.message(cx.lang())));
+            }
         };
         if self.docs.contains_key(item) {
             return Some(None);
@@ -969,8 +988,8 @@ impl ProjectModel {
     ) -> bool {
         self.accept_body_if_current(id, body, cx)
             && match comments {
-                LoadedComments::Read(_, version) => self.accept_comments_if_current(id, version, cx),
-                LoadedComments::Unreadable => self.project.comments_file(id).is_damaged(),
+                Some((_, version)) => self.accept_comments_if_current(id, version, cx),
+                None => self.project.comments_file(id).is_damaged(),
             }
     }
 
@@ -995,18 +1014,22 @@ impl ProjectModel {
     ) -> bool {
         let taken = self.project.queue().accept(version);
         if taken == Accepted::New {
-            self.touch_modified(id);
+            self.touch_modified(id, kind);
             cx.emit(ProjectEvent::PlainChanged(id.clone(), kind, text.to_owned()));
             cx.emit(ProjectEvent::TextChanged(id.clone(), kind));
         }
         taken != Accepted::Stale
     }
 
-    fn accept_comments_if_current(&mut self, id: &ItemId, version: &Version, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn accept_comments_if_current(
+        &mut self,
+        id: &ItemId,
+        version: &Version,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let taken = self.project.queue().accept(version);
         if taken == Accepted::New {
             self.notes_changed(id, cx);
-            cx.emit(ProjectEvent::CommentsChanged(id.clone()));
         }
         taken != Accepted::Stale
     }
@@ -1015,7 +1038,7 @@ impl ProjectModel {
         self.counts.disk.remove(id);
         self.counts.manuscript_stats = None;
         self.body_changed(id, cx);
-        self.touch_modified(id);
+        self.touch_modified(id, TextKind::Body);
         cx.emit(ProjectEvent::TextChanged(id.clone(), TextKind::Body));
     }
 
@@ -1027,22 +1050,20 @@ impl ProjectModel {
         comments: LoadedComments,
         reckoned: Option<Reckoned>,
         cx: &mut Context<Self>,
-    ) -> Entity<DocModel> {
+    ) {
         self.project.body_loaded(id, invalid_utf8);
         let config = self.config_for(id, cx);
         let title = self.title_of(id, cx);
         let sequence = self.project.sequence().clone();
         let checks = config.checks.clone();
         let model = DocModel::new(id.clone(), title, doc, invalid_utf8, config, sequence);
-        let model = cx.new(|_| model.with_comments(comments.into_list()));
-        let locked = self.project.is_locked(id);
-        model.update(cx, |m, cx| m.set_locked(locked, cx));
+        let model = cx.new(|_| model.with_comments(comments.map(|(list, _)| list).unwrap_or_default()));
+        let locked = self.project.text_lock(id);
+        model.update(cx, |m, cx| m.set_lock(locked, cx));
         let version = model.read(cx).buffer().version();
         if let Some(Reckoned { counts, warnings, lines }) = reckoned {
-            if counts.version == Some(version) {
-                self.counts.open.insert(id.clone(), counts);
-            }
-            if let Some(w) = warnings.filter(|w| w.version == version && w.checks == checks) {
+            self.counts.open.insert(id.clone(), counts);
+            if let Some(w) = warnings.filter(|w| w.checks == checks) {
                 self.counts.warnings.insert(id.clone(), w);
             }
             if let Some(lines) = lines {
@@ -1056,18 +1077,20 @@ impl ProjectModel {
         let sub = cx.subscribe(&model, move |this: &mut Self, model, ev: &DocEvent, cx| match ev {
             DocEvent::FirstEdit(before) => this.first_edit(&item, before.clone(), cx),
             DocEvent::Edited(delta) => this.on_doc_edited(&item, delta, cx),
-            DocEvent::Reset(_) => {
+            DocEvent::Reset { comments_moved, .. } => {
+                if *comments_moved {
+                    this.notes_changed(&item, cx);
+                }
                 this.counts.manuscript_stats = None;
-                this.touch_modified(&item);
+                this.touch_modified(&item, TextKind::Body);
                 this.reseed_doc_target(&item, cx);
                 this.reseed_manuscript_if_complete(cx);
                 this.body_changed(&item, cx);
                 cx.emit(ProjectEvent::TextChanged(item.clone(), TextKind::Body));
             }
-            DocEvent::CommentsChanged => {
+            DocEvent::SaveComments => {
                 this.project.save_comments(&item, model.read(cx).comments());
                 this.notes_changed(&item, cx);
-                cx.emit(ProjectEvent::CommentsChanged(item.clone()));
             }
             DocEvent::Flush => this.project.queue().flush_soon(),
         });
@@ -1076,7 +1099,6 @@ impl ProjectModel {
         self.note_in_file(id, cx);
         self.reseed_doc_target(id, cx);
         self.watch_daily(id, &model, cx);
-        model
     }
 
     fn on_doc_edited(&mut self, item: &ItemId, delta: &Arc<Delta>, cx: &mut Context<Self>) {
@@ -1106,10 +1128,8 @@ impl ProjectModel {
             {
                 self.counts.warnings.remove(item);
             }
-        } else {
-            self.counts.manuscript_stats = None;
         }
-        self.touch_modified(item);
+        self.touch_modified(item, TextKind::Body);
         let now = Timestamp::now();
         self.check_day_rollover(now, cx);
         let revision = self.session.revision();
@@ -1216,52 +1236,51 @@ impl ProjectModel {
 
     /// Takes what a scan of a batch found. Items follow at once.
     /// An open document with nothing pending reloads, its caret kept on the
-    /// text both versions share; one in `composing` keeps its text, and its
+    /// text both versions share; a field with uncommitted input keeps its text, and its
     /// write is held as a conflict instead. Returns the
     /// repairs not reported before.
-    pub fn apply_scan(&mut self, scan: Scan, composing: &HashSet<ItemId>, cx: &mut Context<Self>) -> Vec<Repair> {
+    pub fn apply_scan(
+        &mut self,
+        scan: Scan,
+        editing: &HashSet<(ItemId, TextKind)>,
+        editing_note: Option<&ItemId>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Repair> {
         self.scanning = false;
         let reported = self.project.repairs().len();
-        let r = self.project.apply_scan(scan, cx.lang());
+        let r = self.project.apply_scan(scan);
         self.retry_tree |= r.retry;
         for id in &r.removed {
             self.forget(id);
         }
         for t in &r.texts {
-            match (&t.text, self.docs.get(&t.id).cloned()) {
-                (Text::Body(doc), Some(m)) => {
-                    if composing.contains(&t.id) {
-                        continue;
-                    }
-                    self.project.take_reload(t);
-                    self.project.body_loaded(&t.id, t.invalid_utf8);
-                    let doc = doc.clone();
-                    m.update(cx, |m, cx| m.reload(doc, t.invalid_utf8, cx));
-                    self.note_in_file(&t.id, cx);
-                    tracing::info!(item = %t.id, "a document changed outside Ruqoku was reloaded");
-                }
-                (Text::Body(_), None) => {
-                    self.project.take_reload(t);
+            if editing.contains(&(t.id.clone(), t.kind)) {
+                continue;
+            }
+            self.project.take_reload(t);
+            if let Text::Body(_) = &t.text {
+                if !self.docs.contains_key(&t.id) {
                     self.closed_body_changed(&t.id, cx);
                     continue;
                 }
-                (Text::Plain(text), _) => {
-                    self.project.take_reload(t);
-                    cx.emit(ProjectEvent::PlainChanged(t.id.clone(), t.kind, text.clone()));
-                }
+                self.project.body_loaded(&t.id, t.invalid_utf8);
+                tracing::info!(item = %t.id, "a document changed outside Ruqoku was reloaded");
             }
-            self.counts.manuscript_stats = None;
-            self.touch_modified(&t.id);
-            cx.emit(ProjectEvent::TextChanged(t.id.clone(), t.kind));
+            self.apply_text(&t.id, t.kind, &t.text, t.invalid_utf8, cx);
         }
         for c in &r.comments {
+            if Some(&c.id) == editing_note {
+                continue;
+            }
             self.project.take_comments_reload(c);
             if let Some(m) = self.docs.get(&c.id).cloned() {
                 let list = c.comments.clone();
                 m.update(cx, |m, cx| m.reload_comments(list, cx));
             }
             self.notes_changed(&c.id, cx);
-            cx.emit(ProjectEvent::CommentsChanged(c.id.clone()));
+        }
+        if r.comments_damaged {
+            cx.notify();
         }
         self.check_files(cx);
         for id in std::mem::take(&mut self.touched) {
@@ -1273,10 +1292,10 @@ impl ProjectModel {
         }
         if r.tree {
             self.sync_paper(cx);
-            self.modified_times.retain(|id, _| self.project.item(id).is_some());
+            self.modified_times.clear();
+            self.modified_requested.clear();
             self.modified_seeded = false;
-            self.eval_gen += 1;
-            self.manifest_gen += 1;
+            self.rule_eval_cache.clear();
             self.rebuild_names();
             self.sync_docs(cx);
             self.counts.manuscript_stats = None;
@@ -1288,10 +1307,6 @@ impl ProjectModel {
         self.project.repairs()[reported..].to_vec()
     }
 
-    pub fn has_unsaved_repairs(&self) -> bool {
-        self.project.has_unsaved_repairs()
-    }
-
     pub fn save_repairs(&mut self, cx: &mut Context<Self>) -> usize {
         let n = self.project.save_repairs();
         if n > 0 {
@@ -1301,17 +1316,10 @@ impl ProjectModel {
         n
     }
 
-    pub fn auto_snapshot(
-        &mut self,
-        id: &ItemId,
-        before: &Document,
-        reason: Reason,
-        cx: &mut Context<Self>,
-    ) -> SnapshotInfo {
+    pub fn auto_snapshot(&mut self, id: &ItemId, before: &Document, reason: Reason, cx: &mut Context<Self>) {
         let title = self.project.item(id).map(|it| it.title.clone()).unwrap_or_default();
-        let info = self.project.take_snapshot(id, before, SnapshotKind::Auto, &title, Some(reason));
-        cx.emit(ProjectEvent::SnapshotTaken(id.clone(), info.clone()));
-        info
+        self.project.take_snapshot(id, before, SnapshotKind::Auto, &title, Some(reason));
+        cx.emit(ProjectEvent::SnapshotTaken(id.clone()));
     }
 
     fn snapshot_settings(&mut self, cx: &mut Context<Self>) {
@@ -1400,7 +1408,7 @@ impl ProjectModel {
     }
 
     pub(crate) fn open_texts(&self, cx: &App) -> HashMap<ItemId, Document> {
-        self.docs.iter().map(|(id, m)| (id.clone(), m.read(cx).doc().clone())).collect()
+        self.docs.iter().map(|(id, m)| (id.clone(), m.read(cx).buffer().document_for_save())).collect()
     }
 
     fn open_bodies(&self, cx: &App) -> impl Fn(&ItemId, TextKind) -> Option<Text> + use<> {
@@ -1425,9 +1433,19 @@ impl ProjectModel {
         let current = self.open_bodies(cx);
         let r = self.command(cx, |p| if redo { p.redo_with(&current) } else { p.undo_with(&current) });
         if let Some(Ok(o)) = &r {
-            self.apply_texts(&o.texts, cx);
+            self.apply_outcome(o, cx);
         }
         r
+    }
+
+    fn apply_outcome(&mut self, outcome: &Outcome, cx: &mut Context<Self>) {
+        self.apply_texts(&outcome.texts, cx);
+        for (id, comments) in &outcome.comments {
+            if let Some(doc) = self.docs.get(id) {
+                doc.update(cx, |m, cx| m.reload_comments(comments.clone(), cx));
+            }
+            self.notes_changed(id, cx);
+        }
     }
 
     /// Gives open documents the texts a command wrote: each starts a fresh
@@ -1444,61 +1462,85 @@ impl ProjectModel {
             cx.emit(ProjectEvent::PlainChanged(id.clone(), kind, t.clone()));
         }
         if let (TextKind::Body, Text::Body(doc)) = (kind, text) {
+            self.counts.manuscript_stats = None;
             match self.docs.get(id) {
                 Some(m) => {
-                    let doc = doc.clone();
-                    m.update(cx, |m, cx| m.reload(doc, invalid_utf8, cx));
+                    m.update(cx, |m, cx| m.reload(doc.clone(), invalid_utf8, cx));
                     self.note_in_file(id, cx);
+                    return;
                 }
                 None if self.loading.remove(id).is_some() => {
                     let comments = self.read_comments_of_cancelled_load(id, cx);
                     self.insert_doc(id, doc.clone(), invalid_utf8, comments, None, cx);
                     self.body_changed(id, cx);
-                    cx.emit(ProjectEvent::Loaded(id.clone(), None));
+                    cx.emit(ProjectEvent::BatchLoaded(vec![(id.clone(), None)]));
                 }
                 None => {
                     self.counts.disk.insert(id.clone(), count::count_document(doc));
-                    self.counts.manuscript_stats = None;
                     self.body_changed(id, cx);
                 }
             }
         }
-        self.touch_modified(id);
+        self.touch_modified(id, kind);
         cx.emit(ProjectEvent::TextChanged(id.clone(), kind));
     }
 
     fn read_comments_of_cancelled_load(&mut self, id: &ItemId, cx: &mut Context<Self>) -> LoadedComments {
-        let comments = LoadedComments::read(&self.project.comments_file(id));
-        if let LoadedComments::Read(_, version) = &comments {
+        let comments = read_comments(&self.project.comments_file(id));
+        if let Some((_, version)) = &comments {
             self.accept_comments_if_current(id, version, cx);
         }
         comments
     }
 
-    pub(crate) fn settle_conflict(&mut self, id: &ItemId, kind: TextKind, keep_mine: bool, cx: &mut Context<Self>) {
-        let Some(Settled { text, invalid_utf8 }) = self.project.resolve_conflict(id, kind, keep_mine) else { return };
-        let repairs = self.project.repairs().len();
-        self.project.body_loaded(id, invalid_utf8);
-        if self.project.repairs().len() != repairs {
-            cx.emit(ProjectEvent::Repaired);
+    pub(crate) fn settle_conflict(
+        &mut self,
+        path: PathBuf,
+        keep_mine: bool,
+        compared: Option<&ConflictVersion>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ConflictError> {
+        let Some(Settled { id, kind, text, invalid_utf8 }) =
+            self.project.resolve_conflict(&path, keep_mine, compared)?
+        else {
+            if !keep_mine {
+                self.look_again(path);
+            }
+            return Ok(());
+        };
+        if kind == TextKind::Body {
+            let repairs = self.project.repairs().len();
+            self.project.body_loaded(&id, invalid_utf8);
+            if self.project.repairs().len() != repairs {
+                cx.emit(ProjectEvent::Repaired);
+            }
         }
-        self.apply_text(id, kind, &text, invalid_utf8, cx);
+        self.apply_text(&id, kind, &text, invalid_utf8, cx);
         cx.notify();
+        Ok(())
     }
 
     pub fn save_plain(&mut self, id: &ItemId, kind: TextKind, text: &str, cx: &mut Context<Self>) {
         self.project.save_plain(id, kind, text);
-        self.touch_modified(id);
+        self.touch_modified(id, kind);
         cx.emit(ProjectEvent::PlainChanged(id.clone(), kind, text.to_string()));
         cx.emit(ProjectEvent::PlainSaved(id.clone()));
         cx.notify();
     }
 
+    pub(crate) fn open_body(&self, id: &ItemId, cx: &App) -> Option<Document> {
+        self.open_doc(id).map(|m| m.read(cx).buffer().document_for_save())
+    }
+
     /// The current text of a document: the open buffer, or its file.
     pub fn current_body(&self, id: &ItemId, cx: &App) -> Result<Document, ReadError> {
-        match self.docs.get(id) {
-            Some(m) => Ok(m.read(cx).doc().clone()),
-            None => self.project.body_file(id).read().map(|b| b.doc),
+        self.text_now(id, cx).read()
+    }
+
+    pub(crate) fn text_now(&self, id: &ItemId, cx: &App) -> BodySource {
+        match self.open_body(id, cx) {
+            Some(doc) => BodySource::Open(doc),
+            None => BodySource::File(self.project.body_file(id)),
         }
     }
 
@@ -1583,7 +1625,6 @@ impl ProjectModel {
         it.webpage.as_ref()?.url.clone()
     }
 
-    /// Starts the waiting captures that have a turn.
     fn start_captures(&mut self, cx: &mut Context<Self>) {
         while self.fetching < PARALLEL_CAPTURES {
             let Some((id, cancel)) = self.waiting.pop_front() else { return };
@@ -1720,7 +1761,6 @@ impl ProjectModel {
         }
     }
 
-    /// The project's effective typing-assist settings.
     pub fn effective_assists(&self, cx: &App) -> AssistSettings {
         self.project.manifest().effective_assists(&cx.global::<EditorConfig>().settings().assists)
     }
@@ -1745,13 +1785,13 @@ impl ProjectModel {
         let updates: Vec<_> = self
             .docs
             .iter()
-            .map(|(id, m)| (m.clone(), self.title_of(id, cx), self.config_for(id, cx), self.project.is_locked(id)))
+            .map(|(id, m)| (m.clone(), self.title_of(id, cx), self.config_for(id, cx), self.project.text_lock(id)))
             .collect();
         for (m, title, config, locked) in updates {
             m.update(cx, |m, cx| {
                 m.set_title(title, cx);
                 m.set_config(config, cx);
-                m.set_locked(locked, cx);
+                m.set_lock(locked, cx);
             });
         }
     }
@@ -1911,43 +1951,39 @@ impl ProjectModel {
         n
     }
 
-    /// Full manuscript statistics across all documents under Manuscript with
-    /// "Include in export" on. Cached until the next edit, tree
-    /// change, manifest update or background count completion.
+    /// Statistics of manuscript documents included in export. While any
+    /// are uncounted, returns the last complete statistics, if available.
     pub fn manuscript_stats(&mut self, cx: &App) -> Option<Stats> {
-        if let Some(s) = self.counts.manuscript_stats {
-            return Some(s);
+        let Some(stats) = self.complete_manuscript_stats(cx) else {
+            return self.counts.last_manuscript_stats;
+        };
+        if !self.manuscript_seeded {
+            let basis = self.project.manifest().primary_count;
+            let target = self.project.manifest().targets.manuscript.map(NonZeroUsize::get);
+            self.notice_tracker.seed_manuscript(stats.counts.primary(basis), target);
+            self.manuscript_seeded = true;
+        }
+        Some(stats)
+    }
+
+    fn complete_manuscript_stats(&mut self, cx: &App) -> Option<Stats> {
+        if let Some(stats) = self.counts.manuscript_stats {
+            return Some(stats);
         }
         let mut counts = Counts::default();
         let docs = self.project.manuscript_documents();
-        let mut complete = true;
         for id in &docs {
-            match self.counts(id, cx) {
-                Some(c) => counts.add(&c),
-                None => {
-                    complete = false;
-                    break;
-                }
+            counts.add(&self.counts(id, cx)?);
+        }
+        for id in &docs {
+            if let Some(open) = self.counts.open.get_mut(id) {
+                open.reported_total = Some(open.total);
             }
         }
-        if complete {
-            for id in &docs {
-                if let Some(open) = self.counts.open.get_mut(id) {
-                    open.reported_total = Some(open.total);
-                }
-            }
-            let stats = Stats { counts, documents: docs.len() };
-            self.counts.manuscript_stats = Some(stats);
-            self.counts.last_manuscript_stats = Some(stats);
-            if !self.manuscript_seeded {
-                self.manuscript_seeded = true;
-                let basis = self.project.manifest().primary_count;
-                let target = self.project.manifest().targets.manuscript.map(NonZeroUsize::get);
-                self.notice_tracker.seed_manuscript(stats.counts.primary(basis), target);
-            }
-            return Some(stats);
-        }
-        self.counts.last_manuscript_stats
+        let stats = Stats { counts, documents: docs.len() };
+        self.counts.manuscript_stats = Some(stats);
+        self.counts.last_manuscript_stats = Some(stats);
+        Some(stats)
     }
 
     /// The manuscript's count on the project's primary basis.
@@ -1959,9 +1995,9 @@ impl ProjectModel {
     /// The texts of a native [`Subject`] to convert:
     /// items in tree order with descendants, or collection members in collection
     /// order without descendants (skipping non-manuscript and excluded items).
-    pub fn export_texts_for_subject(&mut self, subject: &Subject, cx: &mut Context<Self>) -> Vec<(ItemId, ExportText)> {
+    pub fn export_texts_for_subject(&mut self, subject: &Subject, cx: &mut Context<Self>) -> Vec<(ItemId, BodySource)> {
         match subject {
-            Subject::Items(ids) => self.export_texts_of(ids, cx),
+            Subject::Items(ids) => self.exportable(self.project.members(ids), cx),
             Subject::Collection(col) => {
                 let members = self.collection_members(col, cx);
                 self.exportable(members, cx)
@@ -1969,38 +2005,17 @@ impl ProjectModel {
         }
     }
 
-    /// The texts of a subject to convert, in tree order, keeping only
-    /// items in the manuscript and included in export. Open documents are
-    /// taken as they are now.
-    pub fn export_texts_of(&self, subject: &[ItemId], cx: &App) -> Vec<(ItemId, ExportText)> {
-        self.exportable(self.project.members(subject), cx)
-    }
-
     /// The texts of `ids`, in their order, keeping only items in the
     /// manuscript and included in export.
-    pub(crate) fn exportable(&self, ids: impl IntoIterator<Item = ItemId>, cx: &App) -> Vec<(ItemId, ExportText)> {
+    pub(crate) fn exportable(&self, ids: impl IntoIterator<Item = ItemId>, cx: &App) -> Vec<(ItemId, BodySource)> {
         let p = &self.project;
         ids.into_iter()
             .filter(|id| p.in_manuscript(id) && p.item(id).is_some_and(|it| it.kind.has_text() && it.include_in_export))
             .map(|id| {
-                let text = self.export_text(&id, cx);
+                let text = self.text_now(&id, cx);
                 (id, text)
             })
             .collect()
-    }
-
-    /// A document's text as export takes it, to read on any thread: an open
-    /// one's as it is now, another's from its file.
-    pub fn export_text(&self, id: &ItemId, cx: &App) -> ExportText {
-        let Some(m) = self.docs.get(id) else { return ExportText::File(self.project.body_file(id)) };
-        let m = m.read(cx);
-        let mut paras: Vec<Paragraph> = m.doc().paragraphs().iter().map(|p| (**p).clone()).collect();
-        for b in m.buffer().blank_on_save() {
-            if let Some(p) = paras.get_mut(b) {
-                *p = Paragraph::default();
-            }
-        }
-        ExportText::Open(Document::from_paragraphs(paras))
     }
 
     /// A document's notes and illustrations as export takes them, readable on any thread.
@@ -2014,12 +2029,9 @@ impl ProjectModel {
         }
     }
 
-    /// Saves revision notes for a document (used when editing notes of a document
-    /// not currently open in any editor pane).
     pub fn save_comments(&mut self, id: &ItemId, list: &[Comment], cx: &mut Context<Self>) {
         self.project.save_comments(id, list);
         self.notes_changed(id, cx);
-        cx.emit(ProjectEvent::CommentsChanged(id.clone()));
     }
 
     pub fn set_search_results(&mut self, items: Vec<ItemId>, cx: &mut Context<Self>) {
@@ -2029,56 +2041,88 @@ impl ProjectModel {
         }
     }
 
-    pub fn search_results(&self) -> &[ItemId] {
-        &self.search_results
-    }
-
     pub(crate) fn modified_time(&self, id: &ItemId) -> Option<Timestamp> {
         self.modified_times.get(id).copied()
     }
 
-    fn touch_modified(&mut self, id: &ItemId) {
+    fn touch_modified(&mut self, id: &ItemId, kind: TextKind) {
         self.modified_times.insert(id.clone(), Timestamp::now());
-        self.eval_gen += 1;
+        for entry in self.rule_eval_cache.values_mut() {
+            let n = entry.needs;
+            let affected = match kind {
+                TextKind::Body => n.text || n.chars,
+                TextKind::Synopsis => n.synopsis,
+                TextKind::Notes => n.notes,
+            };
+            if affected || n.modified {
+                entry.dirty.insert(id.clone());
+            }
+        }
     }
 
     fn sync_modified_after_tree_change(&mut self) {
         let now = Timestamp::now();
         let touched = self.project.take_touched_items();
         self.modified_times.retain(|id, _| self.project.item(id).is_some());
+        self.modified_requested.retain(|id| self.project.item(id).is_some());
         for id in touched {
             if self.project.item(&id).is_some() {
+                if self.modified_seeded
+                    && !self.project.in_trash(&id)
+                    && self.project.subtree(&id).iter().skip(1).any(|child| !self.modified_times.contains_key(child))
+                {
+                    self.modified_seeded = false;
+                }
                 self.modified_times.insert(id, now);
             }
         }
         self.eval_gen += 1;
     }
 
-    fn ensure_modified_times(&mut self, cx: &mut Context<Self>) {
-        if self.modified_seeded || self.modified_scanning {
+    pub(crate) fn load_modified(&mut self, rows: Option<&[ItemId]>, cx: &mut Context<Self>) {
+        let all = rows.is_none();
+        let ids: Vec<_> = if let Some(rows) = rows {
+            rows.iter()
+                .filter(|id| {
+                    self.project.item(id).is_some()
+                        && !self.modified_times.contains_key(*id)
+                        && self.modified_requested.insert((*id).clone())
+                })
+                .cloned()
+                .collect()
+        } else {
+            if self.modified_seeded || self.modified_scanning {
+                return;
+            }
+            self.modified_scanning = true;
+            non_trash_items(&self.project).collect()
+        };
+        if !all && ids.is_empty() {
             return;
         }
-        let dirs: Vec<_> =
-            non_trash_items(&self.project).into_iter().map(|id| (id.clone(), self.project.change_files(&id))).collect();
-        self.modified_scanning = true;
+        let dirs: Vec<_> = ids.into_iter().map(|id| (self.project.change_files(&id), id)).collect();
+        let revision = self.project.revision();
         let scan = cx.background_spawn(async move {
-            dirs.into_iter().map(|(id, dir)| (id, dir.latest_change())).collect::<Vec<_>>()
+            dirs.into_iter().map(|(dir, id)| (id, dir.latest_change())).collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
             let scanned = scan.await;
             let _ = this.update(cx, |m, cx| {
-                m.modified_scanning = false;
-                m.modified_seeded = true;
+                if all {
+                    m.modified_scanning = false;
+                    m.modified_seeded = m.project.revision() == revision;
+                    if !m.modified_seeded {
+                        cx.notify();
+                        return;
+                    }
+                }
                 for (id, ts) in scanned {
-                    if let Some(ts) = ts {
-                        m.modified_times
-                            .entry(id)
-                            .and_modify(|cur| {
-                                if ts > *cur {
-                                    *cur = ts;
-                                }
-                            })
-                            .or_insert(ts);
+                    if let Some(ts) = ts
+                        && m.project.item(&id).is_some()
+                    {
+                        m.modified_requested.remove(&id);
+                        let at = m.modified_times.entry(id).or_insert(ts);
+                        *at = ts.max(*at);
                     }
                 }
                 m.eval_gen += 1;
@@ -2102,8 +2146,8 @@ impl ProjectModel {
                 }
             }
             CollectionRef::RecentlyEdited => {
-                self.ensure_modified_times(cx);
-                collections::recently_edited(&self.project, &self.modified_times, RECENTLY_EDITED_LIMIT)
+                self.load_modified(None, cx);
+                collections::recently_edited(&self.project, &self.modified_times)
             }
             CollectionRef::SearchResults => self.visible_search_results(),
         }
@@ -2120,27 +2164,29 @@ impl ProjectModel {
         rules: &[collections::Rule],
         cx: &mut Context<Self>,
     ) -> Vec<ItemId> {
-        let key = self.rule_key(rules);
-        if self.rule_eval_pending.get(id) != Some(&key)
-            && let Some(read) = self.read_rule_members(id, match_mode, rules, cx)
-        {
-            self.rule_eval_pending.insert(id.to_string(), key);
-            read.detach();
-        }
-        self.rule_eval_cache.get(id).map(|e| e.items.clone()).unwrap_or_default()
+        self.read_rule_members(id, match_mode, rules, cx);
+        self.rule_eval_cache[id].items.clone()
     }
 
-    fn rule_key(&self, rules: &[collections::Rule]) -> RuleKey {
-        let needs = EvalNeeds::for_rules(rules);
-        let epoch = if needs.needs_disk() { self.eval_gen } else { self.manifest_gen };
+    fn rule_key(&self, needs: EvalNeeds) -> RuleKey {
+        let epoch = if needs.chars || needs.modified { self.eval_gen } else { self.manifest_gen };
         let casts = if needs.casts { self.casts_membership_version() } else { 0 };
         (self.project.revision(), epoch, casts)
     }
 
-    /// Reads what rule-based collections need from files, for those whose
-    /// members are not cached; export waits for the tasks so that it does
-    /// not take stale members.
-    pub fn read_collections(&mut self, cx: &mut Context<Self>) -> Vec<Task<()>> {
+    pub(super) fn expire_collections(&mut self, now: Timestamp, cx: &mut Context<Self>) {
+        for entry in self.rule_eval_cache.values_mut() {
+            if entry.expired(now) {
+                entry.key = None;
+                entry.expires = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Export joins any reads already running for the sidebar. A channel
+    /// closes after the result is applied, waking every interested caller.
+    pub fn read_collections(&mut self, cx: &mut Context<Self>) -> Vec<async_channel::Receiver<()>> {
         let mut rule_based = Vec::new();
         for c in self.project.collections() {
             if let CollectionKind::Rules { match_mode, rules } = &c.kind {
@@ -2156,64 +2202,66 @@ impl ProjectModel {
         match_mode: collections::MatchMode,
         rules: &[collections::Rule],
         cx: &mut Context<Self>,
-    ) -> Option<Task<()>> {
-        let key = self.rule_key(rules);
-        if self.rule_eval_cache.get(id).is_some_and(|entry| entry.key == key) {
+    ) -> Option<async_channel::Receiver<()>> {
+        let needs = EvalNeeds::for_rules(rules);
+        let key = self.rule_key(needs);
+        let cache = self.rule_eval_cache.entry(id.to_string()).or_default();
+        if let Some(done) = &cache.pending {
+            return Some(done.clone());
+        }
+        let reuse = cache.key == Some(key) && !cache.expired(Timestamp::now());
+        if reuse && cache.dirty.is_empty() {
             return None;
         }
-        let (rev, eval_gen, _) = key;
-        let needs = EvalNeeds::for_rules(rules);
+        cache.needs = needs;
+        let dirty = std::mem::take(&mut cache.dirty);
+        let changed = reuse.then_some(dirty);
         let mut data = EvalData::default();
         let mut casts_found = None;
         if needs.casts {
             data.casts = self.casts(cx);
             casts_found = self.casts_found();
         }
-        if !needs.needs_disk() {
-            let items = collections::evaluate_rules(&self.project, match_mode, rules, &data, Timestamp::now());
-            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { key, items });
-            return casts_found.map(|found| {
-                cx.spawn(async move |_, _| {
-                    let _ = found.recv().await;
-                })
-            });
-        }
-
         let basis = self.project.manifest().primary_count;
-        let all_ids = non_trash_items(&self.project);
-        let mut missing_body: Vec<(ItemId, BodyFile)> = Vec::new();
-        let mut missing_synopsis: Vec<(ItemId, PlainFile)> = Vec::new();
-        let mut missing_notes: Vec<(ItemId, PlainFile)> = Vec::new();
+        let mut missing_body = Vec::new();
+        let mut missing_synopsis = Vec::new();
+        let mut missing_notes = Vec::new();
         let mut missing_modified = Vec::new();
 
-        for item_id in &all_ids {
-            let is_doc = self.project.is_document(item_id);
-            if needs.text && is_doc {
-                if let Some(m) = self.docs.get(item_id) {
-                    data.texts.insert(item_id.clone(), doc_plain_text(m.read(cx).doc()));
-                } else {
-                    missing_body.push((item_id.clone(), self.project.body_file(item_id)));
+        if needs.needs_disk() {
+            let ids: Vec<_> = match &changed {
+                Some(dirty) => dirty.iter().cloned().collect(),
+                None => non_trash_items(&self.project).collect(),
+            };
+            for item_id in ids {
+                let mut read_body = false;
+                if self.project.is_document(&item_id) {
+                    if needs.text {
+                        if let Some(doc) = self.docs.get(&item_id) {
+                            data.texts.insert(item_id.clone(), doc.read(cx).doc().plain_text());
+                        } else {
+                            read_body = true;
+                        }
+                    }
+                    if needs.chars {
+                        if let Some(counts) = self.counts(&item_id, cx) {
+                            data.chars.insert(item_id.clone(), counts.primary(basis));
+                        } else {
+                            read_body = true;
+                        }
+                    }
                 }
-            }
-            if needs.chars && is_doc {
-                if let Some(c) = self.counts(item_id, cx) {
-                    data.chars.insert(item_id.clone(), c.primary(basis));
-                } else if !missing_body.iter().any(|(x, _)| x == item_id) {
-                    missing_body.push((item_id.clone(), self.project.body_file(item_id)));
+                if read_body {
+                    missing_body.push((item_id.clone(), self.project.body_file(&item_id)));
                 }
-            }
-            if needs.synopsis {
-                missing_synopsis.push((item_id.clone(), self.project.plain_file(item_id, TextKind::Synopsis)));
-            }
-            if needs.notes {
-                missing_notes.push((item_id.clone(), self.project.plain_file(item_id, TextKind::Notes)));
-            }
-            if needs.modified {
-                if let Some(&ts) = self.modified_times.get(item_id) {
-                    data.modified.insert(item_id.clone(), ts);
+                if needs.synopsis {
+                    missing_synopsis.push((item_id.clone(), self.project.plain_file(&item_id, TextKind::Synopsis)));
                 }
-                if !self.modified_seeded {
-                    missing_modified.push((item_id.clone(), self.project.change_files(item_id)));
+                if needs.notes {
+                    missing_notes.push((item_id.clone(), self.project.plain_file(&item_id, TextKind::Notes)));
+                }
+                if needs.modified && !self.modified_seeded {
+                    missing_modified.push((item_id.clone(), self.project.change_files(&item_id)));
                 }
             }
         }
@@ -2222,117 +2270,102 @@ impl ProjectModel {
             && missing_synopsis.is_empty()
             && missing_notes.is_empty()
             && missing_modified.is_empty()
+            && casts_found.is_none()
         {
-            let items = collections::evaluate_rules(&self.project, match_mode, rules, &data, Timestamp::now());
-            self.rule_eval_cache.insert(id.to_string(), RuleEvalEntry { key, items });
-            return casts_found.map(|found| {
-                cx.spawn(async move |_, _| {
-                    let _ = found.recv().await;
-                })
-            });
+            let cache = self.rule_eval_cache.get_mut(id).unwrap();
+            if needs.modified {
+                data.modified.clone_from(&self.modified_times);
+            }
+            if cache.apply(&self.project, key, match_mode, rules, &data, changed.as_ref()) {
+                cx.notify();
+            }
+            return None;
         }
 
         let col_id = id.to_string();
-        let scanned_all_modified = needs.modified && !self.modified_seeded;
+        let scanned_all_modified = needs.modified && !self.modified_seeded && changed.is_none();
+        let (signal, done) = async_channel::bounded(1);
+        let token = done.clone();
+        self.rule_eval_cache.get_mut(id).unwrap().pending = Some(token.clone());
         let read = cx.background_spawn(async move {
-            let mut texts = HashMap::new();
-            let mut counts = HashMap::new();
+            let mut counts = Vec::new();
             for (item_id, file) in missing_body {
                 if let Ok((body, version)) = file.read_version() {
                     if needs.text {
-                        texts.insert(item_id.clone(), doc_plain_text(&body.doc));
+                        data.texts.insert(item_id.clone(), body.doc.plain_text());
                     }
                     if needs.chars {
-                        counts.insert(item_id, (count::count_document(&body.doc), version));
+                        let c = count::count_document(&body.doc);
+                        data.chars.insert(item_id.clone(), c.primary(basis));
+                        counts.push((item_id, c, version));
                     }
                 }
             }
-            let mut synopses = HashMap::new();
             for (item_id, file) in missing_synopsis {
                 if let Ok(s) = file.read() {
-                    synopses.insert(item_id, s);
+                    data.synopses.insert(item_id, s);
                 }
             }
-            let mut notes = HashMap::new();
             for (item_id, file) in missing_notes {
                 if let Ok(s) = file.read() {
-                    let text = s.split(ruqoku_core::memos::SEPARATOR)
+                    let text = s
+                        .split(ruqoku_core::memos::SEPARATOR)
                         .map(|part| ruqoku_core::memos::parse(part).text)
-                        .collect::<Vec<_>>().join("\n\n");
-                    notes.insert(item_id, text);
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    data.notes.insert(item_id, text);
                 }
             }
-            let mut modified = HashMap::new();
             for (item_id, dir) in missing_modified {
                 if let Some(ts) = dir.latest_change() {
-                    modified.insert(item_id, ts);
+                    data.modified.insert(item_id, ts);
                 }
             }
-            (texts, counts, synopses, notes, modified)
+            (data, counts)
         });
-        Some(cx.spawn(async move |this, cx| {
-            let (texts, counts, synopses, notes, modified) = read.await;
+        cx.spawn(async move |this, cx| {
+            let (mut data, counts) = read.await;
             if let Some(found) = casts_found {
                 let _ = found.recv().await;
             }
             let _ = this.update(cx, |m, cx| {
-                if m.rule_eval_pending.get(&col_id) == Some(&key) {
-                    m.rule_eval_pending.remove(&col_id);
+                let Some(cache) = m.rule_eval_cache.get_mut(&col_id) else { return };
+                if !cache.pending.as_ref().is_some_and(|p| p.same_channel(&token)) {
+                    return;
                 }
-                for (item_id, (c, version)) in &counts {
-                    if !m.docs.contains_key(item_id) && m.project.queue().knows(version) {
-                        m.counts.disk.entry(item_id.clone()).or_insert(*c);
+                cache.pending = None;
+                cx.notify();
+                if key.0 != m.project.revision() {
+                    return;
+                }
+                for (item_id, c, version) in counts {
+                    if !m.docs.contains_key(&item_id) && m.project.queue().knows(&version) {
+                        m.counts.disk.entry(item_id).or_insert(c);
                     }
                 }
                 if scanned_all_modified {
                     m.modified_seeded = true;
                 }
-                for (item_id, ts) in modified {
-                    m.modified_times
-                        .entry(item_id)
-                        .and_modify(|cur| {
-                            if ts > *cur {
-                                *cur = ts;
-                            }
-                        })
-                        .or_insert(ts);
-                }
-                let Some(col) = m.project.collection(&col_id).cloned() else {
-                    return;
-                };
-                let CollectionKind::Rules { match_mode, rules } = &col.kind else {
-                    return;
-                };
-                let needs = EvalNeeds::for_rules(rules);
-                let casts = if needs.casts { m.casts_membership_version() } else { 0 };
-                let basis = m.project.manifest().primary_count;
-                let mut eval_data = EvalData {
-                    texts,
-                    synopses,
-                    notes,
-                    chars: HashMap::new(),
-                    modified: if needs.modified { m.modified_times.clone() } else { HashMap::new() },
-                    casts: if needs.casts { m.casts(cx) } else { HashMap::new() },
-                };
-                if needs.text {
-                    for (item_id, doc_entity) in &m.docs {
-                        eval_data.texts.insert(item_id.clone(), doc_plain_text(doc_entity.read(cx).doc()));
+                if needs.modified {
+                    for (item_id, ts) in data.modified.drain() {
+                        let at = m.modified_times.entry(item_id).or_insert(ts);
+                        *at = ts.max(*at);
                     }
+                    data.modified.clone_from(&m.modified_times);
                 }
-                if needs.chars {
-                    for item_id in non_trash_items(&m.project) {
-                        if m.project.is_document(&item_id)
-                            && let Some(c) = m.counts(&item_id, cx).or_else(|| counts.get(&item_id).map(|(c, _)| *c))
-                        {
-                            eval_data.chars.insert(item_id, c.primary(basis));
-                        }
-                    }
+                if needs.casts {
+                    data.casts = m.casts(cx);
                 }
-                let items = collections::evaluate_rules(&m.project, *match_mode, rules, &eval_data, Timestamp::now());
-                m.rule_eval_cache.insert(col_id, RuleEvalEntry { key: (rev, eval_gen, casts), items });
-                cx.notify();
+                let Some(col) = m.project.collection(&col_id) else { return };
+                let CollectionKind::Rules { match_mode, rules } = &col.kind else { return };
+                let key = if changed.is_none() { (key.0, key.1, m.rule_key(needs).2) } else { key };
+                let cache = m.rule_eval_cache.get_mut(&col_id).unwrap();
+                cache.apply(&m.project, key, *match_mode, rules, &data, changed.as_ref());
             });
-        }))
+            drop(signal);
+        })
+        .detach();
+        Some(done)
     }
 
     pub fn create_collection(
@@ -2360,7 +2393,6 @@ impl ProjectModel {
         let r = self.project.update_collection(id, name, color, kind);
         if r.is_ok() {
             self.rule_eval_cache.remove(id);
-            self.rule_eval_pending.remove(id);
             cx.notify();
         }
         r
@@ -2370,10 +2402,25 @@ impl ProjectModel {
         let r = self.project.delete_collection(id);
         if r.is_ok() {
             self.rule_eval_cache.remove(id);
-            self.rule_eval_pending.remove(id);
             cx.notify();
         }
         r
+    }
+
+    pub fn drop_in_collection(
+        &mut self,
+        col: &str,
+        target: Option<(&ItemId, DropAt)>,
+        items: &[ItemId],
+        cx: &mut Context<Self>,
+    ) -> Result<(), StoreError> {
+        let current = self.project.manual_collection_members(col);
+        let order = collections::drop_order(&current, items, |rest| {
+            let Some((id, at)) = target else { return Some(rest.len()) };
+            let pos = rest.iter().position(|i| i == id)?;
+            Some(if at == DropAt::Before { pos } else { pos + 1 })
+        });
+        self.command(cx, |s| s.place_in_collection(col, items, &order, &[])).map(|_| ())
     }
 
     pub fn add_to_collection(&mut self, id: &str, items: &[ItemId], cx: &mut Context<Self>) -> Result<usize, StoreError> {
@@ -2420,26 +2467,6 @@ fn changed_since<T: PartialEq>(before: &HashMap<ItemId, T>, now: &HashMap<ItemId
     now.iter().filter(|(id, r)| before.get(*id).is_some_and(|b| b != *r)).map(|(id, _)| id.clone()).collect()
 }
 
-fn non_trash_items(project: &Project) -> Vec<ItemId> {
-    let trash = &project.manifest().trash;
-    let mut out = Vec::new();
-    for root in project.roots() {
-        if root == *trash {
-            continue;
-        }
-        for id in project.subtree(&root) {
-            if project.item(&id).is_some_and(|i| i.kind != ItemKind::Root) {
-                out.push(id);
-            }
-        }
-    }
-    out
-}
-
-fn doc_plain_text(doc: &Document) -> String {
-    doc.paragraphs().iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n")
-}
-
 pub(crate) fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
     let len = items.len();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)).min(len);
@@ -2468,16 +2495,16 @@ pub(crate) fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync
     done.into_iter().map(|(_, r)| r).collect()
 }
 
-pub enum ExportText {
+pub enum BodySource {
     Open(Document),
     File(BodyFile),
 }
 
-impl ExportText {
+impl BodySource {
     pub fn read(self) -> Result<Document, ReadError> {
         match self {
-            ExportText::Open(d) => Ok(d),
-            ExportText::File(f) => f.read().map(|b| b.doc),
+            BodySource::Open(d) => Ok(d),
+            BodySource::File(f) => f.read().map(|b| b.doc),
         }
     }
 }
@@ -2502,25 +2529,11 @@ struct LoadedDoc {
     reckoned: Reckoned,
 }
 
-enum LoadedComments {
-    Read(Vec<Comment>, Version),
-    Unreadable,
-}
+type LoadedComments = Option<(Vec<Comment>, Version)>;
 
-impl LoadedComments {
-    fn read(file: &CommentsFile) -> LoadedComments {
-        match file.read_version() {
-            Ok((list, Some(version))) => LoadedComments::Read(list, version),
-            Ok((_, None)) | Err(_) => LoadedComments::Unreadable,
-        }
-    }
-
-    fn into_list(self) -> Vec<Comment> {
-        match self {
-            LoadedComments::Read(list, _) => list,
-            LoadedComments::Unreadable => Vec::new(),
-        }
-    }
+fn read_comments(file: &CommentsFile) -> LoadedComments {
+    let (list, version) = file.read_version().ok()?;
+    Some((list, version?))
 }
 
 struct CountedFile {
@@ -2540,7 +2553,7 @@ impl DocFiles {
     fn read(self) -> (ItemId, u64, Result<LoadedDoc, ReadError>) {
         let DocFiles { id, token, body, comments, checks, in_manuscript } = self;
         let loaded = body.read_version().map(|(body, version)| {
-            let comments = LoadedComments::read(&comments);
+            let comments = read_comments(&comments);
             let mut counts = OpenCounts::default();
             counts.recount(&body.doc, 0);
             let warnings =
@@ -2606,13 +2619,7 @@ impl OpenCounts {
                 for c in &fresh {
                     self.total.add(c);
                 }
-                if ch.old.len() == fresh.len() {
-                    for (slot, c) in self.paras[ch.start..ch.start + fresh.len()].iter_mut().zip(fresh) {
-                        *slot = c;
-                    }
-                } else {
-                    self.paras.splice(ch.start..ch.start + ch.old.len(), fresh);
-                }
+                self.paras.splice(ch.start..ch.start + ch.old.len(), fresh);
             }
             self.version = Some(version);
             return;
@@ -2673,13 +2680,7 @@ impl OpenWarnings {
             for &n in &fresh {
                 self.total += n;
             }
-            if ch.old.len() == fresh.len() {
-                for (slot, n) in self.paras[ch.start..ch.start + fresh.len()].iter_mut().zip(fresh) {
-                    *slot = n;
-                }
-            } else {
-                self.paras.splice(ch.start..ch.start + ch.old.len(), fresh);
-            }
+            self.paras.splice(ch.start..ch.start + ch.old.len(), fresh);
         }
         self.version = version;
         true

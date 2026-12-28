@@ -3,10 +3,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, CursorStyle, Entity, EntityId, FocusHandle, HitboxBehavior, InteractiveElement,
+    AnyElement, App, Bounds, Context, CursorStyle, Entity, FocusHandle, HitboxBehavior, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, Role, Styled, Subscription, WeakEntity, Window, canvas, div, point,
-    prelude::*, px, size,
+    ParentElement, Pixels, Point, Render, Role, Styled, WeakEntity, Window, canvas, div, point, prelude::*, px, size,
 };
 
 use ruqoku_core::band::Spot;
@@ -25,7 +24,6 @@ use super::slip::{self, Texts};
 use super::trace::{Tracing, Uses};
 use super::{InView, Rows, Seen};
 use crate::motion;
-use crate::pane::Pane;
 use crate::popup::ContextMenuExt;
 use crate::project::ProjectModel;
 use crate::scale::TypeScale;
@@ -72,7 +70,7 @@ pub(crate) struct Band {
     shelf: Shelf,
     margin: Margin,
     tracing: Tracing,
-    texts: Texts,
+    pub(super) texts: Texts,
     placed: Option<Placed>,
     area: Bounds<Pixels>,
     caret: Option<(usize, Pos)>,
@@ -82,7 +80,6 @@ pub(crate) struct Band {
     menu_scene: Option<ItemId>,
     menu: Option<FocusHandle>,
     pub(super) key: Option<FocusHandle>,
-    pane: Option<(EntityId, Subscription)>,
 }
 
 impl Band {
@@ -106,7 +103,6 @@ impl Band {
             menu_scene: None,
             menu: None,
             key: None,
-            pane: None,
         }
     }
 
@@ -124,10 +120,6 @@ impl Band {
 
     pub(super) fn book(&self) -> Option<&Rc<Book>> {
         self.shelf.book()
-    }
-
-    pub(super) fn texts(&mut self) -> &mut Texts {
-        &mut self.texts
     }
 
     pub(super) fn caret(&self) -> Option<(usize, Pos)> {
@@ -189,12 +181,6 @@ impl Band {
 
     fn is_covered(&self, window: &Window, cx: &App) -> bool {
         self.seen.covered || self.key.is_some() || self.menu.as_ref().is_some_and(|m| m.contains_focused(window, cx))
-    }
-
-    fn watch(&mut self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
-        if self.pane.as_ref().is_none_or(|(id, _)| *id != pane.entity_id()) {
-            self.pane = Some((pane.entity_id(), cx.observe(pane, |_, _, cx| cx.notify())));
-        }
     }
 
     fn bring(&mut self, width: f32, cx: &mut Context<Self>) -> Rc<Book> {
@@ -386,11 +372,8 @@ impl Band {
             "up" => on(-1),
             "home" => last.map(|_| 0),
             "end" => last,
-            "enter" => {
-                cx.stop_propagation();
-                return self.defer_on_workspace(window, cx, |ws, window, cx| ws.restore_focus(window, cx));
-            }
-            "escape" if self.traced(cx).is_none() => {
+            "escape" if self.traced(cx).is_some() => return,
+            "enter" | "escape" => {
                 cx.stop_propagation();
                 return self.defer_on_workspace(window, cx, |ws, window, cx| ws.restore_focus(window, cx));
             }
@@ -641,14 +624,12 @@ impl Render for Band {
         let c = chrome(cx);
         let tall = super::tall(window, cx);
         self.seen = ws.update(cx, |ws, cx| ws.seen(cx));
-        let pane = ws.read(cx).active_pane().clone();
-        self.watch(&pane, cx);
         let right = self.seen.bound_right;
         let lit = self.lit(window, cx);
         self.bring(self.area.size.width.as_f32().floor().max(0.0), cx);
         let readouts = ws.update(cx, |ws, cx| ws.render_readouts(tall, &c, window, cx));
         let traced = self.shown_uses(cx).map(|(uses, _)| {
-            self.count_box(&uses, self.caret, right, tall == BandHeight::Slim, &c, cx)
+            self.count_box(&uses, right, tall == BandHeight::Slim, &c, cx)
         });
         let readouts = div()
             .relative()

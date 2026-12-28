@@ -1,10 +1,11 @@
-use gpui_kit::{AppContext, Context, Window};
+use gpui_kit::{AppContext, Context, Focusable, Window};
 
+use ruqoku_core::comments::AnchoredComments;
 use ruqoku_core::doc::Document;
 use ruqoku_core::i18n;
 use ruqoku_core::memos::MemoRef;
 use ruqoku_core::project::{
-    BodyFile, DocumentTexts, ItemId, ItemKind, MetaChange, PlainFile, SnapshotKind, StoreError, TextKind,
+    BodyFile, CommentsFile, DocumentTexts, ItemId, MetaChange, PlainFile, SnapshotKind, StoreError, TextKind,
     display_title, title_from_selection,
 };
 use ruqoku_core::save_queue::Version;
@@ -14,7 +15,7 @@ use super::Workspace;
 use crate::inspector::InspectorEvent;
 use crate::inspector::paper::MemoAct;
 use crate::notices::NoticeKind;
-use crate::project::ProjectModel;
+use crate::project::{ProjectEvent, ProjectModel};
 use crate::search::SidebarTab;
 use crate::snapshot_prompt::{SnapshotPrompt, SnapshotPromptEvent};
 use crate::widgets::{self, Confirm};
@@ -25,12 +26,12 @@ enum Body<T> {
 }
 
 struct Sheets {
-    body: Body<BodyFile>,
+    body: Body<(BodyFile, CommentsFile)>,
     plain: [PlainFile; 2],
 }
 
 struct Written {
-    body: Body<(Document, Version)>,
+    body: Body<(Document, Version, AnchoredComments, Version)>,
     plain: [(String, Version); 2],
 }
 
@@ -38,16 +39,22 @@ impl Sheets {
     fn of(id: &ItemId, m: &ProjectModel) -> Sheets {
         let p = m.project();
         Sheets {
-            body: if m.open_doc(id).is_some() { Body::InOpenDocument } else { Body::InFile(p.body_file(id)) },
+            body: if m.open_doc(id).is_some() {
+                Body::InOpenDocument
+            } else {
+                Body::InFile((p.body_file(id), p.comments_file(id)))
+            },
             plain: [TextKind::Synopsis, TextKind::Notes].map(|kind| p.plain_file(id, kind)),
         }
     }
 
     fn read(&self) -> Option<Written> {
         let body = match &self.body {
-            Body::InFile(file) => {
+            Body::InFile((file, notes)) => {
                 let (body, version) = file.read_version().ok()?;
-                Body::InFile((body.doc, version))
+                let (list, comments_version) = notes.read_version().ok()?;
+                let list = AnchoredComments::load(list, &body.doc);
+                Body::InFile((body.doc, version, list, comments_version?))
             }
             Body::InOpenDocument => Body::InOpenDocument,
         };
@@ -59,12 +66,14 @@ impl Sheets {
 impl Written {
     fn accept_if_current(&self, id: &ItemId, m: &mut ProjectModel, cx: &mut Context<ProjectModel>) -> bool {
         let [(synopsis, of_synopsis), (notes, of_notes)] = &self.plain;
-        let body = match &self.body {
-            Body::InFile((_, version)) => Some(version),
-            Body::InOpenDocument => None,
+        let (body, notes_version) = match &self.body {
+            Body::InFile((_, version, _, notes)) => (Some(version), Some(notes)),
+            Body::InOpenDocument => (None, None),
         };
-        [body, Some(of_synopsis), Some(of_notes)].into_iter().flatten().all(Version::is_current)
+        [body, notes_version, Some(of_synopsis), Some(of_notes)].into_iter().flatten().all(Version::is_current)
             && body.map_or(m.open_doc(id).is_some(), |version| m.accept_body_if_current(id, version, cx))
+            && notes_version.is_none_or(|v| m.accept_comments_if_current(id, v, cx))
+            && !m.project().comments_file(id).is_damaged()
             && m.accept_plain_if_current(id, TextKind::Synopsis, synopsis, of_synopsis, cx)
             && m.accept_plain_if_current(id, TextKind::Notes, notes, of_notes, cx)
     }
@@ -80,17 +89,19 @@ fn texts_now(
         Some(read) => read,
         None => {
             let read = Sheets::of(&id, m).read()?;
-            read.accept_if_current(&id, m, cx);
+            if !read.accept_if_current(&id, m, cx) {
+                return None;
+            }
             read
         }
     };
     let Written { body, plain: [(synopsis, _), (notes, _)] } = written;
-    let body = match (m.open_doc(&id), body) {
-        (Some(open), _) => open.read(cx).doc().clone(),
-        (None, Body::InFile((body, _))) => body,
+    let (body, comments) = match (m.open_doc(&id), body) {
+        (Some(open), _) => open.read(cx).text_with_comments(),
+        (None, Body::InFile((body, _, comments, _))) => (body, comments),
         (None, Body::InOpenDocument) => return None,
     };
-    Some((id, DocumentTexts { body, synopsis, notes }))
+    Some((id, DocumentTexts { body, comments, synopsis, notes }))
 }
 
 impl Workspace {
@@ -108,7 +119,8 @@ impl Workspace {
         let pane = self.active_pane().clone();
         pane.update(cx, |p, cx| p.commit_composition(window, cx));
         let (Some(id), Some(sel)) = (pane.read(cx).item().cloned(), pane.read(cx).selection(cx)) else { return };
-        let Ok(current) = self.project.read(cx).current_body(&id, cx) else { return };
+        let Some(open) = self.project.read(cx).open_doc(&id) else { return };
+        let (current, comments) = open.read(cx).text_with_comments();
         let (at, title) = if with_title {
             if sel.is_empty() {
                 self.notices.update(cx, |n, cx| n.text(lang.t("split.need_selection"), cx));
@@ -118,7 +130,7 @@ impl Workspace {
                 self.notices.update(cx, |n, cx| n.text(lang.t("split.one_document"), cx));
                 return;
             }
-            let (a, b) = (sel.start().pos, sel.end().pos);
+            let (a, b) = (current.clamp(sel.start().pos), current.clamp(sel.end().pos));
             let text: Vec<String> = current.fragment(a..b).into_iter().map(|p| p.text).collect();
             (a, title_from_selection(&text.join("\n")))
         } else {
@@ -126,13 +138,15 @@ impl Workspace {
             let original = p.item(&id).map(|it| display_title(it, lang)).unwrap_or_default();
             (sel.head.pos, lang.t_args("split.new_title", &[("title", &original)]))
         };
-        let r = self.project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.split(&id, &current, at, &title)));
+        let r =
+            self.project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.split(&id, &current, comments, at, &title)));
         match r {
             Ok(o) => {
                 if let Some(new) = o.subject {
-                    let active = self.active;
-                    pane.update(cx, |p, cx| p.sync_members(window, cx));
-                    self.open_in(active, &new, false, window, cx);
+                    pane.update(cx, |p, cx| p.refresh_members(window, cx));
+                    if let Some(active) = self.unlocked_pane(window, cx) {
+                        self.open_in(active, &new, false, window, cx);
+                    }
                     if self.in_focus_mode() {
                         // The tree is hidden, so the new document keeps its title.
                         let pane = self.active_pane().clone();
@@ -145,16 +159,24 @@ impl Workspace {
             }
             Err(e) => self.refused(e, cx),
         }
-        cx.notify();
     }
 
     pub(super) fn merge_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let subject = self.subject(false, window, cx);
+        let subject = self.subject(window, cx);
         self.merge_items(subject, window, cx);
     }
 
     pub(super) fn merge_items(&mut self, subject: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_compositions(window, cx);
+        let tree = self.tree.read(cx);
+        let pane = self.active_pane().read(cx);
+        if subject.len() == 1
+            && (tree.filtering()
+                || !tree.focus_handle(cx).contains_focused(window, cx)
+                    && (pane.is_cards() || pane.is_outline() || pane.is_continuous()))
+        {
+            return self.refused(StoreError::NothingToMerge, cx);
+        }
         let plan = match self.project.read(cx).project().merge_plan(&subject) {
             Ok(p) => p,
             Err(e) => return self.refused(e, cx),
@@ -198,15 +220,16 @@ impl Workspace {
         let r = self.project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.merge_with(&plan, texts)));
         match r {
             Ok(o) => {
-                if let Some(s) = o.subject {
-                    self.open_in(self.active, &s, true, window, cx);
+                if let Some(s) = o.subject
+                    && let Some(active) = self.unlocked_pane(window, cx)
+                {
+                    self.open_in(active, &s, true, window, cx);
                 }
                 let n = i18n::format_int(plan.len());
                 self.notices.update(cx, |nt, cx| nt.done(cx.t_args("merge.done", &[("n", &n)]), cx));
             }
             Err(e) => self.refused(e, cx),
         }
-        cx.notify();
     }
 
     pub(super) fn ask_snapshot_title(&mut self, items: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -216,8 +239,8 @@ impl Workspace {
         self.commit_compositions(window, cx);
         let prompt = cx.new(|cx| SnapshotPrompt::new(window, cx));
         let sub = cx.subscribe_in(&prompt, window, move |ws: &mut Self, _, ev: &SnapshotPromptEvent, window, cx| {
-            let open = ws.snapshot_prompt.take().is_some();
-            ws.overlay_closed(open, window, cx);
+            ws.snapshot_prompt = None;
+            ws.overlay_closed(window, cx);
             if let SnapshotPromptEvent::Take(title) = ev {
                 ws.take_snapshots(items.clone(), title, window, cx);
             }
@@ -233,17 +256,14 @@ impl Workspace {
         let p = m.project();
         let (mut open, mut files) = (Vec::new(), Vec::new());
         for id in items.into_iter().filter(|id| p.is_document(id)) {
-            match m.open_doc(&id) {
-                Some(d) => open.push((id, Ok(d.read(cx).doc().clone()))),
+            match m.open_body(&id, cx) {
+                Some(doc) => open.push((id, Ok(doc))),
                 None => files.push((id.clone(), p.body_file(&id))),
             }
         }
-        if open.is_empty() && files.is_empty() {
-            return;
-        }
+        let Some(first) = files.first().map(|(id, _)| id).or(open.first().map(|(id, _)| id)) else { return };
+        let reads = p.text_path(first);
         let title = title.to_string();
-        let first = files.first().map(|(id, _)| id).or(open.first().map(|(id, _)| id));
-        let reads = first.map(|id| p.text_path(id)).unwrap_or_default();
         m.queue().expect_write();
         let read = cx.background_spawn(async move {
             files.into_iter().map(|(id, f)| (id, f.read().map(|b| b.doc))).collect::<Vec<_>>()
@@ -272,8 +292,10 @@ impl Workspace {
                             continue;
                         }
                     };
-                    let info = p.take_snapshot(&id, &doc, SnapshotKind::Manual, &title, None);
-                    ws.inspector.update(cx, |i, cx| i.snapshot_taken(&id, info, cx));
+                    ws.project.update(cx, |m, cx| {
+                        m.project().take_snapshot(&id, &doc, SnapshotKind::Manual, &title, None);
+                        cx.emit(ProjectEvent::SnapshotTaken(id));
+                    });
                     taken += 1;
                 }
                 ws.notices.update(cx, |nt, cx| {
@@ -342,7 +364,7 @@ impl Workspace {
         let lang = cx.lang();
         let n = i18n::format_int(all.len());
         let msg = lang.t_args("trash.confirm", &[("n", &n), ("chars", &lang.format_chars(chars))]);
-        let go = if items.is_some() { "tree.delete_permanently" } else { "tree.empty_trash" };
+        let go = if items.is_some() { "tree.delete_permanently" } else { "cmd.empty_trash" };
         let confirmed = widgets::confirm(Confirm::Destroy, &msg, Some(&lang.t("trash.confirm_detail")), go, window, cx);
         cx.spawn_in(window, async move |ws, cx| {
             if confirmed.await {
@@ -391,38 +413,21 @@ impl Workspace {
             }
             Err(e) => self.refused(e, cx),
         }
-        cx.notify();
     }
 
     pub(super) fn convert_items(&mut self, items: Vec<ItemId>, cx: &mut Context<Self>) {
-        let next = {
-            let p = self.project.read(cx).project();
-            if items.is_empty() || items.iter().any(|id| p.item(id).is_none_or(|i| i.kind == ItemKind::Root)) {
-                return;
-            }
-            if items.iter().all(|id| p.item(id).is_some_and(|i| i.kind == ItemKind::Text)) {
-                ItemKind::Folder
-            } else if items.iter().all(|id| p.item(id).is_some_and(|i| i.kind == ItemKind::Folder)) {
-                ItemKind::Text
-            } else {
-                return;
-            }
-        };
+        let Some(next) = crate::tree::kind_change(self.project.read(cx).project(), &items) else { return };
         let r = self.project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(&items, MetaChange::Kind(next))));
         if let Err(e) = r {
             self.refused(e, cx);
         }
-        cx.notify();
     }
 
-    /// Locks the documents and folders among `items`, or unlocks them when
-    /// every one is locked already.
     pub(super) fn toggle_lock(&mut self, items: &[ItemId], cx: &mut Context<Self>) {
         let Some((texts, lock)) = crate::tree::lock_change(self.project.read(cx).project(), items) else { return };
         let r = self.project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(&texts, MetaChange::Locked(lock))));
         if let Err(e) = r {
             self.refused(e, cx);
         }
-        cx.notify();
     }
 }

@@ -137,6 +137,8 @@ pub enum ImageError {
     Missing,
     #[error("the picture's file is a link, which is not followed")]
     Redirected,
+    #[error("this linked picture needs to be chosen on this computer")]
+    UnconfirmedLink,
     #[error("the file is larger than 50 MB")]
     TooLarge { bytes: u64 },
     #[error("the picture has more than 100 megapixels")]
@@ -153,6 +155,7 @@ impl ImageError {
         match self {
             ImageError::Missing => "image.missing",
             ImageError::Redirected => "image.redirected",
+            ImageError::UnconfirmedLink => "image.unconfirmed_link",
             ImageError::TooLarge { .. } => "image.too_large",
             ImageError::TooManyPixels { .. } => "image.too_many_pixels",
             ImageError::Unsupported => "image.unsupported",
@@ -226,41 +229,22 @@ pub struct Picture {
     pub reduced_from: Option<(u32, u32)>,
 }
 
-impl std::fmt::Debug for Picture {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Picture")
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .field("reduced_from", &self.reduced_from)
-            .finish_non_exhaustive()
-    }
-}
-
 impl Picture {
     /// The picture turned clockwise by `quarter_turns` quarter turns, for the
     /// viewer's rotation, which changes nothing on disk.
     /// [`Self::reduced_from`] turns with it.
     pub fn rotated(&self, quarter_turns: u8) -> Picture {
-        let turns = quarter_turns % 4;
-        let (w, h) = (self.width as usize, self.height as usize);
-        let across = turns % 2 == 1;
-        let new_w = if across { h } else { w };
-        let mut rgba = vec![0; self.rgba.len()];
-        for y in 0..h {
-            for x in 0..w {
-                let (nx, ny) = match turns {
-                    0 => (x, y),
-                    1 => (h - 1 - y, x),
-                    2 => (w - 1 - x, h - 1 - y),
-                    _ => (y, w - 1 - x),
-                };
-                let (from, to) = ((y * w + x) * 4, (ny * new_w + nx) * 4);
-                rgba[to..to + 4].copy_from_slice(&self.rgba[from..from + 4]);
-            }
-        }
-        let (width, height) = if across { (self.height, self.width) } else { (self.width, self.height) };
-        let reduced_from = self.reduced_from.map(|(a, b)| if across { (b, a) } else { (a, b) });
-        Picture { width, height, rgba, reduced_from }
+        let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(self.width, self.height, self.rgba.as_slice())
+            .expect("decoded RGBA dimensions");
+        let rotated = match quarter_turns % 4 {
+            0 => return self.clone(),
+            1 => image::imageops::rotate90(&source),
+            2 => image::imageops::rotate180(&source),
+            _ => image::imageops::rotate270(&source),
+        };
+        let (width, height) = rotated.dimensions();
+        let reduced_from = self.reduced_from.map(|(a, b)| if quarter_turns % 2 == 1 { (b, a) } else { (a, b) });
+        Picture { width, height, rgba: rotated.into_raw(), reduced_from }
     }
 }
 
@@ -275,22 +259,20 @@ impl Picture {
 /// `max_pixels`. One picture is decoded at a time in the whole process.
 pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture, ImageError> {
     let probe = probe(bytes)?;
-    let cap = max_pixels.clamp(1, MAX_PIXELS);
     let decoder = decoder::take();
     guarded(|| match probe.format {
-        ImageFormat::Svg => decoder.svg(bytes, cap),
-        _ => decoder.raster(bytes, probe, cap),
+        ImageFormat::Svg => decoder.svg(bytes, max_pixels.min(MAX_PIXELS)),
+        _ => decoder.raster(bytes, probe, max_pixels),
     })
 }
 
 /// A thumbnail of a picture as PNG bytes, whose longer side is at most
 /// `max_side` pixels.
 pub fn thumbnail_png(bytes: &[u8], max_side: u32) -> Result<Vec<u8>, ImageError> {
-    let side = max_side.max(1);
-    let picture = decode(bytes, u64::from(side) * u64::from(side))?;
+    let picture = decode(bytes, u64::from(max_side).pow(2))?;
     let rgba = image::RgbaImage::from_raw(picture.width, picture.height, picture.rgba).ok_or(ImageError::Damaged)?;
-    let rgba = if rgba.width().max(rgba.height()) > side {
-        DynamicImage::ImageRgba8(rgba).thumbnail(side, side).into_rgba8()
+    let rgba = if rgba.width().max(rgba.height()) > max_side {
+        DynamicImage::ImageRgba8(rgba).thumbnail(max_side, max_side).into_rgba8()
     } else {
         rgba
     };
@@ -329,8 +311,6 @@ impl decoder::Decoder {
             _ => ImageError::Damaged,
         };
         let mut limits = decode_limits();
-        limits.max_image_width = Some(probe.width);
-        limits.max_image_height = Some(probe.height);
         let mut reader = ImageReader::with_format(Cursor::new(bytes), codec);
         reader.limits(limits.clone());
         let mut decoder = reader.into_decoder().map_err(refused)?;
@@ -442,7 +422,7 @@ pub(crate) mod tests {
     const GREEN: [u8; 4] = [0, 255, 0, 255];
     const BLUE: [u8; 4] = [0, 0, 255, 255];
 
-    fn encoded(format: image::ImageFormat, width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
+    pub(crate) fn encoded(format: image::ImageFormat, width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
         DynamicImage::ImageRgba8(RgbaImage::from_pixel(width, height, Rgba(color))).write_to(&mut out, format).unwrap();
         out.into_inner()

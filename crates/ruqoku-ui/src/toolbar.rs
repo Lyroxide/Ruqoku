@@ -191,8 +191,6 @@ pub(crate) mod testing {
     use gpui_kit::{TestAppContext, WindowHandle, px, size};
     use ruqoku_core::i18n::Lang;
     use ruqoku_core::project::{ItemId, ItemKind, Place, Project, Template, WritingMode};
-    use ruqoku_core::settings::AppSettings;
-    use ruqoku_editor::{EditorConfig, keymap};
 
     use crate::workspace::Workspace;
 
@@ -202,12 +200,7 @@ pub(crate) mod testing {
         let mut project = Project::open_unlocked(&root, Lang::En).unwrap();
         let manuscript = project.manifest().manuscript.clone();
         let id = project.create_item(ItemKind::Text, "A", Place::LastIn(manuscript)).unwrap();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            let fonts = ruqoku_text::FontRegistry::bundled().unwrap();
-            cx.set_global(EditorConfig::new(AppSettings::default(), fonts.into()));
-            keymap::install_defaults(cx);
-        });
+        cx.update(|cx| crate::app::install_test_ui(cx, None));
         let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| Workspace::new(project, window, cx));
         window
             .update(cx, |ws, window, cx| {

@@ -36,12 +36,6 @@ pub(super) struct Slip {
     pub rect: Rect,
 }
 
-impl Slip {
-    fn text(&self, cx: &App) -> SharedString {
-        self.written.input.read(cx).value()
-    }
-}
-
 pub(super) fn picture_height(p: &Picture, column: f32) -> f32 {
     (PICTURE * p.tall).min(column)
 }
@@ -257,7 +251,6 @@ impl Workspace {
             .on_drag(CarriedMemo(at), |_, _, _, cx| cx.new(|_| Empty))
             .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(landing))
             .on_drop(cx.listener(move |ws, files: &ExternalPaths, _, cx| {
-                cx.stop_propagation();
                 ws.inspector.update(cx, |i, cx| i.attach(&onto, files.paths().to_vec(), cx));
             }))
             .capture_action(cx.listener(|ws, _: &Escape, window, cx| {
@@ -395,6 +388,7 @@ impl Workspace {
         let state = input.read(cx);
         let (caret, picked) = (state.cursor(), !state.selected_range().is_empty());
         let hands = self.hands(key, cx);
+        let caret = hands.pen.follow(caret);
         let moved = hands.caret.map_or(picked, |was| was != caret);
         hands.caret = Some(caret);
         if moved {
@@ -402,10 +396,10 @@ impl Workspace {
             hands.scrolled = hands.scrolled.min(from).max(from + LINE - view);
         }
         hands.scrolled = hands.scrolled.clamp(0.0, most);
-        let (scrolled, drag_anchor) = (hands.scrolled, hands.drag_anchor.clone());
+        let (scrolled, pen) = (hands.scrolled, hands.pen.clone());
 
         let label = SharedString::from(cx.t_args("memo.of", &[("title", &slip.title)]));
-        let field = columns::field(input, set, label, drag_anchor, c, window, cx);
+        let field = columns::field(input, set, label, pen, c, window, cx);
         let act = Self::memo_actor(&slip.at, cx);
         let lang = cx.lang();
         let pictures = pictures.iter().enumerate().map(|(i, p)| {
@@ -532,7 +526,7 @@ impl Workspace {
     }
 
     fn still(&self, slip: &Slip, vertical: bool, c: &Chrome, cx: &App) -> Div {
-        let text = slip.text(cx);
+        let text = slip.written.input.read(cx).value();
         let hands = self.slips.hands.get(&slip.written.input.entity_id());
         let pictures = &slip.written.pictures;
         let head = div().flex_none().h(px(STRIP)).flex().items_center().px(px(2.0)).bg(c.memo_top).child(hold(c));

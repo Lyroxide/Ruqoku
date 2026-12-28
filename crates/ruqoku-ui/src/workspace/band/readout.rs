@@ -311,25 +311,27 @@ impl Workspace {
         save = save.child(div().min_w_0().mr(px(4.0)).child(Self::save_indicator(&status, c, cx)));
         save = match status {
             SaveStatus::Saved | SaveStatus::Saving => save,
+            SaveStatus::Failed(_) if self.queue(cx).copyable_failures().is_empty() => alarm(save, c).child(
+                pill(widgets::text_button("save-retry", lang.t("backup.retry")), c)
+                    .on_click(cx.listener(|ws, _, window, cx| ws.save_now(&crate::actions::SaveNow, window, cx))),
+            ),
             SaveStatus::Failed(_) => alarm(save, c).child(
                 pill(widgets::text_button("save-copy", lang.t("save.copy_elsewhere")), c)
                     .on_click(cx.listener(|ws, _, window, cx| ws.save_copy_elsewhere(window, cx))),
             ),
             SaveStatus::Conflict(path) => {
-                let (theirs, compare) = (path.clone(), path.clone());
+                let choose = |id, label, mine| {
+                    let path = path.clone();
+                    pill(widgets::text_button(id, lang.t(label)), c)
+                        .on_click(cx.listener(move |ws, _, w, cx| ws.resolve_conflict(path.clone(), mine, w, cx)))
+                };
                 alarm(save, c)
-                    .child(
-                        pill(widgets::text_button("conflict-mine", lang.t("save.keep_mine")), c)
-                            .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(path.clone(), true, cx))),
-                    )
-                    .child(
-                        pill(widgets::text_button("conflict-theirs", lang.t("save.use_theirs")), c)
-                            .on_click(cx.listener(move |ws, _, _, cx| ws.resolve_conflict(theirs.clone(), false, cx))),
-                    )
+                    .child(choose("conflict-mine", "save.keep_mine", true))
+                    .child(choose("conflict-theirs", "save.use_theirs", false))
                     .child(
                         pill(widgets::text_button("conflict-compare", lang.t("save.compare")), c)
                             .on_click(cx.listener(move |ws, _, window, cx| {
-                                ws.open_compare(compare.clone(), window, cx)
+                                ws.open_compare(path.clone(), window, cx)
                             })),
                     )
             }

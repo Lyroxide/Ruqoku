@@ -100,13 +100,11 @@ impl CardFace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{CustomFieldType, CustomValue, ItemKind, MetaChange, Place, Project, Template, WritingMode};
+    use crate::project::{CustomFieldType, CustomValue, ItemKind, MetaChange, Place, Template, tests::new_project};
 
     #[test]
     fn face_follows_project_field_order_and_displays_choice_names() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = Project::create(tmp.path(), "t", Template::Blank, WritingMode::Vertical, Lang::En).unwrap();
-        let mut p = Project::open_unlocked(&dir, Lang::En).unwrap();
+        let (_dir, mut p) = new_project(Template::Blank);
         let item = p.create_item(ItemKind::Text, "Scene", Place::LastIn(p.manifest().manuscript.clone())).unwrap();
         let pov = p.add_custom_field("POV", CustomFieldType::Choice).unwrap();
         let option = p.add_choice_option(&pov, "Mio", None).unwrap();

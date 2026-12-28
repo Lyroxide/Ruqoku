@@ -51,17 +51,18 @@ pub(super) struct Index {
     pub next_item: u64,
 }
 
-pub(super) fn invalid(s: impl Into<String>) -> ManifestError {
-    ManifestError::InvalidTree(s.into())
-}
-
 pub(super) fn parse(root: &Path, bytes: &[u8], lang: Lang) -> Result<Index, ManifestError> {
-    let mut d: DocumentMut = std::str::from_utf8(bytes).map_err(|_| invalid("not UTF-8"))?.parse()?;
+    let invalid = |key| ManifestError::InvalidTree(lang.t(key));
+    let bad_item = |key, id: &ItemId| ManifestError::InvalidTree(lang.t_args(key, &[("id", id.as_str())]));
+    let bad_path = |key, id: &ItemId, path: &str| {
+        ManifestError::InvalidTree(lang.t_args(key, &[("id", id.as_str()), ("path", path)]))
+    };
+    let mut d: DocumentMut = std::str::from_utf8(bytes).map_err(|_| invalid("open.encoding"))?.parse()?;
     let rows = d.remove("items");
     let mut c = DocumentMut::new();
     if let Some(collection) = d.remove("collection") {
         if !collection.is_array_of_tables() {
-            return Err(invalid("expected [[collection]]"));
+            return Err(invalid("open.collection"));
         }
         c["collection"] = collection;
     }
@@ -72,28 +73,27 @@ pub(super) fn parse(root: &Path, bytes: &[u8], lang: Lang) -> Result<Index, Mani
         || manifest.manuscript == manifest.trash
         || manifest.research == manifest.trash
     {
-        return Err(invalid("project roots must be distinct"));
+        return Err(invalid("open.same_root"));
     }
-    let rows = rows.and_then(|t| t.into_array_of_tables().ok()).ok_or_else(|| invalid("missing [[items]]"))?;
+    let rows = rows.and_then(|t| t.into_array_of_tables().ok()).ok_or_else(|| invalid("open.items"))?;
     let mut items = HashMap::with_capacity(rows.len());
     let mut files = Files::with_capacity(rows.len());
     let mut missing = Missing::new();
     let mut paths = HashSet::new();
     let mut keys = HashSet::new();
     for mut row in rows {
-        let id =
-            row.get("id").and_then(Toml::as_str).and_then(ItemId::parse).ok_or_else(|| invalid("invalid item id"))?;
+        let id = row.get("id").and_then(Toml::as_str).and_then(ItemId::parse).ok_or_else(|| invalid("open.item_id"))?;
         if !naming::portable(id.as_str()) || !keys.insert(naming::folded(id.as_str())) {
-            return Err(invalid(format!("unsupported or duplicate item id {id}")));
+            return Err(bad_item("open.duplicate_id", &id));
         }
-        let path = row.remove("path").ok_or_else(|| invalid(format!("{id}: missing path")))?;
-        let path = path.as_str().ok_or_else(|| invalid(format!("{id}: invalid path")))?;
+        let path = row.remove("path").ok_or_else(|| bad_item("open.missing_path", &id))?;
+        let path = path.as_str().ok_or_else(|| bad_item("open.invalid_path", &id))?;
         let absent = row.remove("missing").and_then(|v| v.as_bool()).unwrap_or(false);
         if path.split('/').any(|s| !naming::portable(s))
             || path.split('/').next().is_some_and(|s| s.eq_ignore_ascii_case(MANIFEST))
             || (!absent && !paths.insert(naming::folded(path)))
         {
-            return Err(invalid(format!("{id}: unsafe or duplicate path {path}")));
+            return Err(bad_path("open.duplicate_path", &id, path));
         }
         let modified = Timestamp::from_toml(row.remove("modified").as_ref());
         let directory = row.remove("directory").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -102,7 +102,8 @@ pub(super) fn parse(root: &Path, bytes: &[u8], lang: Lang) -> Result<Index, Mani
         if unknown {
             row["kind"] = value(if path.to_ascii_lowercase().ends_with(".txt") { "text" } else { "folder" });
         }
-        let mut item = Item::from_document(id.clone(), DocumentMut::from(row)).map_err(invalid)?;
+        let mut item =
+            Item::from_document(id.clone(), DocumentMut::from(row)).map_err(|_| bad_item("open.item_kind", &id))?;
         if let Some(kind) = original_kind {
             item.toml.remove("kind");
             if let Some(kind) = kind {
@@ -124,7 +125,7 @@ pub(super) fn parse(root: &Path, bytes: &[u8], lang: Lang) -> Result<Index, Mani
         }
         if absent {
             if item.kind == ItemKind::Root || location.path.parent() == Some(root) {
-                return Err(invalid(format!("{id}: a root cannot be marked missing")));
+                return Err(bad_item("open.absent_root", &id));
             }
             missing.insert(id, (item, location));
         } else {
@@ -140,26 +141,26 @@ pub(super) fn parse(root: &Path, bytes: &[u8], lang: Lang) -> Result<Index, Mani
         if loc.directory && item.kind.has_text() {
             let body = journal::relative(root, &loc.primary()).expect("inside project");
             if paths.contains(&naming::folded(&body)) {
-                return Err(invalid(format!("{id}: reserved path {body}")));
+                return Err(bad_path("open.reserved_path", id, &body));
             }
         }
         if (item.kind == ItemKind::Root) != (loc.path.parent() == Some(root)) {
-            return Err(invalid(format!("{id}: expected a top-level folder or a file within one")));
+            return Err(bad_item("open.item_location", id));
         }
         if !loc.path.ancestors().any(|p| roots.contains(p)) {
-            return Err(invalid(format!("{id}: path is outside the project tree")));
+            return Err(bad_item("open.outside_tree", id));
         }
         if !loc.directory {
             let ext = loc.path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
             let valid = match item.kind {
-                ItemKind::Image => ext.eq_ignore_ascii_case("link") || copied_image(&loc.path).is_some(),
+                ItemKind::Image => ext.eq_ignore_ascii_case("link") || image_extension(&loc.path).is_some(),
                 ItemKind::Webpage => ext.eq_ignore_ascii_case("url"),
                 ItemKind::Pdf => ext.eq_ignore_ascii_case("pdf"),
                 ItemKind::Text => ext.eq_ignore_ascii_case("txt"),
                 _ => false,
             };
             if !valid {
-                return Err(invalid(format!("{id}: wrong file extension")));
+                return Err(bad_item("open.extension", id));
             }
         }
     }
@@ -182,8 +183,7 @@ fn format_record(root: &Path, it: &Item, loc: &Location, mut row: toml_edit::Tab
     let mut rows = ArrayOfTables::new();
     rows.push(row);
     d["items"] = Toml::ArrayOfTables(rows);
-    manifest::place(d.as_table_mut(), None);
-    d.to_string()
+    ordered_toml(d)
 }
 
 fn encode(
@@ -199,10 +199,9 @@ fn encode(
     if let Some(cols) = collections.to_document().remove("collection") {
         d["collection"] = cols;
     }
-    manifest::place(d.as_table_mut(), None);
     // File managers can identify our index by content without claiming
     // an unrelated project's project.toml.
-    let mut out = d.to_string();
+    let mut out = ordered_toml(d);
     if !out.starts_with(SIGNATURE) {
         out.insert_str(0, SIGNATURE);
     }
@@ -226,22 +225,28 @@ fn encode(
     out.into_bytes()
 }
 
+pub(super) fn image_extension(path: &Path) -> Option<&str> {
+    let ext = path.extension()?.to_str()?;
+    matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif" | "svg").then_some(ext)
+}
+
 pub(super) fn copied_image(path: &Path) -> Option<ImageRef> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif" | "svg") {
-        return None;
-    }
+    let ext = image_extension(path)?.to_ascii_lowercase();
     Some(ImageRef::File(AssetName::parse(&format!("asset.{ext}"))?))
 }
 
-fn extension(item: &Item, directory: bool) -> String {
+fn extension(item: &Item, directory: bool, previous: Option<&Location>) -> String {
     match (&item.kind, &item.image) {
         _ if directory => "",
         (ItemKind::Image, Some(ImageRef::Link(_))) => ".link",
         (ItemKind::Image, Some(ImageRef::File(name))) => {
-            let ext = name.as_str().rsplit_once('.').map_or("png", |(_, e)| e);
+            let ext = previous
+                .and_then(|loc| image_extension(&loc.path))
+                .or_else(|| image_extension(Path::new(name.as_str())))
+                .unwrap_or("png");
             return format!(".{ext}");
         }
+        (ItemKind::Image, None) if item.toml.get("image").is_some_and(|i| i.get("link").is_some()) => ".link",
         (ItemKind::Image, _) => ".png",
         (ItemKind::Pdf, _) => ".pdf",
         (ItemKind::Webpage, _) => ".url",
@@ -283,7 +288,7 @@ pub(super) fn layout(
                 b.parent == it.parent
                     && (b.title == it.title
                         || naming::item_stem(it.kind, &b.title) == naming::item_stem(it.kind, &it.title))
-                    && extension(b, prev.directory) == extension(it, prev.directory)
+                    && extension(b, prev.directory, Some(prev)) == extension(it, prev.directory, Some(prev))
             })
         {
             keep.insert(&it.id);
@@ -337,7 +342,7 @@ pub(super) fn layout(
                 }
             }
             let stem = naming::item_stem(it.kind, &it.title);
-            let ext = extension(it, dir);
+            let ext = extension(it, dir, prev);
             let name = siblings.file(&stem, &ext, |n| {
                 let path = parent.join(n);
                 prev.is_none_or(|l| l.directory != dir || (l.path != path && !fsx::case_alias(&l.path, &path)))
@@ -374,9 +379,6 @@ pub(super) fn create(
         if it.kind == ItemKind::Text {
             fsx::write_atomic(&file.primary(), b"")?;
         }
-        if let Some(bytes) = shortcut(it) {
-            fsx::write_atomic(&file.path, &bytes)?;
-        }
     }
     for (id, kind, text) in texts {
         if text.is_empty() {
@@ -393,10 +395,6 @@ pub(super) fn create(
     let index = encode(root, manifest, collections, &ordered, &files, 1);
     fsx::write_atomic(&root.join(MANIFEST), &index)?;
     Ok(())
-}
-
-fn create_file(op: &mut Operation, path: PathBuf, bytes: Vec<u8>) {
-    op.create_file(path, Content::Bytes(Arc::new(bytes)));
 }
 
 impl Project {
@@ -425,7 +423,8 @@ impl Project {
             let mut row = it.to_document().into_table();
             row["missing"] = value(true);
             index.push(b'\n');
-            index.extend_from_slice(format_record(&self.root, it, loc, row).as_bytes());
+            let record = format_record(&self.root, it, loc, row);
+            index.extend_from_slice(record.trim_start_matches(['\r', '\n']).as_bytes());
         }
         index
     }
@@ -461,7 +460,6 @@ impl Project {
         if !cfg!(any(target_os = "linux", target_os = "macos", windows))
             || !op.is_empty()
             || !from.directory
-            || !to.directory
             || from.path == to.path
             || self.files.len() != files.len()
             || self.has_unsaved_repairs()
@@ -567,14 +565,14 @@ impl Project {
                     empty.push(prev.path.clone());
                 }
             } else if old.is_none() && it.kind == ItemKind::Text && !bodies.contains(id) {
-                create_file(op, loc.primary(), vec![]);
+                op.create_file(loc.primary(), Content::Bytes(Arc::new(Vec::new())));
             }
             if (old.is_none() || before.is_some())
                 && let Some(bytes) = shortcut(it)
                 && before.and_then(shortcut).as_ref() != Some(&bytes)
             {
                 if old.is_none() || moved && matches!(before.and_then(|b| b.image.as_ref()), Some(ImageRef::File(_))) {
-                    create_file(op, loc.path.clone(), bytes);
+                    op.create_file(loc.path.clone(), Content::Bytes(Arc::new(bytes)));
                 } else {
                     op.write(loc.path.clone(), Folder::Item { create: true }, Content::Bytes(Arc::new(bytes)));
                 }

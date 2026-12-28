@@ -1,3 +1,4 @@
+// Changed from the published gpui_renderer_wgpu 0.3.0. vendor/README.md says how.
 @group(1) @binding(0) var t_instances: texture_2d<u32>;
 
 // Each texel of `t_instances` packs four 32-bit words of instance data. Most
@@ -76,15 +77,6 @@ fn read_bounds(cursor: ptr<function, InstanceCursor>) -> Bounds {
 
 fn read_corners(cursor: ptr<function, InstanceCursor>) -> Corners {
     return Corners(
-        read_f32(cursor),
-        read_f32(cursor),
-        read_f32(cursor),
-        read_f32(cursor),
-    );
-}
-
-fn read_edges(cursor: ptr<function, InstanceCursor>) -> Edges {
-    return Edges(
         read_f32(cursor),
         read_f32(cursor),
         read_f32(cursor),

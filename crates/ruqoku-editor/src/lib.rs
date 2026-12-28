@@ -5,7 +5,7 @@ pub mod comment;
 pub mod config;
 mod fenwick;
 mod glyphs;
-pub mod ime;
+mod ime;
 pub mod keymap;
 pub mod look;
 pub mod model;

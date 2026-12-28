@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -80,26 +79,23 @@ impl Uses {
         nearest.min_by(|a, b| a.0.total_cmp(&b.0)).filter(|(far, _)| *far < USE_HIT_DISTANCE).map(|(_, u)| u)
     }
 
-    pub fn at(&self, caret: (usize, Pos)) -> Option<usize> {
+    fn through(&self, caret: (usize, Pos)) -> (usize, Option<usize>) {
         let begun = self.list.partition_point(|u| (u.scene, u.at.start) <= caret);
-        begun.checked_sub(1).filter(|&i| self.list[i].scene == caret.0 && caret.1 <= self.list[i].at.end)
+        let on = begun.checked_sub(1).filter(|&i| self.list[i].scene == caret.0 && caret.1 <= self.list[i].at.end);
+        (begun, on)
+    }
+
+    pub fn at(&self, caret: (usize, Pos)) -> Option<usize> {
+        self.through(caret).1
     }
 
     pub fn step(&self, caret: Option<(usize, Pos)>, forward: bool) -> Option<&Use> {
-        let count = self.list.len();
-        if count == 0 {
-            return None;
+        let (begun, on) = caret.map_or((0, None), |at| self.through(at));
+        if forward {
+            self.list.get(begun).or_else(|| self.list.first())
+        } else {
+            self.list[..on.unwrap_or(begun)].last().or_else(|| self.list.last())
         }
-        let round = |i: usize| if forward { (i + 1) % count } else { (i + count - 1) % count };
-        let i = match caret.map(|c| (self.at(c), c)) {
-            None => if forward { 0 } else { count - 1 },
-            Some((Some(on), _)) => round(on),
-            Some((None, c)) => {
-                let after = self.list.partition_point(|u| (u.scene, u.at.start).cmp(&c) == Ordering::Less);
-                if forward { after % count } else { (after + count - 1) % count }
-            }
-        };
-        self.list.get(i)
     }
 }
 
@@ -113,7 +109,6 @@ pub(super) struct Tracing {
 struct Found {
     book: Rc<Book>,
     page: ItemId,
-    title: String,
     casts: Arc<[(ItemId, Arc<Cast>)]>,
     uses: Rc<Uses>,
 }
@@ -144,13 +139,13 @@ impl Tracing {
         let lang = cx.lang();
         let title = project.read(cx).project().item(&page).map(|it| display_title(it, lang)).unwrap_or_default();
         let same = |f: &&Found| {
-            Rc::ptr_eq(&f.book, book) && f.page == page && f.title == title && Arc::ptr_eq(&f.casts, &casts)
+            Rc::ptr_eq(&f.book, book) && f.page == page && f.uses.title == title && Arc::ptr_eq(&f.casts, &casts)
         };
         if let Some(found) = self.found.as_ref().filter(same) {
             return Some(found.uses.clone());
         }
-        let uses = Rc::new(Uses::of(book, &page, title.clone(), &casts));
-        self.found = Some(Found { book: book.clone(), page, title, casts, uses: uses.clone() });
+        let uses = Rc::new(Uses::of(book, &page, title, &casts));
+        self.found = Some(Found { book: book.clone(), page, casts, uses: uses.clone() });
         Some(uses)
     }
 }
@@ -163,7 +158,6 @@ impl Band {
     pub(super) fn count_box(
         &self,
         uses: &Uses,
-        caret: Option<(usize, Pos)>,
         right: bool,
         slim: bool,
         c: &Chrome,
@@ -172,7 +166,7 @@ impl Band {
         let lang = cx.lang();
         let held = self.is_held();
         let row = || div().h(px(if slim { 24.0 } else { 26.0 })).flex().items_center().whitespace_nowrap();
-        let on = caret.filter(|_| !held).and_then(|at| uses.at(at)).map(|i| i18n::format_int(i + 1));
+        let on = self.caret().filter(|_| !held).and_then(|at| uses.at(at)).map(|i| i18n::format_int(i + 1));
         let none = uses.list.is_empty();
         let looking = none && self.project().read(cx).finding_names();
         let count = |short: bool| {
@@ -207,8 +201,6 @@ impl Band {
         } else {
             let end = pill(widgets::text_button("band-trace-end", lang.t("band.end_trace")), c)
                 .debug_selector(|| "band-trace-end".into())
-                .flex()
-                .items_center()
                 .gap(px(6.0))
                 .on_click(cx.listener(|b, _, window, cx| b.end_trace(window, cx)));
             let on = Chrome { raised: c.obi, ..on_band(c) };

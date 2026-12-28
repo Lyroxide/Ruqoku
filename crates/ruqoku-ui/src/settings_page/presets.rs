@@ -5,14 +5,15 @@ use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPick
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{Hsla, KeyDownEvent, ObjectFit, Stateful, StyledImage, hsla, img};
 
-use ruqoku_core::focus::{BUILT_IN, Backdrop, Dimming, FocusPreset, FrameStyle, IMAGE_EXTENSIONS, PAPER, keep_image};
+use ruqoku_core::focus::{BUILT_IN, Backdrop, Dimming, FocusPreset, FrameStyle, PAPER, keep_image};
+use ruqoku_core::images::{self, ImageFormat};
 use ruqoku_editor::Look;
 
 use super::*;
 use crate::focus::{self as presets, update_presets};
-use crate::widgets::{Confirm, Named};
 use crate::scale::TypeScale;
 use crate::theme::rgb_of;
+use crate::widgets::{Confirm, Named};
 
 /// The fields of the user's preset being edited.
 pub(super) struct PresetEditor {
@@ -98,18 +99,14 @@ enum CopyError {
     Io(std::io::Error),
 }
 
-/// Copies the JPEG or PNG image at `path` into `dir`, with its own
-/// extension when it has one of theirs. Returns the name it is kept under.
 fn copy_backdrop(dir: &Path, path: &Path) -> Result<String, CopyError> {
-    let bytes = std::fs::read(path).map_err(CopyError::Io)?;
-    let format = match image::guess_format(&bytes) {
-        Ok(image::ImageFormat::Jpeg) => "jpg",
-        Ok(image::ImageFormat::Png) => "png",
+    let bytes = ruqoku_core::fsx::read_capped(path, images::MAX_FILE_BYTES).map_err(CopyError::Io)?;
+    let format = match images::probe(&bytes).map(|picture| picture.format) {
+        Ok(format @ (ImageFormat::Jpeg | ImageFormat::Png)) => format.extension(),
         _ => return Err(CopyError::NotAnImage),
     };
-    let own = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    let ext = own.filter(|e| IMAGE_EXTENSIONS.contains(&e.as_str())).unwrap_or_else(|| format.to_string());
-    keep_image(dir, &bytes, &ext).map_err(CopyError::Io)
+    images::decode(&bytes, images::DISPLAY_PIXELS).map_err(|_| CopyError::NotAnImage)?;
+    keep_image(dir, &bytes, format).map_err(CopyError::Io)
 }
 
 impl PresetEditor {
@@ -272,7 +269,6 @@ fn badge(c: &Chrome, text: String) -> Div {
 }
 
 impl SettingsPage {
-    /// The preset shown for editing: the one chosen here, or the default.
     fn selected_preset(&self, cx: &App) -> FocusPreset {
         let all = presets::presets(cx);
         self.preset.as_deref().and_then(|id| all.get(id)).unwrap_or_else(|| presets::preset(cx)).clone()
@@ -295,7 +291,7 @@ impl SettingsPage {
     /// The writing mode the writer is using, which a preset's "Same as
     /// editor" follows: the active pane's, else the project's default.
     fn writing_mode(&self, cx: &App) -> WritingMode {
-        let project = || Some(self.project.as_ref()?.upgrade()?.read(cx).project().manifest().default_mode);
+        let project = || self.active_project().map(|(_, p)| p.read(cx).project().manifest().default_mode);
         self.pane_mode.or_else(project).unwrap_or(WritingMode::Vertical)
     }
 
@@ -346,12 +342,10 @@ impl SettingsPage {
         id
     }
 
-    /// The sample of writing in the shown preset's look.
     pub fn preset_preview(&self) -> &Entity<EditorView> {
         &self.preset_preview
     }
 
-    /// The preset focus mode opens with.
     pub fn make_default_preset(&mut self, id: String, cx: &mut Context<Self>) {
         self.set(cx, |s| s.focus_preset = id);
     }
@@ -364,16 +358,12 @@ impl SettingsPage {
             return;
         };
         let msg = lang.t_args("focus.delete_confirm", &[("name", &name)]);
-        let confirmed = widgets::confirm(Confirm::Destroy, &msg, None, "focus.delete", window, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            if confirmed.await {
-                let _ = this.update(cx, |this, cx| this.remove_preset(&id, cx));
-            }
-        })
-        .detach();
+        let confirmed = widgets::confirm(Confirm::Destroy, &msg, None, "sheet.delete", window, cx);
+        widgets::once_confirmed(confirmed, cx, move |this, cx| this.remove_preset(&id, cx));
     }
 
     fn remove_preset(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.preset_error = None;
         update_presets(cx, |p| p.remove(id));
         if cx.global::<EditorConfig>().settings().focus_preset == id {
             self.set(cx, |s| s.focus_preset = PAPER.to_string());
@@ -387,6 +377,7 @@ impl SettingsPage {
     /// Changes the user's preset `id`; a built-in one stays as it is.
     pub(super) fn edit_preset(&mut self, id: &str, cx: &mut Context<Self>, f: impl FnOnce(&mut FocusPreset)) {
         let colors = *cx.global::<EditorConfig>().colors();
+        self.preset_error = None;
         update_presets(cx, |p| p.update(id, |p| presets::change(p, &colors, f)));
         cx.notify();
     }
@@ -407,7 +398,6 @@ impl SettingsPage {
         }
     }
 
-    /// Renames the preset being edited to what its name field holds.
     pub(super) fn commit_preset_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(e) = &self.preset_editor {
             let (id, name) = (e.id.clone(), e.name.clone());
@@ -415,18 +405,10 @@ impl SettingsPage {
         }
     }
 
-    /// Asks for an image for the backdrop of the user's preset `id`.
     fn choose_backdrop_image(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = Some(cx.t("focus.choose_image").into());
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut v))) = rx.await
-                && let Some(path) = v.pop()
-            {
-                let _ = this.update(cx, |this, cx| this.set_backdrop_image(id, path, cx));
-            }
-        })
-        .detach();
+        let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt };
+        widgets::ask_path(options, window, cx, move |page, path, _, cx| page.set_backdrop_image(id, path, cx));
     }
 
     /// Copies the image at `path` into the focus folder, away from the UI
@@ -441,7 +423,6 @@ impl SettingsPage {
                 let lang = cx.lang();
                 match kept {
                     Ok(file) => {
-                        this.preset_error = None;
                         this.edit_preset(&id, cx, |p| {
                             p.backdrop = Backdrop::with_image(Some(&p.backdrop), file);
                         });
@@ -491,8 +472,6 @@ impl SettingsPage {
         }
     }
 
-    /// A row that steps a number of the preset `preset`'s; `disabled`, it
-    /// only shows the number.
     #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
     fn preset_stepper(
         c: &Chrome,
@@ -508,47 +487,14 @@ impl SettingsPage {
     ) -> Entry {
         let name = cx.t(key);
         let (a, b) = (preset.to_string(), preset.to_string());
-        let control = Self::stepper_in(id, &name, value, disabled, cx, move |this, d, cx| {
-            this.edit_preset(&a, cx, |p| step(p, d))
-        });
+        let control =
+            Self::stepper(id, &name, value, disabled, cx, move |this, d, cx| this.edit_preset(&a, cx, |p| step(p, d)));
         let element = Self::row_with_reset(c, id, name, control, changed && !disabled, cx, move |this, _, cx| {
             this.edit_preset(&b, cx, &reset)
         });
         Entry { terms: terms_of(&[key]), element }
     }
 
-    /// A row of choices for the preset `preset`; `disabled`, it only shows
-    /// the one made.
-    #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
-    fn preset_choice<T: Copy + PartialEq + 'static>(
-        c: &Chrome,
-        key: &str,
-        id: &str,
-        preset: &str,
-        options: Vec<(T, String)>,
-        current: T,
-        default: T,
-        disabled: bool,
-        cx: &mut Context<Self>,
-        write: impl Fn(&mut FocusPreset, T) + Clone + 'static,
-    ) -> Entry {
-        let mut terms = terms_of(&[key]);
-        terms.extend(options.iter().map(|(_, label)| label.clone()));
-        let (a, b, w) = (preset.to_string(), preset.to_string(), write.clone());
-        let options = options.into_iter().map(|(v, label)| (v, label, !disabled));
-        let control = widgets::page_choices(id, options, current, cx, move |this, v, _, cx| {
-            this.edit_preset(&a, cx, |p| w(p, v))
-        })
-        .justify_end();
-        let changed = current != default && !disabled;
-        let element = Self::row_with_reset(c, id, cx.t(key), control, changed, cx, move |this, _, cx| {
-            this.edit_preset(&b, cx, |p| write(p, default))
-        });
-        Entry { terms, element }
-    }
-
-    /// A row that turns a setting of the preset `preset`'s on or off;
-    /// `disabled`, it only shows which.
     #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
     fn preset_toggle(
         c: &Chrome,
@@ -563,15 +509,9 @@ impl SettingsPage {
     ) -> Entry {
         let name = cx.t(key);
         let (a, b, w) = (preset.to_string(), preset.to_string(), write.clone());
-        let entity = cx.entity().downgrade();
-        let toggle = widgets::switch(SharedString::from(id.to_string()), name.clone(), on)
-            .disabled(disabled)
-            .on_click(move |v: &bool, _, cx: &mut App| {
-                let v = *v;
-                if let Some(e) = entity.upgrade() {
-                    e.update(cx, |this, cx| this.edit_preset(&a, cx, |p| w(p, v)));
-                }
-            });
+        let toggle = Self::toggle_in(id, &name, on, disabled, cx, move |this, v, _, cx| {
+            this.edit_preset(&a, cx, |p| w(p, v));
+        });
         let changed = on != default && !disabled;
         let element = Self::row_with_reset(c, id, name, toggle, changed, cx, move |this, _, cx| {
             this.edit_preset(&b, cx, |p| write(p, default))
@@ -581,20 +521,21 @@ impl SettingsPage {
 
     /// A row for one of the preset's colours: a picker, or with no picker
     /// to change it, its code and a swatch.
-    #[allow(clippy::too_many_arguments, reason = "internal settings row builder")]
     fn preset_colour(
         c: &Chrome,
         key: &str,
         id: &str,
         p: &FocusPreset,
         colour: Colour,
-        state: Option<&Entity<ColorPickerState>>,
+        editor: Option<&PresetEditor>,
         cx: &mut Context<Self>,
     ) -> Entry {
         let name = cx.t(key);
-        let element = match state {
-            Some(state) => {
-                let picker = ColorPicker::new(state).featured_colors(featured()).accessibility_label(name.clone());
+        let element = match editor {
+            Some(editor) => {
+                let picker = ColorPicker::new(editor.picker(colour))
+                    .featured_colors(featured())
+                    .accessibility_label(name.clone());
                 let default = paper_colour(colour, cx);
                 let changed = colour.of(p).is_some_and(|v| v != default);
                 let preset = p.id.clone();
@@ -647,7 +588,7 @@ impl SettingsPage {
         let dir = presets::images_dir(cx);
         let editors = cx.global::<EditorConfig>().settings().appearance(self.writing_mode(cx)).font.clone();
         let mut terms = terms_of(&["focus.presets", "focus.new_preset", "focus.duplicate", "focus.make_default"]);
-        terms.extend(terms_of(&["focus.delete", "focus.default", "focus.built_in", "focus.collection"]));
+        terms.extend(terms_of(&["sheet.delete", "focus.default", "focus.built_in", "focus.collection"]));
         let ids: Vec<String> = all.iter().map(|p| p.id.clone()).collect();
         let mut grid = div()
             .id("focus-presets")
@@ -679,7 +620,7 @@ impl SettingsPage {
             .when(all.len() > COLUMNS * 2, |d| d.pr_3())
             .rounded(px(widgets::CONTROL_RADIUS))
             .border_1()
-            .border_color(c.card)
+            .border_color(c.raised)
             .focus_visible(|s| s.border_color(c.accent))
             .grid()
             .grid_cols(COLUMNS as u16)
@@ -812,7 +753,7 @@ impl SettingsPage {
                         .debug_selector(|| "focus-delete".into())
                         .outline()
                         .icon(gpui_kit::assets::IconName::Trash)
-                        .named(lang.t("focus.delete"))
+                        .named(lang.t("sheet.delete"))
                         .on_click(cx.listener(move |this, _, window, cx| this.delete_preset(d.clone(), window, cx))),
                 )
             })
@@ -830,7 +771,7 @@ impl SettingsPage {
             .h(px(height))
             .rounded(px(widgets::CONTROL_RADIUS))
             .border_1()
-            .border_color(c.card_edge);
+            .border_color(c.border);
         let page = if p.frame == FrameStyle::Plain {
             self.preset_preview.clone().into_any_element()
         } else {
@@ -878,7 +819,6 @@ impl SettingsPage {
         Entry { terms: terms_of(&[hint, "focus.duplicate_to_edit"]), element }
     }
 
-    /// A built-in preset's font, in its own face.
     fn preset_font_value(c: &Chrome, p: &FocusPreset, cx: &mut Context<Self>) -> Entry {
         let lang = cx.lang();
         let registry = cx.global::<EditorConfig>().engine().fonts.clone();
@@ -916,36 +856,32 @@ impl SettingsPage {
         let p = presets::coloured(&p, cx);
 
         let fields = self.preset_editor.as_ref().filter(|e| e.id == p.id);
-        let name = fields.map(|e| e.name.clone());
-        let (text, sheet) = (fields.map(|e| e.text.clone()), fields.map(|e| e.paper.clone()));
-        let disabled = name.is_none();
+        let disabled = fields.is_none();
         let pid = p.id.clone();
         let def = paper();
         let mut out = Vec::new();
         if disabled {
             out.push(Self::read_only_note(c, &p, cx));
         }
-        let name_control = match &name {
-            Some(name) => {
-                div().w(px(Self::TEXT_W)).child(Self::field(name).aria_label(lang.t("focus.name"))).into_any_element()
-            }
+        let label = lang.t("settings.value_name");
+        let name = match fields {
+            Some(e) => div()
+                .w(px(Self::TEXT_W))
+                .child(widgets::input(&e.name).aria_label(label.clone()))
+                .into_any_element(),
             None => read_only_field(c, "pname", p.display_name(lang)).into_any_element(),
         };
-        out.push(Entry {
-            terms: terms_of(&["focus.name"]),
-            element: Self::named_row("pname", lang.t("focus.name"), name_control),
-        });
-        out.push(Self::preset_colour(c, "focus.text_colour", "ptext", &p, Colour::Text, text.as_ref(), cx));
-        out.push(Self::preset_colour(c, "focus.paper_colour", "ppaper", &p, Colour::Paper, sheet.as_ref(), cx));
+        out.push(Entry { terms: terms_of(&["settings.value_name"]), element: Self::named_row("pname", label, name) });
+        out.push(Self::preset_colour(c, "focus.text_colour", "ptext", &p, Colour::Text, fields, cx));
+        out.push(Self::preset_colour(c, "focus.paper_colour", "ppaper", &p, Colour::Paper, fields, cx));
         out.push(Self::frame_choice(c, &p, disabled, cx));
         if p.frame != FrameStyle::Plain {
-            let trim = fields.map(|e| e.trim.clone());
-            out.push(Self::preset_colour(c, "focus.trim", "ptrim", &p, Colour::Trim, trim.as_ref(), cx));
+            out.push(Self::preset_colour(c, "focus.trim", "ptrim", &p, Colour::Trim, fields, cx));
             out.push(Self::preset_toggle(c, "focus.ruled", "pruled", &pid, p.ruled, false, disabled, cx, |p, v| {
                 p.ruled = v
             }));
         }
-        out.extend(self.backdrop_entries(c, &p, disabled, cx));
+        out.extend(self.backdrop_entries(c, &p, fields, cx));
         groups.push(Group::titled("focus.appearance", std::mem::take(&mut out)));
 
         out.push(Self::preset_stepper(
@@ -953,7 +889,7 @@ impl SettingsPage {
             "focus.paper_width",
             "pwidth",
             &pid,
-            lang.t_args("settings.chars_n", &[("n", &p.paper_width.to_string())]),
+            lang.t_args("unit.chars", &[("n", &p.paper_width.to_string())]),
             p.paper_width != def.paper_width,
             disabled,
             cx,
@@ -977,7 +913,7 @@ impl SettingsPage {
             "focus.margin",
             "pmargin",
             &pid,
-            lang.t_args("settings.chars_n", &[("n", &format!("{:.1}", p.margin))]),
+            lang.t_args("unit.chars", &[("n", &format!("{:.1}", p.margin))]),
             f32_changed(p.margin, def.margin),
             disabled,
             cx,
@@ -1010,13 +946,13 @@ impl SettingsPage {
             "settings.line_spacing",
             "plsp",
             &pid,
-            p.line_spacing.map_or(same, |s| format!("{s:.1}")),
+            p.line_spacing.map_or(same, widgets::line_spacing),
             p.line_spacing != def.line_spacing,
             disabled,
             cx,
             move |p, d| {
                 let now = p.line_spacing.unwrap_or(ed.line_spacing);
-                p.line_spacing = Some(((now + d as f32 * 0.1) * 10.0).round() / 10.0);
+                p.line_spacing = Some(step_spacing(now, d));
             },
             |p| p.line_spacing = paper().line_spacing,
         ));
@@ -1037,49 +973,50 @@ impl SettingsPage {
             (Dimming::Sentence, lang.t("focus.dim_sentence")),
             (Dimming::Line, lang.t("focus.dim_line")),
         ];
-        out.push(Self::preset_choice(
-            c,
-            "focus.dimming",
-            "pdim",
-            &pid,
-            dimming,
-            p.dimming,
-            def.dimming,
-            disabled,
-            cx,
-            |p, v| p.dimming = v,
-        ));
+        let mut terms = terms_of(&["focus.dimming"]);
+        terms.extend(dimming.iter().map(|(_, label)| label.clone()));
+        let options = dimming.into_iter().map(|(v, label)| (v, label, !disabled));
+        let id = pid.clone();
+        let control = widgets::choices("pdim", options, p.dimming, cx, move |this, v, _, cx| {
+            this.edit_preset(&id, cx, |p| p.dimming = v);
+        })
+        .justify_end();
+        let changed = !disabled && p.dimming != def.dimming;
+        let element =
+            Self::row_with_reset(c, "pdim", lang.t("focus.dimming"), control, changed, cx, move |this, _, cx| {
+                this.edit_preset(&pid, cx, |p| p.dimming = def.dimming);
+            });
+        out.push(Entry { terms, element });
         groups.push(Group::titled("focus.text", out));
         groups
     }
 
-    /// The backdrop's row, and an image's fit, darkening and blur.
-    fn backdrop_entries(&mut self, c: &Chrome, p: &FocusPreset, disabled: bool, cx: &mut Context<Self>) -> Vec<Entry> {
+    fn backdrop_entries(
+        &self,
+        c: &Chrome,
+        p: &FocusPreset,
+        editor: Option<&PresetEditor>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Entry> {
         let lang = cx.lang();
-        let colour_state = self.preset_editor.as_ref().filter(|_| !disabled).map(|e| e.backdrop.clone());
+        let disabled = editor.is_none();
+        let picker = editor.map(|e| &e.backdrop);
+        let colour_state = picker.cloned();
         let image = matches!(p.backdrop, Backdrop::Image { .. });
-        let pid = p.id.clone();
-        let (a, b, picker) = (pid.clone(), pid.clone(), colour_state.clone());
-        let kinds = [
-            (false, lang.t("focus.backdrop_colour"), !disabled),
-            (true, lang.t("focus.backdrop_image"), !disabled),
-        ];
-        let kind = widgets::page_choices("pbackdrop", kinds, image, cx, move |this, to_image, window, cx| {
+        let (a, b) = (p.id.clone(), p.id.clone());
+        let kinds =
+            [(false, lang.t("focus.backdrop_colour"), !disabled), (true, lang.t("focus.backdrop_image"), !disabled)];
+        let kind = widgets::choices("pbackdrop", kinds, image, cx, move |this, to_image, window, cx| {
             if to_image {
                 this.choose_backdrop_image(a.clone(), window, cx);
             } else {
-                let v = colour_state.as_ref().and_then(|s| s.read(cx).value()).map(rgb_of);
-                let v = v.unwrap_or_else(|| paper_colour(Colour::Backdrop, cx));
-                this.edit_preset(&a, cx, |p| {
-                    if matches!(p.backdrop, Backdrop::Image { .. }) {
-                        p.backdrop = Backdrop::Color(v);
-                    }
-                });
+                let Some(v) = colour_state.as_ref().and_then(|s| s.read(cx).value()) else { return };
+                this.edit_preset(&a, cx, |p| p.backdrop = Backdrop::Color(rgb_of(v)));
             }
         });
         let detail = match (&p.backdrop, picker) {
             (Backdrop::Color(_), Some(picker)) => {
-                let picker = ColorPicker::new(&picker)
+                let picker = ColorPicker::new(picker)
                     .featured_colors(featured())
                     .accessibility_label(lang.t("focus.backdrop_colour"));
                 framed(c, picker).into_any_element()
@@ -1087,7 +1024,7 @@ impl SettingsPage {
             (Backdrop::Color(v), None) => colour_value(c, "pbackdrop", *v).into_any_element(),
             (Backdrop::Image { file, .. }, _) => {
                 let path = presets::preview_file(presets::images_dir(cx).as_deref(), file);
-                let id = pid.clone();
+                let id = p.id.clone();
                 div()
                     .flex()
                     .items_center()
@@ -1105,6 +1042,7 @@ impl SettingsPage {
                     .when(!disabled, |d| {
                         d.child(
                             widgets::button("pbackdrop-choose")
+                                .debug_selector(|| "pbackdrop-choose".into())
                                 .ghost()
                                 .named(lang.t("focus.choose_image"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1130,7 +1068,7 @@ impl SettingsPage {
             terms,
             element: row.within(|row| div().flex().flex_col().child(row).children(error).into_any_element()),
         }];
-        out.extend(Self::image_entries(c, &p.backdrop, Some(pid), disabled, cx));
+        out.extend(Self::image_entries(c, &p.backdrop, Some(p.id.clone()), disabled, cx));
         out
     }
 }

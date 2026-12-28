@@ -4,21 +4,17 @@
 //! project's save queue is written to `.ruqoku/recovery/` in that project,
 //! one file per text, named after the item and the text. On the next open,
 //! the recovery files that differ from their documents are offered back.
-//!
-//! [`Emergency`] is owned by the application: it holds the open projects'
-//! queues weakly, and the panic hook it installs captures it, so nothing
-//! here is global state.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::ThreadId;
-use std::time::SystemTime;
 
 use crate::fsx;
 use crate::import;
-use crate::project::{ItemId, MANIFEST, TextKind, recovery_paths};
+use crate::project::{ItemId, MANIFEST, Text, TextKind, originals, recovery_paths};
 use crate::save_queue::SaveQueue;
 
 /// The open projects whose unsaved texts a panic writes out.
@@ -28,10 +24,6 @@ pub struct Emergency {
 }
 
 impl Emergency {
-    pub fn new() -> Emergency {
-        Emergency::default()
-    }
-
     /// Adds an open project; it drops out when its queue is gone.
     pub fn register(&self, root: &Path, queue: &Arc<SaveQueue>) {
         let mut p = self.projects.lock().unwrap_or_else(|e| e.into_inner());
@@ -76,6 +68,27 @@ pub fn recovery_dir(root: &Path) -> PathBuf {
     root.join(".ruqoku").join("recovery")
 }
 
+fn saved_paths(root: &Path) -> HashMap<PathBuf, (ItemId, TextKind)> {
+    let manifest = root.join(MANIFEST);
+    if !fsx::is_redirection(&manifest)
+        && let Ok((bytes, _)) = fsx::read_with_meta(&manifest)
+    {
+        recovery_paths(root, &bytes)
+    } else {
+        HashMap::new()
+    }
+}
+
+fn save(root: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    match fsx::read_with_meta(target) {
+        Ok((previous, _)) if previous == bytes => return Ok(()),
+        Ok((previous, _)) => originals::keep(root, target, &previous, &fsx::Real).map_err(io::Error::other)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return fsx::create_private_with(target, bytes, &fsx::Real),
+        Err(e) => return Err(e),
+    }
+    fsx::write_private_with(target, bytes, &fsx::Real)
+}
+
 /// Writes the texts among `unsaved` to the project's recovery folder.
 pub fn write_unsaved(root: &Path, unsaved: &[(PathBuf, Vec<u8>)]) -> usize {
     let dir = recovery_dir(root);
@@ -83,13 +96,7 @@ pub fn write_unsaved(root: &Path, unsaved: &[(PathBuf, Vec<u8>)]) -> usize {
         return 0;
     }
     let manifest = root.join(MANIFEST);
-    let mut paths = if !fsx::is_redirection(&manifest)
-        && let Ok(bytes) = fs::read(&manifest)
-    {
-        recovery_paths(root, &bytes)
-    } else {
-        Default::default()
-    };
+    let mut paths = saved_paths(root);
     if let Some((_, bytes)) = unsaved.iter().find(|(path, _)| path == &manifest) {
         paths.extend(recovery_paths(root, bytes));
     }
@@ -100,7 +107,7 @@ pub fn write_unsaved(root: &Path, unsaved: &[(PathBuf, Vec<u8>)]) -> usize {
         if fsx::is_redirection(&target) {
             continue;
         }
-        if fsx::create_dir_durable(&dir).and_then(|()| fsx::write_atomic(&target, bytes)).is_ok() {
+        if fsx::create_dir_durable(&dir).and_then(|()| save(root, &target, bytes)).is_ok() {
             n += 1;
         }
     }
@@ -111,31 +118,32 @@ pub fn write_unsaved(root: &Path, unsaved: &[(PathBuf, Vec<u8>)]) -> usize {
 pub struct RecoveredText {
     pub id: ItemId,
     pub kind: TextKind,
-    pub file: PathBuf,
+    pub(crate) file: PathBuf,
+    pub(crate) path: PathBuf,
+    pub(crate) disk_hash: Option<blake3::Hash>,
     pub text: String,
-    /// What the document's file holds, to show beside it.
-    pub on_disk: String,
+    /// A missing file is blank; an unreadable file cannot be compared.
+    pub on_disk: Option<String>,
 }
 
-/// The recovery files that hold something their documents may lack, sorted by
-/// item. One that is the same as its document, or older than it, is stale and
-/// is removed. One as old as its document is offered: neither is known to be
-/// the later. Those of items not on disk stay, since they may be of new items
-/// whose files never landed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resolution {
+    Used(Text),
+    Discarded,
+    Changed,
+    Busy,
+}
+
+/// Offer every differing text, even if another program saved a newer file.
+/// Only an exact match is safe to discard. Keep unrecognised files too:
+/// a new item's manifest entry may not have reached disk before the crash.
 pub fn pending(root: &Path) -> Vec<RecoveredText> {
     let dir = recovery_dir(root);
     if fsx::redirected_in(root, &dir) {
         return Vec::new();
     }
     let Ok(rd) = fs::read_dir(&dir) else { return Vec::new() };
-    let manifest = root.join(MANIFEST);
-    let paths: std::collections::HashMap<_, _> = if !fsx::is_redirection(&manifest)
-        && let Ok(bytes) = fs::read(&manifest)
-    {
-        recovery_paths(root, &bytes).into_iter().map(|(path, key)| (key, path)).collect()
-    } else {
-        return Vec::new();
-    };
+    let paths: HashMap<_, _> = saved_paths(root).into_iter().map(|(path, key)| (key, path)).collect();
     let mut out = Vec::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -148,24 +156,21 @@ pub fn pending(root: &Path) -> Vec<RecoveredText> {
         if fsx::redirected_in(root, doc) {
             continue;
         }
-        let Ok(text) = fs::read(&file) else { continue };
-        let saved = fs::read(doc);
-        let unreadable = saved.as_ref().is_err_and(|e| e.kind() != io::ErrorKind::NotFound);
-        let on_disk = saved.unwrap_or_default();
-        let older = matches!((modified(&file), modified(doc)), (Some(kept), Some(saved)) if kept < saved);
-        if !unreadable && (older || text == on_disk) {
-            let _ = fsx::remove_durable(&file);
-            continue;
-        }
-        let (text, on_disk) = (String::from_utf8_lossy(&text).into_owned(), import::decode(&on_disk).0);
-        out.push(RecoveredText { id, kind, file, text, on_disk });
+        let Ok((bytes, _)) = fsx::read_with_meta(&file) else { continue };
+        let Ok(text) = String::from_utf8(bytes) else { continue };
+        let (on_disk, disk_hash) = match fsx::read_with_meta(doc) {
+            Ok((saved, _)) if saved == text.as_bytes() => {
+                let _ = fsx::remove_durable(&file);
+                continue;
+            }
+            Ok((saved, _)) => (Some(import::decode(&saved).0), Some(blake3::hash(&saved))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (Some(String::new()), None),
+            Err(_) => (None, None),
+        };
+        out.push(RecoveredText { id, kind, file, path: doc.clone(), disk_hash, text, on_disk });
     }
     out.sort_by(|a, b| (a.id.as_str(), a.kind as u8).cmp(&(b.id.as_str(), b.kind as u8)));
     out
-}
-
-fn modified(p: &Path) -> Option<SystemTime> {
-    fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
 fn parse_name(name: &str) -> Option<(ItemId, TextKind)> {
@@ -175,13 +180,11 @@ fn parse_name(name: &str) -> Option<(ItemId, TextKind)> {
     })
 }
 
-pub fn discard(r: &RecoveredText) -> io::Result<()> {
-    fsx::remove_durable(&r.file)
-}
-
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures directly")]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
     use crate::i18n::Lang;
     use crate::project::{Project, Template, WritingMode};
@@ -215,14 +218,14 @@ mod tests {
         let p = pending(root);
         assert_eq!(p.len(), 1, "an unchanged text is not offered");
         assert_eq!((p[0].id.clone(), p[0].kind, p[0].text.as_str()), (a.clone(), TextKind::Body, "new\n"));
-        assert_eq!(p[0].on_disk, "old\n");
+        assert_eq!(p[0].on_disk.as_deref(), Some("old\n"));
         assert_eq!(fs::read_dir(recovery_dir(root)).unwrap().count(), 1, "the stale file went");
-        discard(&p[0]).unwrap();
+        assert_eq!(project.resolve_recovery(&p[0], false).unwrap(), Resolution::Discarded);
         assert!(pending(root).is_empty());
     }
 
     #[test]
-    fn a_text_as_old_as_its_document_is_offered_rather_than_lost() {
+    fn differing_text_is_offered_even_if_the_document_is_as_new_or_newer() {
         let d = tempfile::TempDir::new().unwrap();
         let (project, a) = example(d.path());
         let (root, body) = (project.root(), project.text_path(&a));
@@ -237,16 +240,38 @@ mod tests {
         let file = keep("まだ保存していない\n", saved);
         let offered = pending(root);
         assert_eq!(offered.len(), 1);
-        assert_eq!((offered[0].text.as_str(), offered[0].on_disk.as_str()), ("まだ保存していない\n", "保存した\n"));
+        assert_eq!(
+            (offered[0].text.as_str(), offered[0].on_disk.as_deref().unwrap()),
+            ("まだ保存していない\n", "保存した\n")
+        );
         assert!(file.exists(), "it stays until the writer answers");
 
         let file = keep("保存した\n", saved);
         assert!(pending(root).is_empty(), "the same text is nothing to ask about");
         assert!(!file.exists());
+        let previous = root.join(originals::DIR).join(format!("{a}.text.txt"));
+        assert_eq!(fs::read_to_string(previous).unwrap(), "まだ保存していない\n");
 
         let file = keep("前のもの\n", saved - std::time::Duration::from_secs(1));
-        assert!(pending(root).is_empty(), "the document was saved after it");
-        assert!(!file.exists());
+        let offered = pending(root);
+        assert_eq!(offered.len(), 1);
+        assert_eq!((offered[0].text.as_str(), offered[0].on_disk.as_deref().unwrap()), ("前のもの\n", "保存した\n"));
+        assert!(file.exists(), "a later outside save says nothing about the recovered text");
+    }
+
+    #[test]
+    fn damaged_recovery_files_stay_intact_instead_of_becoming_replacement_characters() {
+        let d = tempfile::TempDir::new().unwrap();
+        let (project, id) = example(d.path());
+        let (root, body) = (project.root(), project.text_path(&id));
+        assert_eq!(write_unsaved(root, &[(body.clone(), vec![0xff])]), 1);
+        let file = recovery_dir(root).join(format!("{id}.text.txt"));
+        assert!(pending(root).is_empty());
+        assert_eq!(fs::read(&file).unwrap(), [0xff]);
+
+        fs::write(root.join(originals::DIR), "not a directory").unwrap();
+        assert_eq!(write_unsaved(root, &[(body, b"next".to_vec())]), 0);
+        assert_eq!(fs::read(file).unwrap(), [0xff]);
     }
 
     #[cfg(unix)]
@@ -260,7 +285,10 @@ mod tests {
         fs::create_dir(&body).unwrap();
         let later = SystemTime::now() + std::time::Duration::from_secs(60);
         fs::File::open(&body).unwrap().set_modified(later).unwrap();
-        assert_eq!(pending(root).len(), 1);
+        let offered = pending(root);
+        assert_eq!(offered.len(), 1);
+        assert!(offered[0].on_disk.is_none());
+        assert!(project.resolve_recovery(&offered[0], false).is_err());
         assert!(recovery_dir(root).join(format!("{a}.text.txt")).exists());
     }
 
@@ -275,7 +303,7 @@ mod tests {
             retry: std::time::Duration::from_secs(60),
         };
         let q = Arc::new(SaveQueue::with(slow, Box::new(fsx::Real)));
-        let e = Emergency::new();
+        let e = Emergency::default();
         e.register(root, &q);
         q.text_changed(
             &project.text_path(&a),

@@ -1,6 +1,3 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use gpui_kit::VisualTestContext;
 
 use ruqoku_core::comments::{Kind, Target};
@@ -8,7 +5,6 @@ use ruqoku_core::doc::Pos;
 use ruqoku_core::settings::HeadMargin;
 use ruqoku_core::theme::{BuiltIn, Color, Colors};
 use ruqoku_editor::HeadNote;
-use ruqoku_editor::colors::hsla;
 
 use super::*;
 
@@ -41,10 +37,6 @@ fn marks_only(cx: &mut TestAppContext, on: bool) {
     settings(cx, |s| s.head_notes.margin = Some(if on { HeadMargin::Marks } else { HeadMargin::Full }));
 }
 
-fn boxed(mode: WritingMode, b: Bounds<Pixels>) -> LineBox {
-    LineBox::new(mode, (b.left().as_f32(), b.top().as_f32(), b.right().as_f32(), b.bottom().as_f32()))
-}
-
 impl Ed {
     fn notes(&self, cx: &mut TestAppContext) -> Vec<HeadNote> {
         self.with(cx, frame);
@@ -58,25 +50,13 @@ impl Ed {
         color: impl Fn(&Colors) -> Color,
         pick: impl Fn(f32, f32) -> bool,
     ) -> Vec<LineBox> {
-        self.with(cx, |w, cx| {
-            frame(w, cx);
-            let k = w.scale_factor();
-            let color = hsla(color(cx.global::<EditorConfig>().colors()));
-            let quads = w.painted_quads();
-            let filled = quads.iter().filter(|q| q.background.as_solid() == Some(color));
-            let boxes = filled.map(|q| {
-                let (left, top) = (q.bounds.origin.x.0 / k, q.bounds.origin.y.0 / k);
-                let (width, height) = (q.bounds.size.width.0 / k, q.bounds.size.height.0 / k);
-                LineBox::new(mode, (left, top, left + width, top + height))
-            });
-            // The framework paints a rounded shape as strips that all carry its bounds.
-            boxes.filter(|b| pick(b.i1 - b.i0, b.b1 - b.b0)).fold(Vec::new(), |mut kept, b| {
-                if !kept.contains(&b) {
-                    kept.push(b);
-                }
-                kept
-            })
-        })
+        let mut kept = Vec::new();
+        for b in super::page::painted(self, cx, mode, color) {
+            if pick(b.i1 - b.i0, b.b1 - b.b0) && !kept.contains(&b) {
+                kept.push(b);
+            }
+        }
+        kept
     }
 
     fn named(&self, cx: &mut TestAppContext, name: &'static str) -> Option<Bounds<Pixels>> {
@@ -106,11 +86,11 @@ fn a_note_stands_in_the_margin_over_the_ruled_line_before_its_line(cx: &mut Test
         let notes = ed.notes(cx);
         let [one] = &notes[..] else { panic!("{mode:?}: one note, not {notes:?}") };
         assert_eq!((&one.comments[..], one.folded, one.lines), (std::slice::from_ref(&id), false, (1, 1)), "{mode:?}");
-        let b = boxed(mode, one.bounds);
+        let b = LineBox::new(mode, one.bounds);
         assert!((b.b0 + TAG / 2.0 - rule).abs() <= 1.0, "{mode:?}: {b:?} is over the line at {rule}");
         assert!(near(b.b1 - b.b0, TAG + LINE), "{mode:?}: {b:?}");
         let head = ed.view.read_with(cx, |v, _| v.head()).expect("a margin");
-        let text = boxed(mode, ed.page(cx).text);
+        let text = LineBox::new(mode, ed.page(cx).text);
         match mode {
             WritingMode::Vertical => assert!(near(b.i1, head.foot) && b.i1 + head.zone < text.i0, "{b:?} {text:?}"),
             WritingMode::Horizontal => assert!(near(b.i0, head.foot) && b.i0 - head.zone > text.i1, "{b:?} {text:?}"),
@@ -302,10 +282,10 @@ fn a_note_that_is_cut_short_opens_a_slip_with_all_of_it(cx: &mut TestAppContext)
 
         ed.point(cx, cut.bounds.center(), None);
         let slip = ed.named(cx, "head-slip").unwrap_or_else(|| panic!("{mode:?}: a slip"));
-        let b = boxed(mode, slip);
+        let b = LineBox::new(mode, slip);
         assert!(b.b1 - b.b0 > TAG + (whole - 1) as f32 * LINE, "{mode:?}: room for {whole} lines: {b:?}");
         assert!(slip.contains(&cut.bounds.center()), "{mode:?}: it opens over the note");
-        let past = boxed(mode, cut.bounds).b1 + 6.0;
+        let past = LineBox::new(mode, cut.bounds).b1 + 6.0;
         let on_slip = match mode {
             WritingMode::Vertical => gpui_kit::point(px(-past), slip.center().y),
             WritingMode::Horizontal => gpui_kit::point(slip.center().x, px(past)),
@@ -332,18 +312,10 @@ fn a_pressed_note_opens_where_it_belongs(cx: &mut TestAppContext) {
         marks_only(cx, false);
         let ed = open(cx, std::slice::from_ref(&m), mode);
         ed.view.update(cx, |v, cx| v.set_synopses(vec![Some("雨の日の話".into())], cx));
-        let told = Rc::new(RefCell::new(Vec::new()));
-        let seen = told.clone();
-        let _sub = cx.update(|cx| {
-            cx.subscribe(&ed.view, move |_, ev: &EditorEvent, _| match ev {
-                EditorEvent::NoteOpened { item, comments } => {
-                    seen.borrow_mut().push((item.to_string(), comments.clone()));
-                }
-                EditorEvent::Open(Meant::Link(l)) => {
-                    seen.borrow_mut().push((l.target.doc().to_string(), vec![l.note.clone()]));
-                }
-                _ => {}
-            })
+        let (told, _sub) = ed.events(cx, |ev| match ev {
+            EditorEvent::NoteOpened { item, comments } => Some((item.to_string(), comments.clone())),
+            EditorEvent::Open(Meant::Link(l)) => Some((l.target.doc().to_string(), vec![l.note.clone()])),
+            _ => None,
         });
         let press = |cx: &mut TestAppContext, comments: &[String]| {
             let shown = ed.notes(cx);
@@ -389,10 +361,10 @@ fn notes_scroll_with_their_lines_and_stay_where_they_are(cx: &mut TestAppContext
         let whole = |cx: &mut TestAppContext| -> Vec<(HeadNote, f32)> {
             let (notes, scroll) = (ed.notes(cx), ed.scroll(cx));
             let all = |n: &HeadNote| {
-                let b = boxed(mode, n.bounds);
+                let b = LineBox::new(mode, n.bounds);
                 n.folded || near(b.b1 - b.b0, TAG + n.lines.0 as f32 * LINE)
             };
-            let at = |n: &HeadNote| boxed(mode, n.bounds).b0 + scroll;
+            let at = |n: &HeadNote| LineBox::new(mode, n.bounds).b0 + scroll;
             notes.iter().filter(|n| all(n)).map(|n| (n.clone(), at(n))).collect()
         };
         let mut before = whole(cx);
@@ -423,9 +395,9 @@ fn a_note_half_out_of_view_shows_whole_lines(cx: &mut TestAppContext) {
         let mut parts = 0;
         for _ in 0..30 {
             ed.wheel(cx, 31.0);
-            let text = boxed(mode, ed.page(cx).text);
+            let text = LineBox::new(mode, ed.page(cx).text);
             for n in ed.notes(cx).iter().filter(|n| !n.folded) {
-                let b = boxed(mode, n.bounds);
+                let b = LineBox::new(mode, n.bounds);
                 assert!(b.b0 >= text.b0 - 1.0 && b.b1 <= text.b1 + 1.0, "{mode:?}: {b:?} in {text:?}");
                 let across = b.b1 - b.b0;
                 let whole = |size: f32| near(size, (size / LINE).round().max(1.0) * LINE);
@@ -449,7 +421,7 @@ fn each_document_has_its_synopsis_at_its_head(cx: &mut TestAppContext) {
         let notes = ed.notes(cx);
         let whose: Vec<(usize, usize)> = notes.iter().map(|n| (n.src, n.comments.len())).collect();
         assert_eq!(whose, [(0, 0), (1, 0)], "{mode:?}");
-        let (first, second) = (boxed(mode, notes[0].bounds), boxed(mode, notes[1].bounds));
+        let (first, second) = (LineBox::new(mode, notes[0].bounds), LineBox::new(mode, notes[1].bounds));
         assert!(first.b1 < second.b0 && second.b0 > last.mid(), "{mode:?}: {first:?} {second:?} {last:?}");
     }
 }

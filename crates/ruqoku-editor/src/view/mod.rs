@@ -27,25 +27,25 @@ pub use names::{NameAt, NameLine, NameMark};
 pub use page::{Head, HeadMode};
 pub use pos::{DocPos, ViewSelection};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, FontId,
+    AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
     HoverListenerMode, IntoElement, KeyContext, MouseButton, Pixels, Point, Render, Role, SharedString, Subscription,
     Window, div, prelude::*,
 };
 
 use ruqoku_core::assists;
-use ruqoku_core::buffer::Delta;
+use ruqoku_core::buffer::{Delta, TextLock};
 use ruqoku_core::doc::{Document, ExplicitMark, Mark, Pos};
 use ruqoku_core::history::Selection;
 use ruqoku_core::names::NameIndex;
 use ruqoku_core::project::WritingMode;
-use ruqoku_text::{Affinity, FaceId};
+use ruqoku_text::Affinity;
 
 use crate::actions::*;
 use crate::backdrop::{self, EditorPaper};
@@ -169,17 +169,19 @@ pub struct EditorView {
     layout_key: u64,
     ahead: ahead::Ahead,
     geom: Option<Rc<Geom>>,
-    fonts_cache: (usize, Rc<HashMap<FaceId, FontId>>),
     blink_on: bool,
     is_focused: bool,
     last_input: Instant,
     selecting: Option<(Granularity, Range<DocPos>)>,
+    #[cfg(target_os = "linux")]
+    primary: Option<gpui_kit::Task<()>>,
     ruby: Option<Entity<RubyPopover>>,
     comment: Option<Entity<CommentPopover>>,
     active_comment: Option<String>,
     broken_links: Arc<HashSet<String>>,
     group: Option<(ruqoku_core::history::Group, std::ops::RangeInclusive<usize>)>,
     find: Option<find::Find>,
+    saved_passage: Option<Range<DocPos>>,
     changes: changes::Changes,
     names: Arc<NameIndex>,
     traced: Option<Arc<HashSet<ruqoku_core::project::ItemId>>>,
@@ -187,7 +189,7 @@ pub struct EditorView {
     heads: heads::Heads,
     first_uses: Vec<names::FirstUses>,
     painted_names: Vec<NameMark>,
-    painted_links: Vec<links::LinkMark>,
+    painted_links: Vec<LinkAt>,
     pointed: links::Pointed,
     trace: trace::Trace,
     reading: place::Reading,
@@ -235,6 +237,7 @@ impl EditorView {
             this.blink_on = true;
             cx.notify();
         }));
+        subs.push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
         let mut v = EditorView {
             focus,
             sources: Vec::new(),
@@ -254,17 +257,19 @@ impl EditorView {
             layout_key: 0,
             ahead: Default::default(),
             geom: None,
-            fonts_cache: (0, Rc::new(HashMap::new())),
             blink_on: true,
             is_focused: false,
             last_input: Instant::now() - BLINK,
             selecting: None,
+            #[cfg(target_os = "linux")]
+            primary: None,
             ruby: None,
             comment: None,
             active_comment: None,
             broken_links: Arc::default(),
             group: None,
             find: None,
+            saved_passage: None,
             changes: changes::Changes::default(),
             names: Arc::new(NameIndex::default()),
             first_uses: Vec::new(),
@@ -293,24 +298,39 @@ impl EditorView {
     pub fn set_sources(&mut self, docs: Vec<Entity<DocModel>>, cx: &mut Context<Self>) {
         assert!(!docs.is_empty(), "a view shows at least one document");
         self.composing = None;
+        self.selecting = None;
+        self.goal = None;
         let old: Vec<_> = self.sources.iter().map(|s| s.model.entity_id()).collect();
         let still_at = |p: DocPos| {
             let src = docs.iter().position(|d| d.entity_id() == old[p.src])?;
             Some(DocPos::new(src, p.pos))
         };
-        let remap = |p: DocPos| still_at(p).unwrap_or_default();
-        let sel = ViewSelection::new(remap(self.sel.anchor), remap(self.sel.head));
-        let within = self.find.as_ref().and_then(|f| f.query.within.clone());
-        let within = within.map(|w| remap(w.start)..remap(w.end));
+        let remap = |sel: ViewSelection| {
+            let head = still_at(sel.head);
+            let anchor = still_at(sel.anchor);
+            if let (Some(a), Some(h)) = (anchor, head) {
+                let start = a.src.min(h.src);
+                let ids = &old[sel.start().src..=sel.end().src];
+                if a.src.abs_diff(h.src) + 1 == ids.len()
+                    && docs[start..=a.src.max(h.src)].iter().map(Entity::entity_id).eq(ids.iter().copied())
+                {
+                    return ViewSelection::new(a, h);
+                }
+            }
+            ViewSelection::caret(head.or(anchor).unwrap_or_default())
+        };
+        let sel = remap(self.sel);
+        if let Some(w) = self.find.as_mut().and_then(|f| f.query.within.as_mut()).or(self.saved_passage.as_mut()) {
+            let range = remap(ViewSelection::new(w.start, w.end));
+            *w = range.start()..range.end();
+        }
         self.reading.remap(still_at);
         self.attach(docs, cx);
         self.painted_names.clear();
         self.painted_links.clear();
         self.pointed.forget();
-        let sel = ViewSelection::new(self.clamp(sel.anchor, cx), self.clamp(sel.head, cx));
-        self.sel = sel;
+        self.sel = ViewSelection::new(self.clamp(sel.anchor, cx), self.clamp(sel.head, cx));
         if let Some(f) = &mut self.find {
-            f.query.within = within;
             f.invalidate();
         }
         if self.reading.held().is_none() {
@@ -336,7 +356,7 @@ impl EditorView {
                             this.sync(cx);
                             cx.notify();
                         }
-                        DocEvent::Reset(delta) => {
+                        DocEvent::Reset { delta, .. } => {
                             this.follow(src, delta, cx);
                             this.sync(cx);
                             cx.notify();
@@ -413,10 +433,20 @@ impl EditorView {
 
     /// Whether an edit of `src` is refused; a locked document says why.
     fn refuses_edit(&mut self, src: usize, cx: &mut Context<Self>) -> bool {
-        if self.sources[src].model.read(cx).buffer().is_locked() {
-            self.hint("doc.locked_hint", cx);
+        let doc = self.source(src).read(cx);
+        match doc.buffer().lock() {
+            Some(TextLock::Manual) if self.sources.len() > 1 && !doc.title().is_empty() => {
+                cx.emit(EditorEvent::Hint(cx.t_args("doc.locked_named", &[("title", doc.title())])));
+            }
+            Some(TextLock::Manual) => self.hint("doc.locked_hint", cx),
+            Some(TextLock::Trash) => self.hint("tree.error.in_trash", cx),
+            None => return !doc.buffer().is_editable(),
         }
-        self.read_only(src, cx)
+        true
+    }
+
+    fn refuses_selection(&mut self, sel: ViewSelection, cx: &mut Context<Self>) -> bool {
+        (sel.start().src..=sel.end().src).any(|src| self.refuses_edit(src, cx))
     }
 
     fn follow(&mut self, src: usize, delta: &Delta, cx: &App) {
@@ -427,7 +457,7 @@ impl EditorView {
         let continues = delta.from == *mapped;
         *mapped = delta.to;
         if continues {
-            delta.map_all(self.positions_in(src), false);
+            delta.map_all(self.positions_in(src));
             if let Some(find) = &mut self.find {
                 find.edited(src, delta);
             }
@@ -447,7 +477,7 @@ impl EditorView {
 
     fn positions_in(&mut self, src: usize) -> impl Iterator<Item = &mut Pos> {
         let replaces = self.composing.as_mut().and_then(|c| c.replaces.as_mut());
-        let within = self.find.as_mut().and_then(|f| f.query.within.as_mut());
+        let within = self.find.as_mut().and_then(|f| f.query.within.as_mut()).or(self.saved_passage.as_mut());
         [&mut self.sel.anchor, &mut self.sel.head]
             .into_iter()
             .chain(replaces.into_iter().flat_map(|r| [&mut r.anchor, &mut r.head]))
@@ -459,9 +489,6 @@ impl EditorView {
     }
 
     fn sync_source_delta(&mut self, src: usize, delta: &Delta, cx: &App) {
-        if src >= self.sources.len() {
-            return;
-        }
         let version = self.sources[src].model.read(cx).buffer().version();
         if self.sources[src].version != delta.from || version != delta.to {
             return;
@@ -470,9 +497,8 @@ impl EditorView {
         self.restore_comp_rows();
         for ch in delta.changes() {
             let anchor = self.anchor_row();
-            if let Some(s) = self.rows.sync_range(src, ch.start, ch.old.len(), &ch.new) {
-                self.after_splice(src, s, anchor);
-            }
+            let s = self.rows.sync_range(src, ch.start, ch.old.len(), &ch.new);
+            self.after_splice(src, s, anchor);
         }
         if self.composing.as_ref().is_some_and(|c| c.src == src) {
             self.composing = None;
@@ -547,10 +573,6 @@ impl EditorView {
         self.sel
     }
 
-    pub fn active_comment(&self) -> Option<&str> {
-        self.active_comment.as_deref()
-    }
-
     pub fn set_active_comment(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.active_comment != id {
             self.active_comment = id;
@@ -573,24 +595,29 @@ impl EditorView {
         self.pointed.forget();
     }
 
-    /// The links drawn as broken, by their notes' ids.
     pub fn broken_links(&self) -> &HashSet<String> {
         &self.broken_links
     }
 
-    /// The first comment covering the caret in the caret's document, if any.
-    pub fn comment_at_caret(&self, cx: &App) -> Option<(ruqoku_core::project::ItemId, String)> {
-        let h = self.sel.head;
-        let m = self.source(h.src).read(cx);
-        let found = m
-            .comments()
-            .iter()
-            .find(|c| c.done() != Some(true) && c.contains_pos(h.pos))
-            .or_else(|| m.comments().iter().find(|c| c.contains_pos(h.pos)))?;
-        Some((m.item().clone(), found.id.clone()))
+    pub fn active_comment(&self) -> Option<&str> {
+        self.active_comment.as_deref()
     }
 
-    /// The inline revision-note popover while it is open.
+    pub fn comment_at_caret(&self, cx: &App) -> Option<String> {
+        let h = self.sel.head;
+        let m = self.source(h.src).read(cx);
+        let comments = m.comments();
+        let selected = self.active_comment().and_then(|id| {
+            comments.iter().find(|c| {
+                c.id == id && self.sel.anchor.src == h.src && self.sel.anchor.pos == c.start && h.pos == c.end
+            })
+        });
+        let found = selected
+            .or_else(|| comments.iter().find(|c| c.done() != Some(true) && c.contains_pos(h.pos)))
+            .or_else(|| comments.iter().find(|c| c.contains_pos(h.pos)))?;
+        Some(found.id.clone())
+    }
+
     pub fn comment_popover(&self) -> Option<&Entity<CommentPopover>> {
         self.comment.as_ref()
     }
@@ -753,7 +780,6 @@ impl EditorView {
         }
     }
 
-    /// Whether typewriter scrolling is on: the look's choice, or the setting's.
     fn typewriter(&self, cx: &App) -> bool {
         match &self.look {
             Some(l) => l.typewriter,
@@ -794,15 +820,7 @@ impl EditorView {
     }
 
     pub fn jump_to(&mut self, p: DocPos, cx: &mut Context<Self>) {
-        let p = self.clamp(p, cx);
-        self.change_selection(ViewSelection::caret(p), Affinity::Downstream, cx);
-        self.autoscroll = Some(By::Host);
-    }
-
-    pub fn caret_anchor(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::Point<gpui_kit::Pixels>> {
-        self.geom.as_ref()?;
-        let p = self.sel.head;
-        Some(self.anchor_for(p, cx))
+        self.set_selection(ViewSelection::caret(p), cx);
     }
 
     fn on_blur(&mut self, cx: &mut Context<Self>) {
@@ -818,6 +836,7 @@ impl EditorView {
     }
 
     fn touch(&mut self, cx: &mut Context<Self>) {
+        self.goal = None;
         self.last_input = Instant::now();
         self.blink_on = true;
         self.autoscroll = Some(By::Writer);
@@ -838,25 +857,48 @@ impl EditorView {
         }
         self.touch(cx);
         #[cfg(target_os = "linux")]
+        {
+            self.primary = (self.selecting.is_none() && !self.sel.is_empty()).then(|| {
+                let selection = self.sel;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                    let _ = this.update(cx, |v, cx| {
+                        if v.sel == selection {
+                            v.write_primary(cx);
+                        }
+                    });
+                })
+            });
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_primary(&self, cx: &mut App) {
         if !self.sel.is_empty() {
-            let frag = self.selected_fragment(cx);
-            cx.write_to_primary(gpui_kit::ClipboardItem::new_string(ruqoku_core::notation::write_fragment(&frag)));
+            let text = ruqoku_core::notation::write_fragment(&self.selected_fragment(cx));
+            cx.write_to_primary(gpui_kit::ClipboardItem::new_string(text));
         }
     }
 
     fn caret_leave(&mut self, src: usize, para: usize, cx: &mut Context<Self>) {
-        if src >= self.sources.len() {
-            return;
-        }
         let m = self.source(src).read(cx);
         if !m.buffer().is_editable() || para >= m.doc().len() {
             return;
         }
         let local = self.sel_in(src).unwrap_or(Selection::caret(Pos::new(para, 0)));
         let caret_stays = (self.sel.head.src, self.sel.head.pos.para) == (src, para);
-        let event = if caret_stays { assists::on_blur } else { assists::on_caret_leave };
-        let plan = event(m.doc(), para, local, m.buffer().assist_state(), &m.config().assist);
+        let siblings =
+            self.sources.iter().enumerate().filter(|&(i, _)| i != src).map(|(_, s)| s.model.read(cx).buffer());
+        let plan = if caret_stays {
+            assists::on_blur(m.buffer(), para, local, siblings)
+        } else {
+            assists::on_caret_leave(m.buffer(), para, local, siblings)
+        };
         self.edit_doc(src, cx, |b| b.run(plan, local));
+    }
+
+    fn marks<A>(mark: ExplicitMark) -> impl Fn(&mut Self, &A, &mut Window, &mut Context<Self>) {
+        move |v, _, _, cx| v.set_mark(Mark::Explicit(mark), cx)
     }
 
     fn hint(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -866,7 +908,7 @@ impl EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.is_focused = self.focus.is_focused(window);
+        self.is_focused = self.focus.is_focused(window) && window.is_window_active();
         let vertical = self.mode == WritingMode::Vertical;
         let mut ctx = KeyContext::default();
         if self.ruby.is_none() && self.comment.is_none() {
@@ -884,8 +926,8 @@ impl Render for EditorView {
             let image = paper.image.clone();
             Some(backdrop::layer(backdrop, move |_, _| image).debug_selector(|| "editor-backdrop".into()))
         });
-        let exposed = if window.is_a11y_active() { self.exposed(cx) } else { None };
-        let mut root = div()
+        let exposed = window.is_a11y_active().then(|| self.exposed(cx));
+        let root = div()
             .id("rq-editor")
             .role(Role::MultilineTextInput)
             .when_some(exposed, |d, e| d.a11y_synthetic_children(move |b| e.push(b)))
@@ -896,35 +938,7 @@ impl Render for EditorView {
             .overflow_hidden()
             .when(self.look.is_none(), |d| d.bg(bg))
             .children(backdrop)
-            .cursor(if vertical { CursorStyle::IBeamCursorForVerticalLayout } else { CursorStyle::IBeam })
-            .on_action(cx.listener(Self::prev_char_a))
-            .on_action(cx.listener(Self::next_char_a))
-            .on_action(cx.listener(Self::sel_prev_char))
-            .on_action(cx.listener(Self::sel_next_char))
-            .on_action(cx.listener(Self::prev_line))
-            .on_action(cx.listener(Self::next_line))
-            .on_action(cx.listener(Self::sel_prev_line))
-            .on_action(cx.listener(Self::sel_next_line))
-            .on_action(cx.listener(Self::prev_word_a))
-            .on_action(cx.listener(Self::next_word_a))
-            .on_action(cx.listener(Self::sel_prev_word))
-            .on_action(cx.listener(Self::sel_next_word))
-            .on_action(cx.listener(Self::prev_para))
-            .on_action(cx.listener(Self::next_para))
-            .on_action(cx.listener(Self::sel_prev_para))
-            .on_action(cx.listener(Self::sel_next_para))
-            .on_action(cx.listener(Self::line_start))
-            .on_action(cx.listener(Self::line_end))
-            .on_action(cx.listener(Self::sel_line_start))
-            .on_action(cx.listener(Self::sel_line_end))
-            .on_action(cx.listener(Self::doc_start))
-            .on_action(cx.listener(Self::doc_end))
-            .on_action(cx.listener(Self::sel_doc_start))
-            .on_action(cx.listener(Self::sel_doc_end))
-            .on_action(cx.listener(Self::page_back))
-            .on_action(cx.listener(Self::page_forward))
-            .on_action(cx.listener(Self::sel_page_back))
-            .on_action(cx.listener(Self::sel_page_forward))
+            .map(|root| Self::on_moves(root, cx))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -943,40 +957,16 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::emphasis))
             .on_action(cx.listener(Self::add_comment_action))
             .on_action(cx.listener(|v, _: &MarkStandard, _, cx| v.set_mark(Mark::Standard, cx)))
-            .on_action(
-                cx.listener(|v, _: &MarkSesameFilled, _, cx| {
-                    v.set_mark(Mark::Explicit(ExplicitMark::SesameFilled), cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|v, _: &MarkSesameOpen, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::SesameOpen), cx)),
-            )
-            .on_action(
-                cx.listener(|v, _: &MarkDotFilled, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::DotFilled), cx)),
-            )
-            .on_action(cx.listener(|v, _: &MarkDotOpen, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::DotOpen), cx)))
-            .on_action(
-                cx.listener(|v, _: &MarkCircleFilled, _, cx| {
-                    v.set_mark(Mark::Explicit(ExplicitMark::CircleFilled), cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|v, _: &MarkCircleOpen, _, cx| v.set_mark(Mark::Explicit(ExplicitMark::CircleOpen), cx)),
-            )
-            .on_action(cx.listener(|v, _: &MarkDoubleCircleFilled, _, cx| {
-                v.set_mark(Mark::Explicit(ExplicitMark::DoubleCircleFilled), cx)
-            }))
-            .on_action(cx.listener(|v, _: &MarkDoubleCircleOpen, _, cx| {
-                v.set_mark(Mark::Explicit(ExplicitMark::DoubleCircleOpen), cx)
-            }))
-            .on_action(cx.listener(|v, _: &MarkTriangleFilled, _, cx| {
-                v.set_mark(Mark::Explicit(ExplicitMark::TriangleFilled), cx)
-            }))
-            .on_action(
-                cx.listener(|v, _: &MarkTriangleOpen, _, cx| {
-                    v.set_mark(Mark::Explicit(ExplicitMark::TriangleOpen), cx)
-                }),
-            )
+            .on_action(cx.listener(Self::marks::<MarkSesameFilled>(ExplicitMark::SesameFilled)))
+            .on_action(cx.listener(Self::marks::<MarkSesameOpen>(ExplicitMark::SesameOpen)))
+            .on_action(cx.listener(Self::marks::<MarkDotFilled>(ExplicitMark::DotFilled)))
+            .on_action(cx.listener(Self::marks::<MarkDotOpen>(ExplicitMark::DotOpen)))
+            .on_action(cx.listener(Self::marks::<MarkCircleFilled>(ExplicitMark::CircleFilled)))
+            .on_action(cx.listener(Self::marks::<MarkCircleOpen>(ExplicitMark::CircleOpen)))
+            .on_action(cx.listener(Self::marks::<MarkDoubleCircleFilled>(ExplicitMark::DoubleCircleFilled)))
+            .on_action(cx.listener(Self::marks::<MarkDoubleCircleOpen>(ExplicitMark::DoubleCircleOpen)))
+            .on_action(cx.listener(Self::marks::<MarkTriangleFilled>(ExplicitMark::TriangleFilled)))
+            .on_action(cx.listener(Self::marks::<MarkTriangleOpen>(ExplicitMark::TriangleOpen)))
             .on_action(cx.listener(Self::quick_fix))
             .on_action(cx.listener(Self::remove_all_period_warnings))
             .on_action(cx.listener(Self::format_indentation))
@@ -1002,14 +992,9 @@ impl Render for EditorView {
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_scroll(cx.listener(Self::on_scroll))
             .on_modifiers_changed(cx.listener(Self::on_modifiers))
-            .child(EditorElement { view: cx.entity() });
-        if let Some(p) = &self.ruby {
-            root = root.child(p.clone());
-        }
-        if let Some(p) = &self.comment {
-            root = root.child(p.clone());
-        }
-        let text = root;
-        div().size_full().relative().child(text).children(self.layers_that_need_the_text_drawn(cx))
+            .child(EditorElement { view: cx.entity() })
+            .children(self.ruby.clone())
+            .children(self.comment.clone());
+        div().size_full().relative().child(root).children(self.layers_that_need_the_text_drawn(cx))
     }
 }

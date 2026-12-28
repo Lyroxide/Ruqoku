@@ -1,12 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Disableable, IconName, Sizable, Size};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Role, SharedString, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 
 use ruqoku_core::i18n;
@@ -16,23 +16,23 @@ use ruqoku_editor::Translate;
 use crate::popup::{DropdownMenu, PopupMenuItem};
 use crate::project::ProjectModel;
 use crate::scale::{self, TypeScale};
-use crate::settings_page::SettingsPage;
+use crate::settings_page::{NameField, SettingsPage, move_buttons, sync_color};
 use crate::theme::{Chrome, chrome, parse_hex, to_hex};
-use crate::widgets::{self, Confirm, IconButton};
 use crate::widgets::Named;
+use crate::widgets::{self, Confirm, IconButton};
 
 const KINDS: [ValueKind; 3] = [ValueKind::Label, ValueKind::Status, ValueKind::Keyword];
 
 struct Row {
-    name: Entity<InputState>,
+    name: NameField,
     color: Option<Entity<ColorPickerState>>,
     _subs: Vec<Subscription>,
 }
 
 pub struct ValueSettings {
-    project: WeakEntity<ProjectModel>,
-    label_title: Entity<InputState>,
-    status_title: Entity<InputState>,
+    project: Entity<ProjectModel>,
+    label_title: NameField,
+    status_title: NameField,
     rows: HashMap<(ValueKind, String), Row>,
     error: Option<(ValueKind, String, &'static str)>,
     _subs: Vec<Subscription>,
@@ -44,12 +44,10 @@ impl ValueSettings {
         let (label, status) = (m.label_title.clone(), m.status_title.clone());
         let label_title = cx.new(|cx| InputState::new(window, cx).default_value(label));
         let status_title = cx.new(|cx| InputState::new(window, cx).default_value(status));
-        let mut subs = vec![
-            cx.observe_in(project, window, |this: &mut Self, _, window, cx| {
-                this.sync_rows(window, cx);
-                cx.notify();
-            }),
-        ];
+        let mut subs = vec![cx.observe_in(project, window, |this: &mut Self, _, window, cx| {
+            this.sync_rows(window, cx);
+            cx.notify();
+        })];
         for (input, kind) in [(&label_title, ValueKind::Label), (&status_title, ValueKind::Status)] {
             subs.push(cx.subscribe_in(input, window, move |this: &mut Self, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
@@ -58,9 +56,9 @@ impl ValueSettings {
             }));
         }
         let mut this = ValueSettings {
-            project: project.downgrade(),
-            label_title,
-            status_title,
+            project: project.clone(),
+            label_title: NameField::new(label_title, cx),
+            status_title: NameField::new(status_title, cx),
             rows: HashMap::new(),
             error: None,
             _subs: subs,
@@ -70,13 +68,13 @@ impl ValueSettings {
     }
 
     pub fn name_field(&self, kind: ValueKind, id: &str) -> Option<Entity<InputState>> {
-        self.rows.get(&(kind, id.to_string())).map(|r| r.name.clone())
+        self.rows.get(&(kind, id.to_string())).map(|r| r.name.input.clone())
     }
 
     pub fn title_field(&self, kind: ValueKind) -> Entity<InputState> {
         match kind {
-            ValueKind::Status => self.status_title.clone(),
-            _ => self.label_title.clone(),
+            ValueKind::Status => self.status_title.input.clone(),
+            _ => self.label_title.input.clone(),
         }
     }
 
@@ -94,26 +92,33 @@ impl ValueSettings {
     }
 
     fn sync_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let m = project.read(cx).project().manifest();
-        let mut live = HashSet::new();
-        let mut missing = Vec::new();
-        for kind in KINDS {
-            for (id, name, color) in m.values(kind) {
-                let key = (kind, id.to_string());
-                if !self.rows.contains_key(&key) {
-                    missing.push((key.clone(), name.to_string(), color.map(str::to_string)));
+        let m = self.project.read(cx).project().manifest();
+        let titles = (m.label_title.clone(), m.status_title.clone());
+        let rows: Vec<_> = KINDS
+            .into_iter()
+            .flat_map(|kind| {
+                m.values(kind)
+                    .into_iter()
+                    .map(move |(id, name, color)| ((kind, id.to_owned()), name.to_owned(), color.map(str::to_owned)))
+            })
+            .collect();
+        self.label_title.follow(&titles.0, window, cx);
+        self.status_title.follow(&titles.1, window, cx);
+        let mut old = std::mem::take(&mut self.rows);
+        for (key, name, color) in rows {
+            let row = if let Some(mut row) = old.remove(&key) {
+                row.name.follow(&name, window, cx);
+                if let Some(picker) = &row.color {
+                    sync_color(picker, color.as_deref(), window, cx);
                 }
-                live.insert(key);
-            }
-        }
-        self.rows.retain(|k, _| live.contains(k));
-        if self.error.as_ref().is_some_and(|(k, id, _)| !live.contains(&(*k, id.clone()))) {
-            self.error = None;
-        }
-        for (key, name, color) in missing {
-            let row = self.make_row(key.0, &key.1, name, color, window, cx);
+                row
+            } else {
+                self.make_row(key.0, &key.1, name, color, window, cx)
+            };
             self.rows.insert(key, row);
+        }
+        if self.error.as_ref().is_some_and(|(k, id, _)| !self.rows.contains_key(&(*k, id.clone()))) {
+            self.error = None;
         }
     }
 
@@ -148,33 +153,26 @@ impl ValueSettings {
             }));
             state
         });
-        Row { name: input, color, _subs: subs }
+        Row { name: NameField::new(input, cx), color, _subs: subs }
     }
 
     fn commit_title(&mut self, kind: ValueKind, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let input = self.title_field(kind);
-        let typed = input.read(cx).value().to_string();
-        let m = project.read(cx).project().manifest();
-        let now = if kind == ValueKind::Status { m.status_title.clone() } else { m.label_title.clone() };
-        if now == typed {
-            return;
-        }
-        let mut title = typed.trim().to_string();
-        if title.is_empty() {
-            title = cx.t(if kind == ValueKind::Status { "field.status" } else { "field.label" });
-        }
-        if title != typed {
-            input.update(cx, |s, cx| s.set_value(title.clone(), window, cx));
-        }
-        if now != title {
-            project.update(cx, |p, cx| {
+        let m = self.project.read(cx).project().manifest();
+        let (field, now, default) = if kind == ValueKind::Status {
+            (&mut self.status_title, m.status_title.clone(), "field.status")
+        } else {
+            (&mut self.label_title, m.label_title.clone(), "field.label")
+        };
+        let _ = field.commit(&now, window, cx, |typed, cx| {
+            let title = if typed.is_empty() { cx.t(default) } else { typed.to_owned() };
+            self.project.update(cx, |p, cx| {
                 p.update_manifest(cx, |m| match kind {
                     ValueKind::Status => m.status_title = title,
                     _ => m.label_title = title,
                 })
             });
-        }
+            Ok(())
+        });
     }
 
     pub fn commit_name(
@@ -185,74 +183,56 @@ impl ValueSettings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(project), Some(row)) = (self.project.upgrade(), self.rows.get(&(kind, id.to_string()))) else {
-            return;
-        };
-        let input = row.name.clone();
-        let raw = input.read(cx).value().to_string();
-        let typed = raw.trim().to_string();
-        let m = project.read(cx).project().manifest();
-        let Some(now) = m.values(kind).into_iter().find(|v| v.0 == id).map(|v| v.1.to_string()) else { return };
-        let other = m.value_named(kind, &typed).filter(|o| *o != id).map(str::to_string);
-        if raw == now || typed == now {
-            return;
-        }
-        match project.update(cx, |p, cx| p.values(cx, |p| p.rename_value(kind, id, &typed))) {
-            Ok(()) => self.clear_error(kind, id),
-            Err(e) => {
-                input.update(cx, |s, cx| s.set_value(now, window, cx));
-                match (e, other) {
-                    (StoreError::NameTaken, Some(into)) if kind == ValueKind::Keyword && offer_merge => {
-                        self.merge(id.to_string(), into, window, cx)
-                    }
-                    (StoreError::EmptyName, _) => {}
-                    (e, _) => self.error = Some((kind, id.to_string(), e.key())),
+        let Some(row) = self.rows.get_mut(&(kind, id.to_owned())) else { return };
+        let m = self.project.read(cx).project().manifest();
+        let Some(now) = m.values(kind).into_iter().find(|v| v.0 == id).map(|v| v.1.to_owned()) else { return };
+        let mut other = None;
+        let result = row.name.commit(&now, window, cx, |typed, cx| {
+            self.project.update(cx, |p, cx| {
+                if kind == ValueKind::Keyword && offer_merge {
+                    other = p.project().manifest().value_named(kind, typed).filter(|o| *o != id).map(str::to_owned);
                 }
-            }
+                p.values(cx, |p| p.rename_value(kind, id, typed))
+            })
+        });
+        match (result, other) {
+            (Ok(()) | Err(StoreError::EmptyName), _) => self.clear_error(kind, id),
+            (Err(StoreError::NameTaken), Some(into)) => self.merge(id.to_owned(), into, window, cx),
+            (Err(e), _) => self.error = Some((kind, id.to_owned(), e.key())),
         }
         cx.notify();
     }
 
     fn recolor(&mut self, kind: ValueKind, id: &str, color: Hsla, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
         let hex = to_hex(color);
-        match project.update(cx, |p, cx| p.values(cx, |p| p.recolor_value(kind, id, &hex))) {
+        match self.project.update(cx, |p, cx| p.values(cx, |p| p.recolor_value(kind, id, &hex))) {
             Ok(()) => self.clear_error(kind, id),
             Err(e) => self.error = Some((kind, id.to_string(), e.key())),
         }
-        cx.notify();
     }
 
-    pub fn add(&mut self, kind: ValueKind, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
-        let project = self.project.upgrade()?;
+    pub fn add(&mut self, kind: ValueKind, window: &mut Window, cx: &mut Context<Self>) -> String {
         let base = cx.t(if kind == ValueKind::Status { "settings.new_status" } else { "settings.new_label" });
-        let id = project.update(cx, |p, cx| {
+        let id = self.project.update(cx, |p, cx| {
             let m = p.project().manifest();
             let (name, color) = (m.fresh_name(kind, &base), m.fresh_color(kind));
             p.values(cx, |p| p.add_value(kind, &name, color))
         });
         self.sync_rows(window, cx);
         if let Some(input) = self.name_field(kind, &id) {
-            input.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.select_all(window, cx);
-            });
+            widgets::focus_all(&input, window, cx);
         }
-        cx.notify();
-        Some(id)
+        id
     }
 
     pub fn shift(&mut self, kind: ValueKind, id: &str, by: isize, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let at = project.read(cx).project().manifest().values(kind).iter().position(|v| v.0 == id);
+        let at = self.project.read(cx).project().manifest().values(kind).iter().position(|v| v.0 == id);
         let Some(to) = at.and_then(|at| at.checked_add_signed(by)) else { return };
-        let _ = project.update(cx, |p, cx| p.values(cx, |p| p.move_value(kind, id, to)));
-        cx.notify();
+        let _ = self.project.update(cx, |p, cx| p.values(cx, |p| p.move_value(kind, id, to)));
     }
 
     pub fn delete(&mut self, kind: ValueKind, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let p = project.read(cx).project();
+        let p = self.project.read(cx).project();
         let users = p.value_usage(kind).get(&id).copied().unwrap_or(0);
         let Some(name) = p.manifest().values(kind).into_iter().find(|v| v.0 == id).map(|v| v.1.to_string()) else {
             return;
@@ -265,26 +245,18 @@ impl ValueSettings {
         let msg = lang.t_args("settings.delete_value", &[("name", &name)]);
         let detail = lang.t_args("settings.delete_detail", &[("n", &i18n::format_int(users))]);
         let confirmed = widgets::confirm(Confirm::Destroy, &msg, Some(&detail), "inspector.delete", window, cx);
-        cx.spawn(async move |this, cx| {
-            if confirmed.await {
-                let _ = this.update(cx, |this: &mut Self, cx| this.remove(kind, &id, cx));
-            }
-        })
-        .detach();
+        widgets::once_confirmed(confirmed, cx, move |this, cx| this.remove(kind, &id, cx));
     }
 
     fn remove(&mut self, kind: ValueKind, id: &str, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        match project.update(cx, |p, cx| p.values(cx, |p| p.remove_value(kind, id))) {
+        match self.project.update(cx, |p, cx| p.values(cx, |p| p.remove_value(kind, id))) {
             Ok(()) => self.clear_error(kind, id),
             Err(e) => self.error = Some((kind, id.to_string(), e.key())),
         }
-        cx.notify();
     }
 
     pub fn merge(&mut self, from: String, into: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.project.upgrade() else { return };
-        let p = project.read(cx).project();
+        let p = self.project.read(cx).project();
         let name = |id: &str| p.manifest().keyword(id).map(|k| k.name.clone());
         let (Some(from_name), Some(into_name)) = (name(&from), name(&into)) else { return };
         let users = p.value_usage(ValueKind::Keyword).get(&from).copied().unwrap_or(0);
@@ -294,18 +266,11 @@ impl ValueSettings {
         let n = i18n::format_int(users);
         let detail = lang.t_args("settings.merge_detail", &[names[0], names[1], ("n", n.as_str())]);
         let confirmed = widgets::confirm(Confirm::Proceed, &msg, Some(&detail), "settings.merge", window, cx);
-        cx.spawn(async move |this, cx| {
-            if confirmed.await {
-                let _ = this.update(cx, |this: &mut Self, cx| {
-                    let Some(project) = this.project.upgrade() else { return };
-                    if let Err(e) = project.update(cx, |p, cx| p.values(cx, |p| p.merge_keywords(&from, &into))) {
-                        this.error = Some((ValueKind::Keyword, from.clone(), e.key()));
-                    }
-                    cx.notify();
-                });
+        widgets::once_confirmed(confirmed, cx, move |this, cx| {
+            if let Err(e) = this.project.update(cx, |p, cx| p.values(cx, |p| p.merge_keywords(&from, &into))) {
+                this.error = Some((ValueKind::Keyword, from.clone(), e.key()));
             }
-        })
-        .detach();
+        });
     }
 
     fn clear_error(&mut self, kind: ValueKind, id: &str) {
@@ -339,7 +304,7 @@ impl ValueSettings {
                     .accessibility_label(lang.t("settings.colour")),
             );
         }
-        let name = SettingsPage::field(&row.name).aria_label(lang.t("settings.value_name"));
+        let name = widgets::input(&row.name.input).aria_label(lang.t("settings.value_name"));
         line = line.child(div().flex_1().min_w_0().child(name));
         if kind == ValueKind::Keyword {
             let n = i18n::format_int(usage.get(id).copied().unwrap_or(0));
@@ -364,28 +329,15 @@ impl ValueSettings {
                     }),
             );
         }
-        // The row's icons a run of their own, at the icon pitch, apart from
-        // the row's wider gaps between its field and its words.
         let mut icons = widgets::icon_run();
         if kind != ValueKind::Keyword {
-            let (up, down) = (id.to_string(), id.to_string());
-            icons = icons
-                .child(
-                    widgets::button(key("up"))
-                        .ghost()
-                        .disabled(index == 0)
-                        .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &up, -1, cx)))
-                        .icon_tip(IconName::ArrowUp, lang.t("settings.move_up")),
-                )
-                .child(
-                    widgets::button(key("down"))
-                        .ghost()
-                        .disabled(index + 1 == values.len())
-                        .on_click(cx.listener(move |this, _, _, cx| this.shift(kind, &down, 1, cx)))
-                        .icon_tip(IconName::ArrowDown, lang.t("settings.move_down")),
-                );
+            let moving = id.to_owned();
+            icons =
+                icons.children(move_buttons([key("up"), key("down")], index, values.len(), cx, move |this, by, cx| {
+                    this.shift(kind, &moving, by, cx);
+                }));
         }
-        let gone = id.to_string();
+        let gone = id.to_owned();
         line = line.child(
             icons.child(
                 widgets::button(key("delete"))
@@ -404,10 +356,9 @@ impl ValueSettings {
             .into_any_element()
     }
 
-    fn render_kind(&self, kind: ValueKind, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_kind(&self, kind: ValueKind, c: &Chrome, cx: &mut Context<Self>) -> AnyElement {
         let lang = cx.lang();
-        let project = self.project.upgrade()?;
-        let p = project.read(cx).project();
+        let p = self.project.read(cx).project();
         let m = p.manifest();
         let usage = if kind == ValueKind::Keyword { p.value_usage(kind) } else { HashMap::new() };
         let values: Vec<(String, String)> =
@@ -415,11 +366,11 @@ impl ValueSettings {
         let title = match kind {
             ValueKind::Label => m.label_title.clone(),
             ValueKind::Status => m.status_title.clone(),
-            ValueKind::Keyword => lang.t("inspector.keywords"),
+            ValueKind::Keyword => lang.t("field.keywords"),
         };
         let mut out = Vec::new();
         if kind != ValueKind::Keyword {
-            let field = SettingsPage::field(&self.title_field(kind)).aria_label(lang.t("settings.field_title"));
+            let field = widgets::input(&self.title_field(kind)).aria_label(lang.t("settings.field_title"));
             let field = div().w(px(SettingsPage::TEXT_W)).child(field);
             out.push(SettingsPage::row("field-title", lang.t("settings.field_title"), field));
         }
@@ -448,7 +399,7 @@ impl ValueSettings {
         }
         let id = SharedString::from(format!("values-{kind:?}"));
         let group = SettingsPage::group(c, Some(title.clone()), out);
-        Some(div().id(id).role(Role::Group).aria_label(title).child(group).into_any_element())
+        div().id(id).role(Role::Group).aria_label(title).child(group).into_any_element()
     }
 }
 
@@ -457,7 +408,7 @@ impl Render for ValueSettings {
         let c = chrome(cx);
         let mut col = div().flex().flex_col().gap(px(26.0));
         for kind in KINDS {
-            col = col.children(self.render_kind(kind, &c, cx));
+            col = col.child(self.render_kind(kind, &c, cx));
         }
         col
     }

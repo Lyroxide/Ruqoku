@@ -6,10 +6,11 @@ use ruqoku_core::buffer::Delta;
 use ruqoku_core::doc::{Document, Paragraph, Pos, SpanKind};
 use ruqoku_core::edit::InsertMode;
 use ruqoku_core::history::{Group, Selection, StepKind};
+use ruqoku_core::project::Reason;
 use ruqoku_core::search::{self, Matcher};
 use ruqoku_text::Affinity;
 
-use super::{DocPos, EditorView, ViewSelection};
+use super::{DocPos, EditorEvent, EditorView, ViewSelection};
 
 #[derive(Clone, Debug)]
 pub struct FindQuery {
@@ -126,12 +127,23 @@ impl FindQuery {
 
 impl EditorView {
     pub fn set_find(&mut self, query: Option<FindQuery>, cx: &mut Context<Self>) {
+        if query.as_ref().is_some_and(|q| q.within.is_some()) {
+            self.saved_passage = None;
+        } else if let Some(passage) = self.find.take().and_then(|f| f.query.within) {
+            self.saved_passage = Some(passage);
+        }
         self.find = query.map(Find::new);
         cx.notify();
     }
 
-    pub fn find_query(&self) -> Option<&FindQuery> {
-        self.find.as_ref().map(|f| &f.query)
+    /// Keep the original selection moving with the document even while the
+    /// option is off, or the search field is empty or invalid.
+    pub fn remember_find_selection(&mut self) {
+        self.saved_passage = (!self.sel.is_empty()).then(|| self.sel.start()..self.sel.end());
+    }
+
+    pub fn find_passage(&self) -> Option<Range<DocPos>> {
+        self.find.as_ref().and_then(|f| f.query.within.clone()).or_else(|| self.saved_passage.clone())
     }
 
     pub(super) fn refresh_find(&mut self, cx: &App) {
@@ -213,24 +225,23 @@ impl EditorView {
             return false;
         }
         let range = m.start.pos..m.end.pos;
-        let with = f.query.matcher.replacement_in(self.doc(src, cx), range.clone(), template);
+        let Some(with) = f.query.matcher.replacement_in(self.doc(src, cx), range.clone(), template) else {
+            return false;
+        };
         let before = self.sel_in(src).unwrap_or(Selection::new(range.start, range.end));
-        let edit = self.edit_doc(src, cx, |b| b.replace(StepKind::Replace, range, &with, InsertMode::Typed, before));
+        let edit = self.edit_doc(src, cx, |b| b.replace(StepKind::Replace, range, &with, InsertMode::Paste, before));
         let Some(e) = edit else { return false };
-        self.sel = ViewSelection::caret(DocPos::new(src, e.inserted_end));
+        self.sel = ViewSelection::caret(DocPos::new(src, e.replaced.inserted_end));
         self.goal = None;
         self.touch(cx);
         true
     }
 
-    /// The documents "Replace all" would change, with how many matches each:
-    /// those with matches outside readings that can be edited.
-    pub fn replaceable(&mut self, cx: &App) -> Vec<(usize, usize)> {
-        let mut per: Vec<(usize, usize)> = Vec::new();
+    fn replaceable(&mut self, cx: &App) -> Vec<(usize, Selection)> {
+        let mut per = Vec::new();
         for m in self.matches(cx).iter().filter(|m| m.ruby.is_none()) {
-            match per.last_mut() {
-                Some((src, n)) if *src == m.start.src => *n += 1,
-                _ => per.push((m.start.src, 1)),
+            if !matches!(per.last(), Some((src, _)) if *src == m.start.src) {
+                per.push((m.start.src, Selection::new(m.start.pos, m.end.pos)));
             }
         }
         per.retain(|&(src, _)| !self.read_only(src, cx));
@@ -255,22 +266,32 @@ impl EditorView {
             self.group = Some((g, first..=last));
         }
         let mut n = 0;
-        for &(src, _) in &per {
+        for (src, first_match) in per {
             let local = within.as_ref().map(|w| self.part_in(w, src, cx));
-            let before = self.sel_in(src).unwrap_or_default();
+            let model = self.source(src).read(cx);
+            let mut next = model.doc().clone();
+            let (changes, count) =
+                search::replace_all(&mut next, &matcher, template, local, model.buffer().assist_state());
+            if changes.is_empty() {
+                continue;
+            }
+            cx.emit(EditorEvent::Snapshot {
+                item: model.item().clone(),
+                before: model.buffer().document_for_save(),
+                reason: Reason::Replace,
+            });
+            let before = self.sel_in(src).unwrap_or(first_match);
             let done = self.edit_doc(src, cx, |b| {
                 b.command(StepKind::Command, before, |d| {
-                    let changes = search::replace_all(d, &matcher, template, local);
-                    let k = changes.len();
+                    *d = next;
                     // Redo restores this selection after applying the edits.
                     // Follow the same changes as the live view, in edit order.
                     let mut after = before;
-                    for change in &changes {
-                        let r = change.replacement();
+                    for r in changes.iter().flat_map(|c| c.replacements()) {
                         after.anchor = r.map(after.anchor, false);
                         after.head = r.map(after.head, false);
                     }
-                    (changes, after, k)
+                    (changes, after, count)
                 })
             });
             n += done.unwrap_or(0);

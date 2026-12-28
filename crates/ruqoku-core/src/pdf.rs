@@ -63,6 +63,7 @@ pub struct Document {
 pub struct Text {
     pub text: String,
     pub pages: Vec<Range<usize>>,
+    pub partial: bool,
 }
 
 /// Positions are fractions of the page, measured from its top left.
@@ -172,19 +173,29 @@ impl Document {
         let cache = InterpreterCache::new();
         let mut text = String::new();
         let mut pages = Vec::with_capacity(self.sizes.len());
+        let mut readable = false;
+        let mut skipped = None;
         for page in self.pdf.pages().iter() {
-            let layer = extract(page, &cache)?;
             if !pages.is_empty() {
                 text.push('\n');
             }
             let start = text.len();
-            if start + layer.text.len() > TEXT_BYTES {
+            match extract(page, &cache) {
+                Ok(layer) => {
+                    readable = true;
+                    text.push_str(&layer.text);
+                }
+                Err(error) => skipped = Some(error),
+            }
+            if text.len() > TEXT_BYTES {
                 return Err(PdfError::TextLimit);
             }
-            text.push_str(&layer.text);
             pages.push(start..text.len());
         }
-        Ok(Text { text, pages })
+        if !readable && let Some(error) = skipped {
+            return Err(error);
+        }
+        Ok(Text { text, pages, partial: skipped.is_some() })
     }
 }
 
@@ -199,7 +210,8 @@ fn extract<'a>(page: &'a Page<'a>, cache: &InterpreterCache<'a>) -> Result<Layer
             page.xref(),
             InterpreterSettings::default(),
         );
-        let mut reader = Reader { bounds, layer: Layer::default(), line: None, actual: None, full: false };
+        let mut reader =
+            Reader { bounds, layer: Layer::default(), line: None, actual: None, filled: None, full: false };
         interpret_page(page, &mut ctx, &mut reader);
         if reader.full { Err(PdfError::TextLimit) } else { Ok(reader.layer) }
     }))
@@ -213,6 +225,7 @@ struct Reader {
     line: Option<(Rect, Rect)>,
     // An ActualText span replaces the enclosed glyphs (e.g. a ligature).
     actual: Option<(usize, String, Option<Rect>)>,
+    filled: Option<usize>,
     full: bool,
 }
 
@@ -272,10 +285,36 @@ impl Reader {
     }
 }
 
+fn actual_text(bytes: &[u8]) -> String {
+    if let Some(bytes) = bytes.strip_prefix(b"\xfe\xff") {
+        return encoding_rs::UTF_16BE.decode_without_bom_handling(bytes).0.into_owned();
+    }
+    if let Some(bytes) = bytes.strip_prefix(b"\xef\xbb\xbf") {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    // Without a byte-order mark, ActualText uses PDFDocEncoding.
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x18..=0x1f => "˘ˇˆ˙˝˛˚˜".chars().nth((b - 0x18) as usize).unwrap(),
+            0x80..=0x9e => "•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž".chars().nth((b - 0x80) as usize).unwrap(),
+            0xa0 => '€',
+            0x7f | 0x9f | 0xad => char::REPLACEMENT_CHARACTER,
+            _ => char::from(b),
+        })
+        .collect()
+}
+
 impl Device<'_> for Reader {
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, mode: &DrawMode) {
-        let mut seen =
-            self.layer.glyphs.len().checked_sub(run.glyphs().len()).filter(|_| matches!(mode, DrawMode::Stroke(_)));
+        // A fill and its stroke share a run, not necessarily one box per glyph.
+        let mut seen = match mode {
+            DrawMode::Stroke(_) => self.filled.take(),
+            _ => {
+                self.filled = matches!(mode, DrawMode::Fill(_)).then_some(self.layer.glyphs.len());
+                None
+            }
+        };
         for glyph in run.glyphs() {
             let width = match &**glyph {
                 Glyph::Outline(g) => g.advance_width(),
@@ -299,10 +338,9 @@ impl Device<'_> for Reader {
                 BfString::Char(c) => &*c.encode_utf8(&mut buf),
                 BfString::String(s) => s.as_str(),
             };
-            // A filled and stroked run is painted twice.
             if let Some(i) = seen {
-                let other = &self.layer.glyphs[i];
-                if self.layer.text[other.range.clone()] == *text
+                if let Some(other) = self.layer.glyphs.get(i)
+                    && self.layer.text[other.range.clone()] == *text
                     && other.left == (rect.x0 / self.bounds.width()) as f32
                     && other.top == (rect.y0 / self.bounds.height()) as f32
                 {
@@ -319,11 +357,7 @@ impl Device<'_> for Reader {
         if let Some((depth, ..)) = &mut self.actual {
             *depth += 1;
         } else if let Some(s) = properties.and_then(|d| d.get::<object::String<'_>>(b"ActualText")) {
-            let text = match s.as_bytes().strip_prefix(b"\xfe\xff") {
-                Some(bytes) => encoding_rs::UTF_16BE.decode_without_bom_handling(bytes).0,
-                None => String::from_utf8_lossy(s.as_bytes()),
-            };
-            self.actual = Some((1, text.into_owned(), None));
+            self.actual = Some((1, actual_text(s.as_bytes()), None));
         }
     }
 
@@ -352,29 +386,33 @@ pub(crate) mod tests {
 
     use super::{Document, MAX_PIXELS, MAX_SIDE, PdfError};
 
-    pub(crate) fn sample() -> Vec<u8> {
+    fn pages<const N: usize>(streams: [(Content, i32); N]) -> Vec<u8> {
         let mut pdf = Pdf::new();
         let tree = Ref::new(2);
         let font = Ref::new(3);
         pdf.catalog(Ref::new(1)).pages(tree);
         pdf.type1_font(font).base_font(Name(b"Helvetica"));
-        pdf.pages(tree).kids([Ref::new(4), Ref::new(5)]).count(2);
-        for i in 0..2 {
-            let stream = Ref::new(6 + i);
-            let mut page = pdf.page(Ref::new(4 + i));
-            page.parent(tree).contents(stream).media_box(Rect::new(0., 0., 200., 300.));
-            if i == 1 {
-                page.rotate(90);
-            }
+        pdf.pages(tree).kids((0..N as i32).map(|i| Ref::new(4 + i * 2))).count(N as i32);
+        for (index, (ops, rotation)) in streams.into_iter().enumerate() {
+            let id = 4 + index as i32 * 2;
+            let stream = Ref::new(id + 1);
+            let mut page = pdf.page(Ref::new(id));
+            page.parent(tree).contents(stream).media_box(Rect::new(0., 0., 200., 300.)).rotate(rotation);
             page.resources().fonts().pair(Name(b"F"), font);
             page.finish();
+            pdf.stream(stream, &ops.finish());
+        }
+        pdf.finish()
+    }
+
+    pub(crate) fn sample() -> Vec<u8> {
+        pages([0, 90].map(|rotation| {
             let mut ops = Content::new();
             ops.begin_text().set_font(Name(b"F"), 16.).next_line(20., 250.).show(Str(b"sea sea "));
             ops.begin_marked_content_with_properties(Name(b"Span")).properties().actual_text(TextStr("海"));
             ops.show(Str(b"x")).end_marked_content().end_text();
-            pdf.stream(stream, &ops.finish());
-        }
-        pdf.finish()
+            (ops, rotation)
+        }))
     }
 
     #[test]
@@ -405,14 +443,6 @@ pub(crate) mod tests {
 
     #[test]
     fn pdf_search_joins_wrapped_lines_but_not_separate_blocks() {
-        let mut pdf = Pdf::new();
-        pdf.catalog(Ref::new(1)).pages(Ref::new(2));
-        pdf.pages(Ref::new(2)).kids([Ref::new(3)]).count(1);
-        pdf.type1_font(Ref::new(4)).base_font(Name(b"Helvetica"));
-        let mut page = pdf.page(Ref::new(3));
-        page.parent(Ref::new(2)).contents(Ref::new(5)).media_box(Rect::new(0., 0., 200., 300.));
-        page.resources().fonts().pair(Name(b"F"), Ref::new(4));
-        page.finish();
         let mut ops = Content::new();
         ops.begin_text().set_font(Name(b"F"), 12.).next_line(20., 270.);
         for line in ["港への取材", "旅行の朝"] {
@@ -425,14 +455,62 @@ pub(crate) mod tests {
             ops.next_line(0., -18.);
         }
         ops.next_line(0., -36.).show(Str(b"ferry to")).next_line(0., -18.).show(Str(b"the port")).end_text();
-        pdf.stream(Ref::new(5), &ops.finish());
-        let doc = Document::open(pdf.finish().into()).unwrap();
+        let doc = Document::open(pages([(ops, 0)]).into()).unwrap();
         let layer = doc.layer(0).unwrap();
         assert_eq!(layer.text, "港への取材旅行の朝\nferry to the port");
         assert_eq!(doc.text().unwrap().text, layer.text);
         let first = &layer.glyphs[5];
         assert_eq!(&layer.text[first.range.clone()], "旅");
         assert!(first.top > layer.glyphs[4].bottom && first.left < layer.glyphs[4].left);
+    }
+
+    #[test]
+    fn unreadable_pages_keep_their_place_in_search_and_copy() {
+        let line = |word: &[u8]| {
+            let mut ops = Content::new();
+            ops.begin_text().set_font(Name(b"F"), 16.).next_line(20., 250.).show(Str(word)).end_text();
+            (ops, 0)
+        };
+        let crowded = || {
+            let mut ops = Content::new();
+            ops.begin_text().set_font(Name(b"F"), 1.).next_line(20., 250.);
+            for _ in 0..=super::PAGE_GLYPHS / 100 {
+                ops.show(Str(&[b'.'; 100])).next_line(0., 0.);
+            }
+            ops.end_text();
+            (ops, 0)
+        };
+        let doc = Document::open(pages([line(b"port"), crowded(), line(b"morning")]).into()).unwrap();
+        let text = doc.text().unwrap();
+        assert!(text.partial);
+        assert_eq!(text.text, "port\n\nmorning");
+        assert_eq!(text.pages, [0..4, 5..5, 6..13]);
+        let doc = Document::open(pages([crowded()]).into()).unwrap();
+        assert_eq!(doc.text().err(), Some(PdfError::TextLimit));
+    }
+
+    #[test]
+    fn the_stroke_does_not_double_a_clipped_run() {
+        let mut ops = Content::new();
+        ops.begin_text()
+            .set_font(Name(b"F"), 16.)
+            .set_text_rendering_mode(pdf_writer::types::TextRenderingMode::FillStroke);
+        ops.next_line(170., 250.).show(Str(b"harbour")).end_text();
+        let doc = Document::open(pages([(ops, 0)]).into()).unwrap();
+        assert_eq!(doc.layer(0).unwrap().text.matches("ha").count(), 1);
+    }
+
+    #[test]
+    fn replacement_text_uses_pdfdoc_encoding_unless_marked_as_unicode() {
+        let mut ops = Content::new();
+        ops.begin_text().set_font(Name(b"F"), 16.).next_line(20., 250.);
+        for value in [b"caf\xe9 \x84 \xa0".as_slice(), "\u{feff}海".as_bytes(), b"\xd6\x84"] {
+            ops.begin_marked_content_with_properties(Name(b"Span")).properties().pair(Name(b"ActualText"), Str(value));
+            ops.show(Str(b"x")).end_marked_content();
+        }
+        ops.end_text();
+        let doc = Document::open(pages([(ops, 0)]).into()).unwrap();
+        assert_eq!(doc.text().unwrap().text, "café — €海Ö—");
     }
 
     #[test]

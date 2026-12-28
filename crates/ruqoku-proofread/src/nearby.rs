@@ -33,8 +33,7 @@ fn tiled(fragment: &str, pieces: &[Piece]) -> bool {
         if width > fragment.len() / 2 {
             break;
         }
-        if width > 0
-            && fragment.len().is_multiple_of(width)
+        if fragment.len().is_multiple_of(width)
             && p.hidden.is_none()
             && fragment.as_bytes()[width..] == fragment.as_bytes()[..fragment.len() - width]
         {

@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::base::animation::ease_out_cubic;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, IconName, Sizable};
@@ -107,7 +108,7 @@ impl Body {
         let now = cx.background_executor().now();
         if let Some(glide) = self.glide.get() {
             let t = (now - glide.start).as_secs_f32() / GLIDE.as_secs_f32();
-            let at = if t >= 1.0 { glide.to } else { glide.from + (glide.to - glide.from) * (1.0 - (1.0 - t).powi(3)) };
+            let at = if t >= 1.0 { glide.to } else { glide.from + (glide.to - glide.from) * ease_out_cubic(t) };
             self.scroll.set_offset(point(px(0.0), px(at)));
             if t >= 1.0 {
                 self.glide.set(None);
@@ -259,23 +260,6 @@ pub(crate) fn search(field: &Entity<InputState>, window: &Window, cx: &App) -> D
         .child(div().debug_selector(|| "page-search".into()).w_full().occlude().child(input))
 }
 
-fn names(tabs: &[Tab<'_>], window: &Window, cx: &App) -> Vec<f32> {
-    let font = crate::app::interface_font(cx);
-    let text = window.text_system().clone();
-    let width = |name: &str| {
-        let run = gpui_kit::TextRun {
-            len: name.len(),
-            font: font.clone(),
-            color: gpui_kit::black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        text.shape_line(SharedString::from(name.to_string()), scale::LIST, &[run], None).width.as_f32().ceil()
-    };
-    tabs.iter().map(|t| width(&t.name)).collect()
-}
-
 fn band_accent(c: &Chrome) -> Hsla {
     if !c.dark && !c.eink && c.obi_ink.l > 0.9 { c.obi_ink } else { c.accent }
 }
@@ -335,8 +319,8 @@ pub(crate) fn band<V: 'static>(
 ) -> AnyElement {
     let c = chrome(cx);
     let Band { title, tabs, open, searching } = band;
-    let names = names(&tabs, window, cx);
-    let measured: Vec<(f32, Vec<usize>)> = names.iter().copied().zip(tabs.iter().map(Tab::sizes)).collect();
+    let ruler = crate::toolbar::fit::Ruler::new(window, cx);
+    let measured: Vec<_> = tabs.iter().map(|t| (ruler.list(&t.name), t.sizes())).collect();
     let fit = strokes::fit(&measured, window.viewport_size().width.as_f32() - 2.0 * NAME);
     let height = if fit.strokes { BAND } else { BARE };
     let count = tabs.len();

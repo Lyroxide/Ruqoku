@@ -138,10 +138,10 @@ impl Engine {
         old: Arc<ParagraphLayout>,
         mut ahead: usize,
     ) -> ParagraphLayout {
-        let fits = old.trail.decided_up_to.len() == old.lines.len()
-            && old.lines.last().is_some_and(|l| l.end == was.text.len())
-            && (old.pitch, old.size) == (style.pitch, style.size);
-        if !fits || para.text.is_empty() {
+        debug_assert_eq!(old.trail.decided_up_to.len(), old.lines.len());
+        debug_assert_eq!(old.lines.last().map(|l| l.end), Some(was.text.len()));
+        debug_assert_eq!((old.pitch, old.size), (style.pitch, style.size));
+        if para.text.is_empty() {
             return self.layout(para, style);
         }
         let len = para.text.len();
@@ -308,24 +308,11 @@ fn splice(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ruqoku_core::font::FamilyId;
+    use crate::layout::tests::{MODES, style as base};
 
     fn style(e: &Engine, mode: WritingMode, chars: f32) -> Style {
-        Style {
-            mode,
-            chain: e.fonts.chain(&FamilyId::Bundled("noto-serif-jp".into()), None, 400),
-            size: 18.0,
-            pitch: 32.0,
-            letter_spacing: 0.0,
-            line_length: chars * 18.0,
-            strictness: Strictness::Strict,
-            hanging: true,
-            tcy: Tcy::TwoDigits,
-            standard_mark: ExplicitMark::SesameFilled,
-        }
+        Style { size: 18.0, pitch: 32.0, line_length: chars * 18.0, ..base(e, mode, chars) }
     }
-
-    const MODES: [WritingMode; 2] = [WritingMode::Horizontal, WritingMode::Vertical];
 
     struct Dice(u64);
 

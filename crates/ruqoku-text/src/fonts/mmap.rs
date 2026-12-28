@@ -1,52 +1,74 @@
-//! Memory-mapped read-only font files.
-
 use std::fs::File;
 use std::io;
 use std::ops::Deref;
 use std::path::Path;
 
-use memmap2::{Mmap, MmapOptions};
+use memmap2::{Mmap, MmapMut, MmapOptions};
 use read_fonts::FontRef;
 use read_fonts::types::Tag;
 
-/// A font file's bytes, memory-mapped when the file is non-empty and the
-/// filesystem supports mapping, or read into memory as a fallback.
+/// Only the application's bundled fonts may use file-backed storage.
 pub enum MappedFile {
     Mapped(Mmap),
     Owned(Vec<u8>),
 }
 
-impl MappedFile {
-    pub fn open(path: &Path) -> io::Result<Self> {
-        let file = File::open(path)?;
-        let len = file.metadata()?.len();
-        if len == 0 {
-            return Ok(MappedFile::Owned(Vec::new()));
+pub(super) struct BundledAsset(File);
+
+impl BundledAsset {
+    pub(super) fn open(path: &Path) -> Option<Self> {
+        let root = super::assets_dir()?.join("fonts");
+        let relative = path.strip_prefix(root).ok()?;
+        let family = super::BUNDLED.iter().find(|f| relative.parent() == Some(Path::new(f.id)))?;
+        if !family.files.iter().any(|(_, name)| relative.file_name() == Some(name.as_ref()))
+            || path.parent()?.is_symlink()
+            || path.is_symlink()
+        {
+            return None;
         }
-        #[allow(
-            unsafe_code,
-            reason = "font files are memory-mapped rather than eagerly read whole into memory"
-        )]
-        // SAFETY: The file is opened read-only and is only accessed through `&[u8]`
-        // for the lifetime of `MappedFile`. Font files in bundled, imported, and
-        // system font directories are static binary assets.
-        match unsafe { Mmap::map(&file) } {
-            Ok(map) => Ok(MappedFile::Mapped(map)),
-            Err(_) => std::fs::read(path).map(MappedFile::Owned),
-        }
+        File::open(path).ok().map(Self)
     }
 
-    pub(super) fn bundled_with_tables(path: &Path, tables: &[(Tag, Vec<u8>)]) -> Option<Self> {
-        let file = File::open(path).ok()?;
+    fn private_pages(&self) -> Option<MmapMut> {
         #[allow(unsafe_code, reason = "the pages of a font that stay as they are in its file aren't copied")]
-        // SAFETY: As in `open`. What is written goes to private copies of the
-        // pages, never to the file.
-        let Ok(mut map) = (unsafe { MmapOptions::new().map_copy(&file) }) else {
+        // SAFETY: Only immutable files in the application's bundled font list
+        // are mapped. Table edits go to private pages, never to the file.
+        let pages = unsafe { MmapOptions::new().map_copy(&self.0) };
+        pages.ok()
+    }
+
+    pub(super) fn original(&self) -> Option<MappedFile> {
+        self.private_pages()?.make_read_only().ok().map(MappedFile::Mapped)
+    }
+
+    pub(super) fn renamed(&self, name: Vec<u8>) -> Option<MappedFile> {
+        let mut map = self.private_pages()?;
+        replace_tables(&mut map, &[(Tag::new(b"name"), name)])?;
+        Some(MappedFile::Mapped(map.make_read_only().ok()?))
+    }
+}
+
+impl MappedFile {
+    /// A font installer can truncate a file in place during a scan. Even a
+    /// read-only mapping would fault on the next access to a truncated page.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        std::fs::read(path).map(Self::Owned)
+    }
+
+    pub(super) fn bundled_with_tables<const N: usize>(
+        path: &Path,
+        tables: impl FnOnce(&[u8]) -> Option<[(Tag, Vec<u8>); N]>,
+    ) -> Option<Self> {
+        let patch = |font: &mut [u8]| {
+            let tables = tables(font)?;
+            replace_tables(font, &tables)
+        };
+        let Some(mut map) = BundledAsset::open(path).and_then(|file| file.private_pages()) else {
             let mut font = std::fs::read(path).ok()?;
-            replace_tables(&mut font, tables)?;
+            patch(&mut font)?;
             return Some(MappedFile::Owned(font));
         };
-        replace_tables(&mut map, tables)?;
+        patch(&mut map)?;
         Some(MappedFile::Mapped(map.make_read_only().ok()?))
     }
 }
@@ -108,9 +130,31 @@ impl AsRef<[u8]> for MappedFile {
     }
 }
 
+#[test]
+fn external_font_bytes_survive_an_in_place_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("installed.ttf");
+    std::fs::write(&path, b"original").unwrap();
+    let captured = MappedFile::open(&path).unwrap();
+    std::fs::write(path, b"updated").unwrap();
+    assert_eq!(&*captured, b"original");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_of_a_bundled_font_outside_the_application_is_not_mapped() {
+        let dir = tempfile::tempdir().unwrap();
+        let relative = "biz-udgothic/BIZUDGothic-Regular.ttf";
+        let path = dir.path().join(relative);
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::copy(super::super::assets_dir().unwrap().join("fonts").join(relative), &path).unwrap();
+        assert!(BundledAsset::open(&path).is_none());
+        let font = super::super::with_typo_line_metrics(&path).unwrap();
+        assert!(matches!(font, MappedFile::Owned(_)));
+    }
 
     #[test]
     fn tables_are_replaced_where_they_fit_and_the_sums_stay_right() {
@@ -119,7 +163,7 @@ mod tests {
             let path = dir.join(file);
             let before = MappedFile::open(&path).unwrap();
             let (name, long) = (Tag::new(b"name"), before.len());
-            let after = MappedFile::bundled_with_tables(&path, &[(name, b"new table".to_vec())]).unwrap();
+            let after = MappedFile::bundled_with_tables(&path, |_| Some([(name, b"new table".to_vec())])).unwrap();
             let (old, new) = (FontRef::new(&before).unwrap(), FontRef::new(&after).unwrap());
             assert_eq!(new.table_data(name).unwrap().as_bytes(), b"new table");
             assert_eq!(after.len(), long);
@@ -133,8 +177,11 @@ mod tests {
                 }
             }
             assert_eq!(checksum(&after), checksum(&before), "{file}");
-            assert!(MappedFile::bundled_with_tables(&path, &[(name, vec![0; long])]).is_none(), "too long");
-            assert!(MappedFile::bundled_with_tables(&path, &[(Tag::new(b"none"), Vec::new())]).is_none(), "not there");
+            assert!(MappedFile::bundled_with_tables(&path, |_| Some([(name, vec![0; long])])).is_none(), "too long");
+            assert!(
+                MappedFile::bundled_with_tables(&path, |_| Some([(Tag::new(b"none"), Vec::new())])).is_none(),
+                "not there"
+            );
             assert_eq!(*MappedFile::open(&path).unwrap(), *before, "the file is as it was");
         }
     }

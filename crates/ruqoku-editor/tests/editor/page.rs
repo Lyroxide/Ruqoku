@@ -1,6 +1,4 @@
-use std::cell::RefCell;
 use std::collections::HashSet;
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{Capslock, ModifiersChangedEvent, VisualTestContext};
@@ -15,28 +13,23 @@ use ruqoku_editor::{FindQuery, HeadMode, NameLine};
 
 use super::*;
 
-fn painted(ed: &Ed, cx: &mut TestAppContext, mode: WritingMode, color: fn(&Colors) -> Color) -> Vec<LineBox> {
+pub(super) fn painted(
+    ed: &Ed,
+    cx: &mut TestAppContext,
+    mode: WritingMode,
+    color: impl Fn(&Colors) -> Color,
+) -> Vec<LineBox> {
     let mut found: Vec<LineBox> = ed.with(cx, |w, cx| {
         frame(w, cx);
-        let k = w.scale_factor();
         let color = hsla(color(cx.global::<EditorConfig>().colors()));
-        w.painted_quads()
-            .iter()
-            .filter(|q| q.background.as_solid() == Some(color))
-            .map(|q| {
-                let (left, top) = (q.bounds.origin.x.0 / k, q.bounds.origin.y.0 / k);
-                let (width, height) = (q.bounds.size.width.0 / k, q.bounds.size.height.0 / k);
-                LineBox::new(mode, (left, top, left + width, top + height))
-            })
-            .collect()
+        quads(w).filter(|(_, fill)| *fill == Some(color)).map(|(b, _)| LineBox::new(mode, b)).collect()
     });
     found.sort_by(|a, b| (a.b0, a.i0).partial_cmp(&(b.b0, b.i0)).unwrap());
     found
 }
 
 fn text_box(ed: &Ed, cx: &mut TestAppContext, mode: WritingMode) -> LineBox {
-    let b = ed.page(cx).text;
-    LineBox::new(mode, (b.left().as_f32(), b.top().as_f32(), b.right().as_f32(), b.bottom().as_f32()))
+    LineBox::new(mode, ed.page(cx).text)
 }
 
 fn whole(v: f32) -> bool {
@@ -60,7 +53,7 @@ fn numbered(cx: &mut TestAppContext, lines: usize) -> Entity<DocModel> {
     model(cx, &body.join("\n"), plain_assists())
 }
 
-fn without_notes(cx: &mut TestAppContext) {
+pub(super) fn without_notes(cx: &mut TestAppContext) {
     settings(cx, |s| {
         let notes = &mut s.head_notes;
         (notes.revisions, notes.foreshadowing, notes.links) = (false, false, false);
@@ -132,11 +125,7 @@ fn a_ruled_line_breaks_off_beside_a_reading_it_would_touch(cx: &mut TestAppConte
     setup(cx);
     let m = model(cx, "前\n｜漢字《かんじ》の話", plain_assists());
     for (spacing, pieces) in [(2.2, 1), (2.0, 2), (1.7, 2)] {
-        settings(cx, |s| {
-            for mode in MODES {
-                s.appearance_mut(mode).line_spacing = spacing;
-            }
-        });
+        both_modes(cx, |a| a.line_spacing = spacing);
         for mode in MODES {
             let ed = open(cx, std::slice::from_ref(&m), mode);
             let (above, below) = (ed.caret_box(cx, mode, 0, 0), ed.caret_box(cx, mode, 1, 0));
@@ -148,6 +137,23 @@ fn a_ruled_line_breaks_off_beside_a_reading_it_would_touch(cx: &mut TestAppConte
                 assert!(after.i0 - before.i1 >= reading, "{mode:?} at {spacing}: clear of the reading: {between:?}");
             }
         }
+    }
+}
+
+#[gpui::test]
+fn composing_over_a_reading_does_not_cut_a_gap_in_the_next_paragraphs_rule(cx: &mut TestAppContext) {
+    setup(cx);
+    let m = model(cx, "彼は歩いた。\n｜吾輩《わがはい》は猫である。\n名前はまだ無い。", plain_assists());
+    for mode in MODES {
+        settings(cx, |s| s.appearance_mut(mode).line_spacing = 1.8);
+        let ed = open(cx, std::slice::from_ref(&m), mode);
+        ed.select(cx, (0, 0, 0), (0, 1, "吾輩は猫である。".len()));
+        let split = |cx: &mut TestAppContext| {
+            painted(&ed, cx, mode, |c| c.rule).windows(2).any(|pair| near(pair[0].b0, pair[1].b0))
+        };
+        assert!(split(cx));
+        ed.ime(cx, |i, cx| i.compose_text("あ", None, cx));
+        assert!(!split(cx), "{mode:?}");
     }
 }
 
@@ -281,13 +287,13 @@ fn close_lines_show_the_readings_of_the_first_one_and_none_of_the_next(cx: &mut 
     setup(cx);
     let m = model(cx, &["｜漢字《かんじ》"; 120].join("\n"), plain_assists());
     for spacing in [1.6, 1.8, 2.0, 2.2] {
-        settings(cx, |s| {
-            for mode in MODES {
-                s.appearance_mut(mode).line_spacing = spacing;
-            }
-        });
+        both_modes(cx, |a| a.line_spacing = spacing);
         for mode in MODES {
             let ed = open(cx, std::slice::from_ref(&m), mode);
+            let page = ed.page(cx);
+            let first = if mode == WritingMode::Vertical { -page.first_line } else { page.first_line };
+            let rule = painted(&ed, cx, mode, |c| c.rule)[0];
+            assert!(whole((rule.b1 - first) / page.pitch), "{mode:?} at {spacing}: {rule:?} {page:?}");
             let whole = |para| Mark { para, extent: Extent::Paragraph, kind: MarkKind::Deleted, change: para };
             ed.mark_changes(cx, (0..120).map(whole).collect(), None);
             ed.wheel(cx, 1100.0);
@@ -318,7 +324,6 @@ fn the_page_comes_to_rest_at_once_where_nothing_should_move(cx: &mut TestAppCont
         rest(&ed, cx);
         assert!(whole(ed.scroll(cx) / ed.page(cx).pitch));
     }
-    cx.update(|cx| cx.set_reduce_motion(false));
 }
 
 #[gpui::test]
@@ -393,8 +398,8 @@ fn there_is_a_margin_only_for_notes_to_show(cx: &mut TestAppContext) {
         let margin = ed.view.read_with(cx, |v, _| v.head()).expect("a margin");
         let text = ed.page(cx).text;
         match mode {
-            WritingMode::Horizontal => assert!(text.right().as_f32() < SIZE.0 - margin.size, "{margin:?}"),
-            WritingMode::Vertical => assert!(text.top().as_f32() > margin.size, "{margin:?}"),
+            WritingMode::Horizontal => assert!(text.right().as_f32() < margin.foot - margin.zone, "{margin:?}"),
+            WritingMode::Vertical => assert!(text.top().as_f32() > margin.foot + margin.zone, "{margin:?}"),
         }
         settings(cx, |s| s.head_notes.foreshadowing = false);
         assert_eq!(head(&ed, cx), Some(HeadMode::None), "{mode:?}: nor for a kind that isn't shown");
@@ -501,13 +506,10 @@ fn kinds_of_note_are_told_apart_without_colour(cx: &mut TestAppContext) {
         let (flat, _) = ed.on_words(cx, mode);
         assert_eq!(flat.len(), 1, "{mode:?}: a revision is on flat grey");
         let (hatched, dots) = ed.with(cx, |w, _| {
-            let k = w.scale_factor();
-            let quads = w.painted_quads();
-            let small = |v: f32| v / k <= 2.0;
-            (
-                quads.iter().filter(|q| q.background.as_solid().is_none()).count(),
-                quads.iter().filter(|q| small(q.bounds.size.width.0) && small(q.bounds.size.height.0)).count(),
-            )
+            quads(w).fold((0, 0), |(hatched, dots), (b, fill)| {
+                let small = b.size.width <= px(2.0) && b.size.height <= px(2.0);
+                (hatched + usize::from(fill.is_none()), dots + usize::from(small))
+            })
         });
         assert_eq!(hatched, 1, "{mode:?}: foreshadowing is hatched");
         assert!(dots > 20, "{mode:?}: a link is dotted, with {dots} dots");
@@ -522,12 +524,16 @@ fn the_caret_stands_a_little_past_its_line_on_both_sides(cx: &mut TestAppContext
         for thick in [1.0, 2.0, 4.0] {
             settings(cx, |s| s.caret_width = thick);
             let ed = open(cx, std::slice::from_ref(&m), mode);
+            ed.activate(cx);
             let line = ed.caret_box(cx, mode, 0, 3);
             let carets = painted(&ed, cx, mode, |c| c.accent);
             let [caret] = carets[..] else { panic!("{mode:?}: one caret, not {carets:?}") };
             let (middle, tall) = ((caret.i0 + caret.i1) / 2.0, caret.b1 - caret.b0);
             assert!(near(caret.i1 - caret.i0, thick) && near(middle, line.i0), "{caret:?} {line:?}");
             assert!((tall - 1.3 * size).abs() <= 0.5 && near(caret.mid(), line.mid()), "{caret:?} {line:?}");
+            gpui_kit::VisualTestContext::from_window(ed.window, cx).deactivate_window();
+            ed.with(cx, frame);
+            assert!(painted(&ed, cx, mode, |c| c.accent).is_empty());
         }
     }
 }
@@ -583,14 +589,9 @@ fn holding_the_modifier_over_a_name_traces_it(cx: &mut TestAppContext) {
     for mode in MODES {
         let ed = open(cx, std::slice::from_ref(&m), mode);
         ed.set_names(cx, c.index());
-        let traced = Rc::new(RefCell::new(Vec::new()));
-        let seen = traced.clone();
-        let _sub = cx.update(|cx| {
-            cx.subscribe(&ed.view, move |_, ev: &EditorEvent, _| {
-                if let EditorEvent::Traced(name) = ev {
-                    seen.borrow_mut().push(name.as_ref().map(|n| n.pages()));
-                }
-            })
+        let (traced, _sub) = ed.events(cx, |ev| match ev {
+            EditorEvent::Traced(name) => Some(name.as_ref().map(|n| n.pages())),
+            _ => None,
         });
         let hold = |cx: &mut TestAppContext, modifiers: Modifiers| {
             ed.with(cx, |w, cx| {
@@ -646,20 +647,11 @@ fn a_traced_name_is_let_go_with_the_keys(cx: &mut TestAppContext) {
     let ed = open(cx, &[m], WritingMode::Vertical);
     ed.set_names(cx, c.index());
     // Only the active window hears that the focus went elsewhere.
-    ed.with(cx, |w, cx| {
-        w.activate_window();
-        frame(w, cx);
-    });
-    cx.run_until_parked();
+    ed.activate(cx);
     ed.with(cx, frame);
-    let traced = Rc::new(RefCell::new(Vec::new()));
-    let seen = traced.clone();
-    let _sub = cx.update(|cx| {
-        cx.subscribe(&ed.view, move |_, ev: &EditorEvent, _| {
-            if let EditorEvent::Traced(name) = ev {
-                seen.borrow_mut().push(name.is_some());
-            }
-        })
+    let (traced, _sub) = ed.events(cx, |ev| match ev {
+        EditorEvent::Traced(name) => Some(name.is_some()),
+        _ => None,
     });
     let name = ed.text_bounds(cx, 6..9).center();
     ed.point(cx, name, None);
@@ -810,11 +802,7 @@ fn the_same_words_stay_in_view_however_they_are_set(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_caret_at_the_end_of_a_wrapped_line_stays_in_view_in_larger_type(cx: &mut TestAppContext) {
     setup(cx);
-    settings(cx, |s| {
-        for mode in MODES {
-            s.appearance_mut(mode).line_length = 10;
-        }
-    });
+    ten_per_line(cx);
     let m = model(cx, &"あ".repeat(600), plain_assists());
     for mode in MODES {
         let ed = open(cx, std::slice::from_ref(&m), mode);
@@ -824,7 +812,7 @@ fn a_caret_at_the_end_of_a_wrapped_line_stays_in_view_in_larger_type(cx: &mut Te
         let before_the_caret = |cx: &mut TestAppContext| {
             let page = ed.page(cx);
             let c = page.caret.expect("the caret in view");
-            let c = LineBox::new(mode, (c.left().as_f32(), c.top().as_f32(), c.right().as_f32(), c.bottom().as_f32()));
+            let c = LineBox::new(mode, c);
             ((c.mid() - text_box(&ed, cx, mode).b0) / page.pitch).floor()
         };
         let (lines, pitch) = (before_the_caret(cx), ed.page(cx).pitch);
@@ -842,12 +830,7 @@ fn a_caret_at_the_end_of_a_wrapped_line_stays_in_view_in_larger_type(cx: &mut Te
 #[gpui::test]
 fn the_caret_stays_in_view_after_a_stop_that_ends_a_full_line(cx: &mut TestAppContext) {
     setup(cx);
-    settings(cx, |s| {
-        for mode in MODES {
-            let a = s.appearance_mut(mode);
-            (a.size, a.letter_spacing) = (20.0, 0.0);
-        }
-    });
+    both_modes(cx, |a| (a.size, a.letter_spacing) = (20.0, 0.0));
     let lines: Vec<String> = (1..=30).map(|n| "あ".repeat(n) + "。").collect();
     let m = model(cx, &lines.join("\n"), plain_assists());
     for mode in MODES {
@@ -867,7 +850,7 @@ fn the_caret_stays_in_view_after_a_stop_that_ends_a_full_line(cx: &mut TestAppCo
             ed.view.update(cx, |v, cx| v.jump_to(at(full - 1, end), cx));
             ed.with(cx, frame);
             let c = ed.page(cx).caret.expect("the caret's line in view");
-            let c = LineBox::new(mode, (c.left().as_f32(), c.top().as_f32(), c.right().as_f32(), c.bottom().as_f32()));
+            let c = LineBox::new(mode, c);
             assert!(c.i0 >= 0.0 && c.i1 <= len, "{mode:?} at {zoom}: {c:?} in {len}");
             assert!(zoom > 1.0 || c.i0 > line.i1, "{mode:?} in {len}: type of the usual size has room to hang");
         }
@@ -928,7 +911,7 @@ fn the_host_is_told_what_is_in_view_and_can_show_another_place(cx: &mut TestAppC
         let seen = ed.view.read_with(cx, |v, _| v.visible_text());
         assert_eq!(seen, Some((at(0, 0), at(lines - 1, "000行目".len()))), "{mode:?}");
         assert_eq!(page.mode, mode);
-        assert!(page.caret.is_some_and(|c| text_holds(&page, c)), "{mode:?}: {page:?}");
+        assert!(page.caret.is_some_and(|c| page.text.contains(&c.center())), "{mode:?}: {page:?}");
 
         ed.view.update(cx, |v, cx| v.reveal(at(70, 0), cx));
         rest(&ed, cx);
@@ -942,8 +925,4 @@ fn the_host_is_told_what_is_in_view_and_can_show_another_place(cx: &mut TestAppC
         let seen = paras_in_view(&ed, cx);
         assert!((seen.start() + seen.end()).div_ceil(2).abs_diff(75) <= 1, "{mode:?}: {seen:?}");
     }
-}
-
-fn text_holds(page: &PageBox, caret: Bounds<Pixels>) -> bool {
-    page.text.contains(&caret.center())
 }

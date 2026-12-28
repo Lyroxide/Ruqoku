@@ -15,7 +15,7 @@ use super::{Pane, PaneEvent};
 use crate::fonts_ui;
 use crate::popup::{PopupMenu, PopupMenuItem};
 use crate::scale::{self, TypeScale};
-use crate::settings_page::{save_settings, update_settings};
+use crate::settings_page::{change_and_refresh_menus, save_settings, update_settings};
 use crate::theme::{Chrome, chrome};
 use crate::toolbar::dropdown;
 use crate::toolbar::fit::{GiveWayOrder, Part, Ruler};
@@ -25,10 +25,10 @@ const PANEL: f32 = 348.0;
 const INSET: (f32, f32) = (12.0, 10.0);
 
 const NOTES: [(&str, &str, fn(&mut HeadNotes) -> &mut bool); 4] = [
-    ("head-notes-synopsis", "head_notes.synopsis", |n| &mut n.synopsis),
-    ("head-notes-revisions", "head_notes.revisions", |n| &mut n.revisions),
-    ("head-notes-foreshadowing", "head_notes.foreshadowing", |n| &mut n.foreshadowing),
-    ("head-notes-links", "head_notes.links", |n| &mut n.links),
+    ("head-notes-synopsis", "inspector.synopsis", |n| &mut n.synopsis),
+    ("head-notes-revisions", "inspector.kind_revision", |n| &mut n.revisions),
+    ("head-notes-foreshadowing", "inspector.kind_foreshadowing", |n| &mut n.foreshadowing),
+    ("head-notes-links", "inspector.kind_links", |n| &mut n.links),
 ];
 
 #[derive(Clone, Copy)]
@@ -111,20 +111,15 @@ impl Measure {
             Measure::Size => format!("{} px", a.size),
             Measure::LineSpacing => format!("{:.2}", a.line_spacing),
             Measure::LetterSpacing => format!("{:.2}", a.letter_spacing),
-            Measure::LineLength => lang.t_args("settings.chars_n", &[("n", &a.line_length.to_string())]),
+            Measure::LineLength => lang.t_args("unit.chars", &[("n", &a.line_length.to_string())]),
         }
     }
 }
 
 fn cut_short(room: f32, a: &ModeAppearance, zoom: f32) -> Option<u32> {
-    let pitch = a.size * zoom * (1.0 + a.letter_spacing);
+    let pitch = (a.size * zoom).round().max(4.0) * (1.0 + a.letter_spacing);
     let fits = (room / pitch).round();
     (fits >= 1.0 && fits < a.line_length as f32).then_some(fits as u32)
-}
-
-fn change_and_refresh_menus(cx: &mut App, f: impl FnOnce(&mut AppSettings)) {
-    update_settings(cx, f);
-    crate::menus::install(cx);
 }
 
 impl Pane {
@@ -186,15 +181,14 @@ impl Pane {
             rows.child(dropdown::rule(cx)).child(dropdown::choices(lang.t("head_notes.margin"), margins.ok(), cx))
         });
         Part::new(ruler.drop(&name, false), panel).or_rows(GiveWayOrder::Tool, move |menu, window, cx| {
-            let pane = folded.clone();
-            menu.submenu(name.clone(), window, cx, move |menu, _, cx| head_notes_rows(&pane, menu, cx))
+            menu.submenu(name.clone(), window, cx, |menu, _, cx| head_notes_rows(&folded, menu, cx))
         })
     }
 
     fn type_part(&self, mode: WritingMode, zoom: f32, ruler: &Ruler, lang: Lang, cx: &mut Context<Self>) -> Part {
         let (size, spacing) = {
             let a = cx.global::<EditorConfig>().settings().appearance(mode);
-            (format!("{}", (a.size * zoom).round()), format!("{:.1}", a.line_spacing))
+            (format!("{}", (a.size * zoom).round()), crate::widgets::line_spacing(a.line_spacing))
         };
         let whole = lang.t_args("type_menu.label", &[("size", &size), ("spacing", &spacing)]);
         let short = lang.t_args("type_menu.size", &[("size", &size)]);
@@ -204,19 +198,16 @@ impl Pane {
             let button = dropdown::word("type-menu", name.to_owned())
                 .accessibility_label(format!("{}: {name}", lang.t("type_menu.title")));
             dropdown::panel("type-panel", button, move |window, cx| {
-                let pane = pane.clone();
                 let panel = window.use_keyed_state(("type-panel", mode as usize), cx, |_, cx| {
-                    TypePanel::new(pane, mode, cx)
+                    TypePanel::new(pane.clone(), mode, cx)
                 });
                 div().child(panel)
             })
         };
-        let rows = pane.clone();
         Part::new(ruler.drop(&whole, false), menu(&whole))
             .or(GiveWayOrder::Word, ruler.drop(&short, false), menu(&short))
             .or_rows(GiveWayOrder::Tool, move |popup, window, cx| {
-                let pane = rows.clone();
-                popup.submenu(cx.t("type_menu.title"), window, cx, move |menu, _, cx| type_rows(&pane, menu, cx))
+                popup.submenu(cx.t("type_menu.title"), window, cx, |menu, _, cx| type_rows(&pane, menu, cx))
             })
     }
 
@@ -225,7 +216,7 @@ impl Pane {
         let locked = self.editor().is_some_and(|e| e.read(cx).mode_locked());
         let width = ruler.word(&lang.t("mode.toggle_v")) + ruler.word(&lang.t("mode.toggle_h")) + 4.0 * 12.0 + 5.0;
         let pane = cx.entity().downgrade();
-        Part::new(width, self.mode_button(mode, cx)).or_rows(GiveWayOrder::View, move |menu, _, cx| {
+        Part::new(width, self.mode_button(mode, locked, cx)).or_rows(GiveWayOrder::View, move |menu, _, cx| {
             let mut menu = menu.separator();
             for (m, name) in [(WritingMode::Vertical, "mode.vertical"), (WritingMode::Horizontal, "mode.horizontal")] {
                 menu = menu.item(PopupMenuItem::new(cx.t(name)).checked(m == mode).disabled(locked).on_click(act(
@@ -242,10 +233,9 @@ impl Pane {
         })
     }
 
-    fn mode_button(&self, mode: WritingMode, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn mode_button(&self, mode: WritingMode, locked: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let lang = cx.lang();
-        let tip = lang.t("mode.toggle");
-        let locked = self.editor().is_some_and(|e| e.read(cx).mode_locked());
+        let tip = lang.t("cmd.toggle_writing_mode");
         let mut group = widgets::segment_track(&chrome(cx)).id("pane-mode").role(Role::RadioGroup);
         for (m, id, label, name) in [
             (WritingMode::Vertical, "pane-mode-v", "mode.toggle_v", "mode.vertical"),
@@ -511,5 +501,7 @@ mod tests {
         assert_eq!(cut_short(600.0, &a, 1.0), Some(30));
         assert_eq!(cut_short(600.0, &a, 1.5), Some(20), "fewer when zoomed");
         assert_eq!(cut_short(0.0, &a, 1.0), None, "before the page is laid out");
+        let a = ModeAppearance { size: 18.0, ..a };
+        assert_eq!(cut_short(560.0, &a, 0.8), None, "the page rounds the zoomed size to 14px");
     }
 }

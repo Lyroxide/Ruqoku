@@ -1,10 +1,8 @@
 //! The folder project store and its index, version 2.
 //!
-//! [`Project`] holds the items and the manifest of an open project. Items
-//! change only through tree commands, which write what they change and can be
-//! undone ([`commands`]). Every file of an open project is written through
-//! its [`SaveQueue`] on a background thread, and bodies are
-//! read through a [`BodyFile`], which any thread can read.
+//! [`Project`] holds the items and manifest. The writer's tree commands
+//! can be undone. A background [`SaveQueue`] writes documents and the
+//! index; any thread can read a body through its [`BodyFile`].
 
 pub mod backup;
 mod commands;
@@ -13,7 +11,7 @@ mod discovery;
 mod images;
 mod item;
 mod manifest;
-mod naming;
+pub(crate) mod naming;
 pub(crate) mod originals;
 mod references;
 mod rescan;
@@ -29,7 +27,7 @@ pub use templates::{
 };
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "tests write fixtures and damaged files directly")]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "tests simulate an external editor")]
 mod folder_tests;
@@ -53,6 +51,7 @@ pub use item::{
 pub use manifest::{
     EditorAppearance, KEYWORD_COLORS, Keyword, Label, Manifest, ManifestError, Status, VALUE_COLORS, value_colors,
 };
+pub(crate) use manifest::{ordered_toml, rows};
 pub use references::{NewPdf, NewReference, PageTextCache, PdfSource};
 pub(crate) use references::PageSource;
 pub use rescan::{CommentsReload, Reload, Rescan, Scan, Scanner};
@@ -66,6 +65,7 @@ use crate::collections::{
 };
 use crate::comments::{self, Comment};
 use crate::count;
+use crate::buffer::TextLock;
 use crate::doc::Document;
 use crate::fsx;
 use crate::history::Sequence;
@@ -75,6 +75,7 @@ use crate::journal::{self, Operation, RecoveryOutcome};
 use crate::lock::{self, LockError, ProjectLock};
 use crate::notation;
 use crate::order;
+use crate::recovery::{RecoveredText, Resolution};
 use crate::save_queue::{Content, Fingerprints, Folder, SaveQueue, Version};
 use crate::timestamp::Timestamp;
 use crate::workspace::{SavedLayouts, WorkspaceState};
@@ -170,6 +171,7 @@ pub enum RepairKind {
     /// An operation a crash interrupted was finished. `item` names
     /// the operation.
     OperationCompleted,
+    KeptOutside,
     /// An operation a crash interrupted was rolled back.
     OperationRolledBack,
     /// A record of an interrupted operation could not be read and was set aside.
@@ -190,6 +192,7 @@ impl RepairKind {
             Self::RootParent => "repair.root_parent",
             Self::InvalidUtf8 => "repair.invalid_utf8",
             Self::OperationCompleted => "repair.operation_completed",
+            Self::KeptOutside => "repair.kept_outside",
             Self::OperationRolledBack => "repair.operation_rolled_back",
             Self::OperationUnreadable => "repair.operation_unreadable",
         }
@@ -221,6 +224,8 @@ pub struct Body {
 /// What a text holds once the conflict over it is settled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settled {
+    pub id: ItemId,
+    pub kind: TextKind,
     pub text: Text,
     /// As for [`Body::invalid_utf8`].
     pub invalid_utf8: bool,
@@ -268,7 +273,6 @@ pub struct BodyFile {
 pub(crate) enum BodyData {
     Document(Document),
     Notation { text: String, invalid_utf8: bool },
-    Utf8Bytes(Vec<u8>),
 }
 
 impl BodyData {
@@ -287,7 +291,6 @@ impl BodyData {
         match self {
             Self::Document(doc) => Body { doc, invalid_utf8: false },
             Self::Notation { text, invalid_utf8 } => Body { doc: notation::read_document(&text), invalid_utf8 },
-            Self::Utf8Bytes(bytes) => Self::from_file(bytes).parse(),
         }
     }
 }
@@ -324,10 +327,12 @@ impl BodyFile {
 
     pub(crate) fn contents_for_search(&self) -> Result<BodyData, ReadError> {
         self.contents_noted(|f, path, epoch, read| match read {
-            Read::File(Some((bytes, meta)))
-                if f.seen.seems_unchanged(path, &meta) && std::str::from_utf8(&bytes).is_ok() =>
-            {
-                BodyData::Utf8Bytes(bytes)
+            Read::File(Some((bytes, meta))) if f.seen.seems_unchanged(path, &meta) => {
+                let text = String::from_utf8(bytes);
+                if let Err(e) = &text {
+                    f.seen.look_without_accepting(path, epoch, Some((e.as_bytes(), &meta, false)));
+                }
+                BodyData::from_validated(text)
             }
             read => f.noted(path, epoch, read).0,
         })
@@ -361,7 +366,7 @@ impl BodyFile {
             Read::Pending(content) => {
                 let version = Version::queued(path, epoch, content.clone());
                 let data = match content {
-                    Content::Text { doc, .. } => BodyData::Document(doc),
+                    Content::Text { doc, blank } => BodyData::Document(doc.with_blank_paragraphs(&blank)),
                     c => BodyData::from_file(c.bytes()),
                 };
                 (data, version)
@@ -377,11 +382,6 @@ impl BodyFile {
                 (BodyData::from_validated(text), version)
             }
         }
-    }
-
-    /// The path when this request was made. Reads resolve the current path.
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 }
 
@@ -408,7 +408,7 @@ impl PlainFile {
     /// version it is of.
     pub fn read_version(&self) -> Result<(String, Version), ReadError> {
         let epoch = self.seen.epoch();
-        let read = read_item(&self.dir, &self.path, &self.queue)?;
+        let read = read_item(&self.dir, &self.path, &self.queue).inspect_err(|_| self.seen.invalidate(&self.path))?;
         let version = read.look(&self.path, epoch, &self.seen);
         Ok((import::decode(&read.bytes()).0, version))
     }
@@ -444,13 +444,12 @@ impl CommentsFile {
 
     fn read_list(&self) -> Result<(Vec<Comment>, Version), ReadError> {
         let epoch = self.seen.epoch();
-        let read = read_item(&self.dir, &self.path, &self.queue)
-            .inspect_err(|_| self.seen.note_unreadable(&self.path))?;
-        match comments::from_toml(&String::from_utf8_lossy(&read.bytes())) {
+        let read = read_item(&self.dir, &self.path, &self.queue).inspect_err(|_| self.seen.invalidate(&self.path))?;
+        match comments::from_bytes(&read.bytes()) {
             Ok(list) => Ok((list, read.look(&self.path, epoch, &self.seen))),
             Err(e) => {
-                tracing::warn!(path = %self.path.display(), error = %e, "could not parse comments.toml");
-                self.seen.note_unreadable(&self.path);
+                tracing::warn!(path = %self.path.display(), bytes = ?e.span(), "could not parse comments.toml");
+                self.seen.invalidate(&self.path);
                 Err(ReadError::MalformedComments)
             }
         }
@@ -468,7 +467,7 @@ impl CommentsFile {
 
     /// Whether the file could not be read or parsed when last seen.
     pub fn is_damaged(&self) -> bool {
-        self.seen.unreadable(&self.path)
+        self.seen.unconfirmed(&self.path)
     }
 
     pub fn read_checked(&self) -> Result<Vec<Comment>, ReadError> {
@@ -480,12 +479,52 @@ impl CommentsFile {
     }
 }
 
+/// Both versions shown by Compare. A later click must not give up a
+/// revision the writer has never seen, even if its size and date match.
+pub struct ConflictVersion {
+    held: Content,
+    disk: Option<blake3::Hash>,
+}
+
+impl ConflictVersion {
+    pub fn read(root: &Path, path: &Path, held: Content) -> Result<(Self, [Vec<u8>; 2]), ReadError> {
+        let file = read_item(root, path, &Weak::new())?;
+        let disk = file.disk_hash();
+        let theirs = match file {
+            Read::File(Some((bytes, _))) => bytes,
+            Read::File(None) => Vec::new(),
+            Read::Pending(_) => unreachable!("no queue"),
+        };
+        let mine = held.bytes();
+        Ok((Self { held, disk }, [mine, theirs]))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConflictError {
+    #[error("one of the compared versions changed")]
+    Changed,
+    #[error("the version on disk cannot be loaded")]
+    CannotLoad,
+    #[error("accepting the outside index would discard unsaved files")]
+    WouldLoseFiles,
+    #[error(transparent)]
+    Read(#[from] ReadError),
+}
+
 enum Read {
     Pending(Content),
     File(Option<(Vec<u8>, fs::Metadata)>),
 }
 
 impl Read {
+    fn disk_hash(&self) -> Option<blake3::Hash> {
+        match self {
+            Read::File(Some((bytes, _))) => Some(blake3::hash(bytes)),
+            _ => None,
+        }
+    }
+
     fn bytes(&self) -> std::borrow::Cow<'_, [u8]> {
         match self {
             Read::Pending(Content::Bytes(bytes)) => bytes.as_slice().into(),
@@ -565,6 +604,7 @@ pub struct Project {
     revision: u64,
     sequence: Sequence,
     snapshot_limit: usize,
+    chosen_images: HashSet<PathBuf>,
     files: Arc<storage::Files>,
     missing: storage::Missing,
     live_files: LiveFiles,
@@ -701,14 +741,14 @@ impl Project {
         let root = Self::resolve(path).ok_or(OpenError::NotAProject)?;
         let file = root.join(MANIFEST);
         if fsx::is_redirection(&file) || fsx::is_redirection(&root.join(".ruqoku")) {
-            return Err(storage::invalid("project metadata is a link").into());
+            return Err(ManifestError::InvalidTree(lang.t("open.metadata_link")).into());
         }
         Self::refuse_unreadable_format(&file, lang)?;
         Ok(root)
     }
 
     fn refuse_unreadable_format(manifest: &Path, lang: Lang) -> Result<(), OpenError> {
-        Manifest::from_toml(&fs::read_to_string(manifest)?, lang)?;
+        Manifest::from_toml(&fsx::read_text(manifest)?, lang)?;
         Ok(())
     }
 
@@ -716,7 +756,7 @@ impl Project {
         let root = Self::checked_root(path, lang)?;
         let lock = root.join(".ruqoku/lock");
         if fsx::redirected_in(&root, &lock) {
-            return Err(storage::invalid("project metadata is a link").into());
+            return Err(ManifestError::InvalidTree(lang.t("open.metadata_link")).into());
         }
         let lock = lock::acquire(&lock, force_lock)?;
         fsx::clean_stale_temps(&root, false);
@@ -738,7 +778,7 @@ impl Project {
         let recovered = journal::recover(&root).map_err(OpenError::Recovery)?;
         let file = root.join(MANIFEST);
         if fsx::is_redirection(&file) {
-            return Err(storage::invalid("project metadata is a link").into());
+            return Err(ManifestError::InvalidTree(lang.t("open.metadata_link")).into());
         }
         let (bytes, meta) = fsx::read_with_meta(&file)?;
         let index = storage::parse(&root, &bytes, lang)?;
@@ -747,6 +787,7 @@ impl Project {
         for r in recovered {
             let kind = match r.outcome {
                 RecoveryOutcome::Completed => RepairKind::OperationCompleted,
+                RecoveryOutcome::KeptOutside => RepairKind::KeptOutside,
                 RecoveryOutcome::RolledBack => RepairKind::OperationRolledBack,
                 RecoveryOutcome::Unreadable => RepairKind::OperationUnreadable,
             };
@@ -772,10 +813,11 @@ impl Project {
             revision: 0,
             sequence: Sequence::new(),
             snapshot_limit: 20,
+            chosen_images: HashSet::new(),
             queue: Arc::new(queue),
             _lock: lock,
         };
-        p.repair_structure(lang);
+        p.repair_structure();
         p.rebuild_children();
         p.fill_missing_paths();
         p.publish_files();
@@ -797,16 +839,16 @@ impl Project {
         }
     }
 
-    fn repair_structure(&mut self, lang: Lang) {
+    fn repair_structure(&mut self) {
         let unreadable: Vec<_> = self.items().filter(|it| it.memory_only).map(|it| it.id.clone()).collect();
         for id in unreadable {
-            let parent = self.recovered_folder(lang);
+            let parent = self.recovered_folder();
             self.items.get_mut(&id).unwrap().parent = Some(parent);
             self.repaired(Repair { item: id.to_string(), kind: RepairKind::UnreadableMetadata });
         }
         self.recreate_missing_roots();
         self.detach_root_parents();
-        self.recover_invalid_items(lang);
+        self.recover_invalid_items();
         self.keep_original_rows();
     }
 
@@ -841,7 +883,7 @@ impl Project {
         }
     }
 
-    fn recover_invalid_items(&mut self, lang: Lang) {
+    fn recover_invalid_items(&mut self) {
         let ids: Vec<ItemId> = self.items.keys().cloned().collect();
         let mut to_recover: Vec<(ItemId, RepairKind)> = Vec::new();
         for id in &ids {
@@ -880,7 +922,7 @@ impl Project {
             }
         }
         for (id, kind) in to_recover {
-            let r = self.recovered_folder(lang);
+            let r = self.recovered_folder();
             if let Some(it) = self.items.get_mut(&id) {
                 it.parent = Some(r);
                 it.memory_only = true;
@@ -890,29 +932,17 @@ impl Project {
     }
 
     fn is_within(&self, id: &ItemId, ancestor: &ItemId) -> bool {
-        let mut cur = Some(id);
-        let mut guard = 0;
-        while let Some(c) = cur {
-            if c == ancestor {
-                return true;
-            }
-            guard += 1;
-            if guard > self.items.len() + 1 {
-                return false;
-            }
-            cur = self.items.get(c).and_then(|i| i.parent.as_ref());
-        }
-        false
+        id == ancestor || self.ancestors(id).any(|a| a == ancestor)
     }
 
-    fn recovered_folder(&mut self, lang: Lang) -> ItemId {
+    fn recovered_folder(&mut self) -> ItemId {
         if let Some(r) = self.recovered.as_ref().filter(|r| self.items.contains_key(*r)) {
             return r.clone();
         }
         let it = Item::new(
             self.allocate_id(ItemKind::Folder),
             ItemKind::Folder,
-            &lang.t("root.recovered"),
+            &self.lang.t("root.recovered"),
             Some(self.manifest.research.clone()),
             "zz".into(),
         );
@@ -936,6 +966,10 @@ impl Project {
             });
         }
         self.children = ch;
+    }
+
+    pub fn set_language(&mut self, lang: Lang) {
+        self.lang = lang;
     }
 
     pub fn root(&self) -> &Path {
@@ -983,7 +1017,6 @@ impl Project {
         self.save_index();
     }
 
-    /// Create a collection in the project index.
     pub fn create_collection(
         &mut self,
         name: &str,
@@ -994,7 +1027,7 @@ impl Project {
         if name.is_empty() {
             return Err(StoreError::EmptyName);
         }
-        let color = normalize_color(color.as_deref());
+        let color = item::trimmed(color.as_deref());
         let kind = match kind {
             CollectionKind::Manual { items } => {
                 let mut seen = HashSet::new();
@@ -1017,7 +1050,6 @@ impl Project {
         Ok(id)
     }
 
-    /// Updates an existing collection's name, colour and definition.
     pub fn update_collection(
         &mut self,
         id: &str,
@@ -1029,22 +1061,8 @@ impl Project {
         if name.is_empty() {
             return Err(StoreError::EmptyName);
         }
-        let idx = self
-            .collections
-            .collections
-            .iter()
-            .position(|c| c.id == id)
-            .ok_or(StoreError::UnknownValue)?;
-        let color = normalize_color(color.as_deref());
-        let kind = match kind {
-            CollectionKind::Manual { items } => {
-                let mut seen = HashSet::new();
-                let items = items.into_iter().filter(|id| seen.insert(id.clone())).collect();
-                CollectionKind::Manual { items }
-            }
-            rules => rules,
-        };
-        let col = &mut self.collections.collections[idx];
+        let color = item::trimmed(color.as_deref());
+        let col = self.collections.collections.iter_mut().find(|c| c.id == id).ok_or(StoreError::UnknownValue)?;
         col.name = name.to_string();
         col.color = color;
         col.kind = kind;
@@ -1068,9 +1086,7 @@ impl Project {
     /// Appends collectible, non-duplicate items to a manual collection.
     /// Returns how many items were added. Undoable.
     pub fn add_to_collection(&mut self, id: &str, items: &[ItemId]) -> Result<usize, StoreError> {
-        let (added, changed) = self.run(|p| p.add_to_collection_in(id, items))?;
-        self.record(items.first().cloned(), changed);
-        Ok(added)
+        self.command(items.first().cloned(), |p| p.add_to_collection_in(id, items))
     }
 
     fn add_to_collection_in(&mut self, id: &str, items: &[ItemId]) -> Result<usize, StoreError> {
@@ -1085,47 +1101,35 @@ impl Project {
     /// Removes `items` from a manual collection. Returns how many were
     /// removed. Undoable.
     pub fn remove_from_collection(&mut self, id: &str, items: &[ItemId]) -> Result<usize, StoreError> {
-        let (removed, changed) = self.run(|p| {
+        self.command(items.first().cloned(), |p| {
             let gone: HashSet<&ItemId> = items.iter().collect();
             let members = p.manual_members_mut(id)?;
             let before = members.len();
             members.retain(|i| !gone.contains(i));
             Ok(before - members.len())
-        })?;
-        self.record(items.first().cloned(), changed);
-        Ok(removed)
+        })
     }
 
     /// Reorders the visible items of a manual collection while keeping any
     /// temporarily trashed items in place so restoring them brings them back.
     /// Undoable.
     pub fn reorder_collection_items(&mut self, id: &str, visible_order: &[ItemId]) -> Result<(), StoreError> {
-        let ((), changed) = self.run(|p| p.reorder_collection_in(id, visible_order))?;
-        self.record(visible_order.first().cloned(), changed);
-        Ok(())
+        self.command(visible_order.first().cloned(), |p| p.reorder_collection_in(id, visible_order))
     }
 
     fn reorder_collection_in(&mut self, id: &str, visible_order: &[ItemId]) -> Result<(), StoreError> {
         let current_items = self.manual_members_mut(id)?.clone();
         let visible_set: HashSet<&ItemId> =
             current_items.iter().filter(|item_id| self.is_collectible(item_id)).collect();
-        let mut new_visible = Vec::with_capacity(visible_set.len());
         let mut placed = HashSet::with_capacity(visible_set.len());
-        for item_id in visible_order.iter().chain(&current_items) {
-            if visible_set.contains(item_id) && placed.insert(item_id.clone()) {
-                new_visible.push(item_id.clone());
-            }
-        }
-        let mut vis_iter = new_visible.into_iter();
-        let updated: Vec<ItemId> = current_items
+        let mut order =
+            visible_order.iter().chain(&current_items).filter(|&id| visible_set.contains(id) && placed.insert(id));
+        let updated: Vec<_> = current_items
             .iter()
-            .map(|item_id| {
-                if visible_set.contains(item_id) {
-                    vis_iter.next().unwrap_or_else(|| item_id.clone())
-                } else {
-                    item_id.clone()
-                }
+            .map(|id| {
+                if visible_set.contains(id) { order.next().expect("all visible members are in the order") } else { id }
             })
+            .cloned()
             .collect();
         *self.manual_members_mut(id)? = updated;
         Ok(())
@@ -1142,16 +1146,14 @@ impl Project {
         visible_order: &[ItemId],
         changes: &[MetaChange],
     ) -> Result<usize, StoreError> {
-        let (added, changed) = self.run(|p| {
+        self.command(items.first().cloned(), |p| {
             let added = p.add_to_collection_in(id, items)?;
             p.reorder_collection_in(id, visible_order)?;
             for change in changes {
                 p.set_meta_in(items, change)?;
             }
             Ok(added)
-        })?;
-        self.record(items.first().cloned(), changed);
-        Ok(added)
+        })
     }
 
     /// What loading and reading repaired, for the load report.
@@ -1166,8 +1168,7 @@ impl Project {
         self.revision
     }
 
-    /// Drains and returns the IDs of items whose files were written since the
-    /// last call.
+    /// Drains and returns the items that commands changed since the last call.
     pub fn take_touched_items(&mut self) -> Vec<ItemId> {
         self.touched_items.drain().collect()
     }
@@ -1184,10 +1185,15 @@ impl Project {
         self.children.get(id).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
-    /// The top-level folders in display order. Until first reordered, keep
-    /// the original Manuscript, extra folders, Research order. The Trash is
-    /// always last, whatever an older app wrote.
+    /// Top-level folders in display order, with Trash last.
     pub fn roots(&self) -> Vec<ItemId> {
+        let mut roots = self.roots_without_trash();
+        roots.push(self.manifest.trash.clone());
+        roots
+    }
+
+    /// Top-level folders in display order. Until first reordered: Manuscript, extra folders, Research.
+    pub fn roots_without_trash(&self) -> Vec<ItemId> {
         let m = &self.manifest;
         let mut custom: Vec<&Item> = self
             .items
@@ -1199,7 +1205,6 @@ impl Project {
         v.extend(custom.into_iter().map(|i| i.id.clone()));
         v.push(m.research.clone());
         v.sort_by_key(|id| self.items[id].root_position.unwrap_or(usize::MAX));
-        v.push(m.trash.clone());
         v
     }
 
@@ -1238,27 +1243,17 @@ impl Project {
     /// folder marked to recognise names, or is inside one, and is outside
     /// the Manuscript and the Trash.
     pub fn recognises_names(&self, id: &ItemId) -> bool {
-        let marked = |i: &ItemId| {
-            self.items
-                .get(i)
-                .is_some_and(|it| it.recognise_names && matches!(it.kind, ItemKind::Root | ItemKind::Folder))
-        };
-        (marked(id) || self.ancestors(id).any(marked)) && !self.in_manuscript(id) && !self.in_trash(id)
+        let marked = |i: &ItemId| self.items.get(i).is_some_and(|it| it.recognise_names) && self.is_reference_folder(i);
+        marked(id) || self.ancestors(id).any(marked)
     }
 
     /// The roots and folders marked to recognise names, outside the
     /// Manuscript and the Trash, in tree order: where name pages go.
     pub fn name_folders(&self) -> Vec<ItemId> {
-        let m = &self.manifest;
-        self.roots()
+        self.roots_without_trash()
             .into_iter()
-            .filter(|r| *r != m.manuscript && *r != m.trash)
             .flat_map(|r| self.subtree(&r))
-            .filter(|id| {
-                self.items.get(id).is_some_and(|it| {
-                    it.recognise_names && matches!(it.kind, ItemKind::Root | ItemKind::Folder)
-                })
-            })
+            .filter(|id| self.items.get(id).is_some_and(|it| it.recognise_names) && self.is_reference_folder(id))
             .collect()
     }
 
@@ -1307,7 +1302,7 @@ impl Project {
         let top = |id: &ItemId| if self.items.get(id).is_some_and(|i| i.kind == ItemKind::Root) { 0 } else { 1 };
         let mut out = Vec::new();
         let mut stack: Vec<(ItemId, Option<usize>)> =
-            self.roots().into_iter().rev().filter(|r| *r != self.manifest.trash).map(|r| (r, None)).collect();
+            self.roots_without_trash().into_iter().rev().map(|r| (r, None)).collect();
         while let Some((id, depth)) = stack.pop() {
             let depth = depth.or_else(|| selected.contains(&id).then(|| top(&id)));
             if let Some(d) = depth {
@@ -1331,16 +1326,11 @@ impl Project {
     /// An empty query leaves everything.
     pub fn filtered(&self, query: &str) -> std::collections::HashSet<ItemId> {
         let mut out = std::collections::HashSet::new();
-        for it in self.items.values() {
-            if !crate::fuzzy::contains(query, &it.title) || out.contains(&it.id) {
-                continue;
-            }
-            let mut cur = Some(it);
-            while let Some(i) = cur {
-                if !out.insert(i.id.clone()) {
+        for it in self.items.values().filter(|it| crate::fuzzy::contains(query, &it.title)) {
+            for id in std::iter::once(&it.id).chain(self.ancestors(&it.id)) {
+                if !out.insert(id.clone()) {
                     break;
                 }
-                cur = i.parent.as_ref().and_then(|p| self.items.get(p));
             }
         }
         out
@@ -1398,9 +1388,12 @@ impl Project {
         self.items.get(id).is_some_and(|i| i.kind.has_text())
     }
 
-    /// Whether the writer locked the item's text.
     pub fn is_locked(&self, id: &ItemId) -> bool {
         self.items.get(id).is_some_and(|i| i.locked)
+    }
+
+    pub fn text_lock(&self, id: &ItemId) -> Option<TextLock> {
+        if self.in_trash(id) { Some(TextLock::Trash) } else { self.is_locked(id).then_some(TextLock::Manual) }
     }
 
     /// Whether an item's body was read from a file of another encoding, such
@@ -1410,7 +1403,6 @@ impl Project {
         self.queue.not_utf8(&self.text_path(id))
     }
 
-    /// Every item can open in a pane except the trash root.
     pub fn opens_in_pane(&self, id: &ItemId) -> bool {
         *id != self.manifest.trash && self.items.contains_key(id)
     }
@@ -1430,6 +1422,16 @@ impl Project {
         }
     }
 
+    /// Manuscript first, then other folders in display order. Includes folder bodies but not the Trash.
+    pub fn documents_in_order(&self) -> impl Iterator<Item = ItemId> {
+        let manuscript = &self.manifest.manuscript;
+        let others = self.roots_without_trash().into_iter().filter(move |id| id != manuscript);
+        std::iter::once(manuscript.clone())
+            .chain(others)
+            .flat_map(|root| self.subtree(&root))
+            .filter(|id| self.is_document(id))
+    }
+
     /// Documents of the manuscript in tree order with "Include in export" on.
     pub fn manuscript_documents(&self) -> Vec<ItemId> {
         self.subtree(&self.manifest.manuscript)
@@ -1439,8 +1441,7 @@ impl Project {
     }
 
     /// The document before or after one, in tree order among the documents
-    /// under the same root, for "Previous / next document". None at
-    /// either end, or for an item that is not a document.
+    /// under the same root, for "Previous / next document". None at either end.
     pub fn adjacent_document(&self, id: &ItemId, forward: bool) -> Option<ItemId> {
         let root = self.root_of(id)?;
         let docs: Vec<ItemId> = self
@@ -1478,12 +1479,10 @@ impl Project {
         }
     }
 
-    /// An item's snapshots, to list and read on a background thread.
     pub fn snapshots(&self, id: &ItemId) -> Snapshots {
         Snapshots::new(self.root.clone(), self.item_dir(id), Arc::downgrade(&self.queue))
     }
 
-    /// An item's anchored revision notes (`comments.toml`), readable on any thread.
     pub fn comments_file(&self, id: &ItemId) -> CommentsFile {
         let dir = self.item_dir(id);
         CommentsFile {
@@ -1585,81 +1584,130 @@ impl Project {
         info
     }
 
-    /// "Use recovered text": the text on disk is first kept as an
-    /// automatic snapshot, then the recovered text replaces it and the
-    /// recovery file goes. Returns the text written, for an open pane.
-    pub fn use_recovered(&self, r: &crate::recovery::RecoveredText) -> Text {
+    /// Neither choice may give up a version that was not in the comparison.
+    pub fn resolve_recovery(&self, r: &RecoveredText, use_it: bool) -> Result<Resolution, ReadError> {
         let path = self.content_path(&r.id, r.kind);
+        if path != r.path
+            || self.item(&r.id).is_none()
+            || self.queue.pending(&path).is_some()
+            || self.queue.pending(&r.file).is_some()
+        {
+            return Ok(Resolution::Busy);
+        }
+        let disk = read_item(&self.root, &path, &Weak::new())?;
+        let recovered = read_item(&self.root, &r.file, &Weak::new())?;
+        if r.on_disk.is_none()
+            || disk.disk_hash() != r.disk_hash
+            || !matches!(&recovered, Read::File(Some((bytes, _))) if bytes == r.text.as_bytes())
+        {
+            return Ok(Resolution::Changed);
+        }
+        if !use_it {
+            fsx::remove_durable(&r.file)?;
+            return Ok(Resolution::Discarded);
+        }
+
         let mut op = Operation::journaled(&self.root, "use_recovered");
         let text = match r.kind {
             TextKind::Body => {
-                let on_disk = self.body_file(&r.id).read_version().map(|(b, version)| {
-                    self.queue.accept(&version);
-                    b.doc
-                });
-                let on_disk = on_disk.unwrap_or_default();
+                let on_disk = BodyData::from_file(disk.bytes().into_owned()).parse().doc;
                 let title = self.item(&r.id).map(|i| i.title.clone()).unwrap_or_default();
                 self.snapshot_steps(&mut op, &r.id, &on_disk, SnapshotKind::Auto, &title, Some(Reason::Recovery));
                 let doc = notation::read_document(&r.text);
-                op.write(path, Folder::Item { create: false }, Content::Text { doc: doc.clone(), blank: Vec::new() });
+                op.write(
+                    path.clone(),
+                    Folder::Item { create: false },
+                    Content::Text { doc: doc.clone(), blank: Vec::new() },
+                );
                 Text::Body(doc)
             }
             _ => {
+                if let Read::File(Some((bytes, _))) = &disk {
+                    originals::keep(&self.root, &path, bytes, &fsx::Real).map_err(io::Error::other)?;
+                }
                 let t = notation::normalize_line_endings(&r.text);
-                op.write(path, Folder::Item { create: true }, Content::Bytes(Arc::new(t.clone().into_bytes())));
+                op.write(path.clone(), Folder::Item { create: true }, Content::Bytes(Arc::new(t.clone().into_bytes())));
                 Text::Plain(t)
             }
         };
+        disk.note(&path, self.queue.fingerprints());
+        recovered.note(&r.file, self.queue.fingerprints());
         op.remove(r.file.clone());
         self.queue.run_op(op);
-        text
+        Ok(Resolution::Used(text))
     }
 
-    /// Settles a write held because another program changed the file:
-    /// keep this version, or take the one on disk. The version
-    /// given up is kept as an automatic snapshot when it is a body.
-    /// Returns the text the document now has, for its pane to show.
-    pub fn resolve_conflict(&self, id: &ItemId, kind: TextKind, keep_mine: bool) -> Option<Settled> {
-        let path = self.content_path(id, kind);
-        let mine = self.queue.pending(&path)?;
-        if fsx::redirected_in(&self.root, &path) {
-            return None;
+    /// Re-read the destination once, and only acknowledge those bytes.
+    /// A failed read or backup leaves the conflict and both versions in place.
+    pub fn resolve_conflict(
+        &self,
+        path: &Path,
+        keep_mine: bool,
+        compared: Option<&ConflictVersion>,
+    ) -> Result<Option<Settled>, ConflictError> {
+        if !self.queue.conflicts().iter().any(|p| p == path) {
+            return Ok(None);
         }
-        let mine_doc = match &mine {
-            Content::Text { doc, .. } => doc.clone(),
-            c => notation::read_document(&String::from_utf8_lossy(&c.bytes())),
-        };
+        let Some(mine) = self.queue.pending(path) else { return Ok(None) };
+        let disk = read_item(&self.root, path, &Weak::new())?;
+        if compared.is_some_and(|shown| !shown.held.same_text(&mine) || shown.disk != disk.disk_hash()) {
+            return Err(ConflictError::Changed);
+        }
         let mut first = Operation::ordered("conflict");
-        if kind == TextKind::Body {
-            let given_up = if keep_mine {
-                BodyData::from_file(fs::read(&path).unwrap_or_default()).parse().doc
-            } else {
-                mine_doc.clone()
-            };
-            let title = self.item(id).map(|i| i.title.clone()).unwrap_or_default();
-            self.snapshot_steps(&mut first, id, &given_up, SnapshotKind::Auto, &title, Some(Reason::Conflict));
-        }
-        self.queue.settle(&path, keep_mine, first);
-        if keep_mine {
-            let text = match kind {
-                TextKind::Body => Text::Body(mine_doc),
-                _ => Text::Plain(String::from_utf8_lossy(&mine.bytes()).into_owned()),
-            };
-            return Some(Settled { text, invalid_utf8: false });
-        }
-        Some(match self.read_text(id, kind) {
-            Ok((text, version)) => {
-                self.queue.accept(&version);
-                Settled { text, invalid_utf8: kind == TextKind::Body && version.not_utf8() }
-            }
-            Err(_) => {
-                let text = match kind {
-                    TextKind::Body => Text::Body(Document::default()),
-                    _ => Text::Plain(String::new()),
+        let settled = match self.text_at(path) {
+            Some((id, kind @ TextKind::Body)) => {
+                let mine = match mine {
+                    Content::Text { doc, blank } => doc.with_blank_paragraphs(&blank),
+                    c => notation::read_document(&String::from_utf8_lossy(&c.bytes())),
                 };
-                Settled { text, invalid_utf8: false }
+                let Body { doc, invalid_utf8 } = BodyData::from_file(disk.bytes().into_owned()).parse();
+                let (keep, given_up) = if keep_mine { (mine, doc) } else { (doc, mine) };
+                let title = self.item(&id).map(|i| i.title.clone()).unwrap_or_default();
+                self.snapshot_steps(&mut first, &id, &given_up, SnapshotKind::Auto, &title, Some(Reason::Conflict));
+                Some(Settled { id, kind, text: Text::Body(keep), invalid_utf8: !keep_mine && invalid_utf8 })
             }
-        })
+            plain_or_metadata => {
+                if plain_or_metadata.is_none() && !keep_mine && !self.can_reload_metadata(path, &disk) {
+                    return Err(ConflictError::CannotLoad);
+                }
+                let mine = mine.bytes();
+                let theirs = disk.bytes();
+                let given_up = if keep_mine { theirs.as_ref() } else { &mine };
+                if !given_up.is_empty() {
+                    originals::keep(&self.root, path, given_up, &fsx::Real)
+                        .map_err(|e| ReadError::Io(io::Error::other(e)))?;
+                }
+                plain_or_metadata.map(|(id, kind)| {
+                    let text =
+                        if keep_mine { String::from_utf8_lossy(&mine).into_owned() } else { import::decode(&theirs).0 };
+                    Settled { id, kind, text: Text::Plain(text), invalid_utf8: false }
+                })
+            }
+        };
+        if keep_mine || settled.is_some() {
+            disk.note(path, self.queue.fingerprints());
+        }
+        if !self.queue.settle(path, keep_mine, first) {
+            return Err(ConflictError::WouldLoseFiles);
+        }
+        if !keep_mine && settled.is_none() {
+            self.queue.fingerprints().invalidate(path);
+        }
+        Ok(settled)
+    }
+
+    fn can_reload_metadata(&self, path: &Path, disk: &Read) -> bool {
+        if path == self.root.join(MANIFEST) {
+            storage::parse(&self.root, &disk.bytes(), self.lang).is_ok()
+        } else if matches!(disk, Read::File(None)) {
+            true
+        } else if path == self.layouts_path() {
+            serde_json::from_slice::<SavedLayouts>(&disk.bytes()).is_ok()
+        } else if path.ends_with(COMMENTS_FILE) {
+            comments::from_bytes(&disk.bytes()).is_ok()
+        } else {
+            true
+        }
     }
 
     /// Deletes a snapshot: its body first, so that a crash leaves only
@@ -1696,13 +1744,9 @@ impl Project {
         self.queue.write_now(&self.layouts_path(), Folder::Item { create: true }, bytes);
     }
 
-    /// Changes project settings and queues the manifest. The fixed
-    /// roots stay as they are.
+    /// Changes project settings and queues the manifest.
     pub fn update_manifest(&mut self, f: impl FnOnce(&mut Manifest)) {
-        let m = &self.manifest;
-        let roots = (m.manuscript.clone(), m.research.clone(), m.trash.clone());
         f(&mut self.manifest);
-        (self.manifest.manuscript, self.manifest.research, self.manifest.trash) = roots;
         self.save_index();
     }
 }
@@ -1738,8 +1782,4 @@ pub(crate) fn recovery_paths(root: &Path, index: &[u8]) -> HashMap<PathBuf, (Ite
 fn modified(path: &Path) -> Option<Timestamp> {
     let elapsed = fs::symlink_metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     Timestamp::from_unix(elapsed.as_secs() as i64)
-}
-
-fn normalize_color(color: Option<&str>) -> Option<String> {
-    color.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }

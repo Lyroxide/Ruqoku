@@ -1,14 +1,11 @@
-use std::ops::Range;
-
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Pixels, Point, Render,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Pixels, Point, Render,
     Role, SharedString, Subscription, Toggled, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use ruqoku_core::comments::Kind;
-use ruqoku_core::doc::Pos;
-use ruqoku_core::i18n::Lang;
+use ruqoku_core::i18n::quoted;
 use ruqoku_core::theme::{Color, Colors};
 
 use crate::actions::{CancelPopover, NextNoteKind};
@@ -18,20 +15,33 @@ use crate::keymap::context;
 use crate::note_ink;
 use crate::scale::TypeScale;
 
+pub(crate) const WIDTH: f32 = 300.0;
+
+pub(crate) fn popover_panel(colors: &Colors, width: f32) -> Div {
+    div()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .w(px(width))
+        .p_2()
+        .gap_2()
+        .flex()
+        .flex_col()
+        .bg(hsla(colors.raised))
+        .text_color(hsla(colors.ink))
+        .map(|d| match colors.eink {
+            true => d.border(px(1.5)).border_color(hsla(colors.ink)),
+            false => d.border_1().border_color(hsla(colors.line)).shadow_lg(),
+        })
+        .rounded_md()
+}
+
 pub enum CommentPopoverEvent {
-    /// Save a new note of `kind` anchored to `range` with `body`.
-    Confirm(Range<Pos>, Kind, String),
+    Confirm(Kind, String),
     Cancel,
 }
 
 const KINDS: [Kind; 2] = [Kind::REVISION, Kind::FORESHADOWING];
-
-fn label_key(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::Foreshadowing { .. } => "comment.kind_foreshadowing",
-        _ => "comment.kind_revision",
-    }
-}
 
 fn selector(kind: &Kind) -> &'static str {
     match kind {
@@ -48,7 +58,6 @@ fn placeholder_key(kind: &Kind) -> &'static str {
 }
 
 pub struct CommentPopover {
-    range: Range<Pos>,
     quote: String,
     kind: Kind,
     input: Entity<InputState>,
@@ -67,7 +76,6 @@ impl Focusable for CommentPopover {
 
 impl CommentPopover {
     pub fn new(
-        range: Range<Pos>,
         quote: String,
         anchor: Point<Pixels>,
         window: &mut Window,
@@ -77,15 +85,14 @@ impl CommentPopover {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.confirm(cx),
-            InputEvent::Change => cx.notify(),
             // Focus that moves elsewhere in the window closes the box, or it
             // would stay open over an editor that has put its shortcuts aside
             // for it. GPUI also reports the window going to the background as
             // a blur; the box stays open then, with what was typed.
             InputEvent::Blur if window.is_window_active() => this.cancel(cx),
-            InputEvent::Blur | InputEvent::Focus => {}
+            InputEvent::Blur | InputEvent::Focus | InputEvent::Change => {}
         })];
-        CommentPopover { range, quote, kind: Kind::REVISION, input, anchor, done: false, _subs: subs }
+        CommentPopover { quote, kind: Kind::REVISION, input, anchor, done: false, _subs: subs }
     }
 
     pub fn input(&self) -> &Entity<InputState> {
@@ -117,6 +124,10 @@ impl CommentPopover {
         self.set_kind(KINDS[(at + 1) % KINDS.len()].clone(), window, cx);
     }
 
+    pub(crate) fn keep_open(&mut self) {
+        self.done = false;
+    }
+
     fn confirm(&mut self, cx: &mut Context<Self>) {
         if self.done {
             return;
@@ -126,7 +137,7 @@ impl CommentPopover {
         if text.is_empty() {
             cx.emit(CommentPopoverEvent::Cancel);
         } else {
-            cx.emit(CommentPopoverEvent::Confirm(self.range.clone(), self.kind.clone(), text));
+            cx.emit(CommentPopoverEvent::Confirm(self.kind.clone(), text));
         }
     }
 
@@ -148,7 +159,7 @@ impl CommentPopover {
         for kind in KINDS {
             let chosen = kind == self.kind;
             let ink = note_ink::of(&kind, colors);
-            let label = cx.t(label_key(&kind));
+            let label = cx.t(kind.label_key());
             let id = selector(&kind);
             row = row.child(
                 div()
@@ -186,10 +197,7 @@ impl Render for CommentPopover {
         let quote_line = if self.quote.is_empty() {
             None
         } else {
-            let formatted = match cx.lang() {
-                Lang::Ja => format!("「{}」", self.quote),
-                Lang::En => format!("“{}”", self.quote),
-            };
+            let formatted = quoted(&self.quote, cx.lang());
             Some(
                 div()
                     .px_2()
@@ -203,7 +211,7 @@ impl Render for CommentPopover {
             )
         };
         let kinds = self.kinds(&colors, cx);
-        let panel = div()
+        let panel = popover_panel(&colors, WIDTH)
             .id("comment-popover")
             .debug_selector(|| "comment-popover".into())
             .key_context(context::RUBY_POPOVER)
@@ -211,20 +219,6 @@ impl Render for CommentPopover {
             .on_action(cx.listener(|this, _: &NextNoteKind, window, cx| this.next_kind(window, cx)))
             .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.cancel(cx)))
             .on_action(|_: &gpui_kit::component::input::Enter, _, _| {})
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .w(px(300.0))
-            .p_2()
-            .gap_2()
-            .flex()
-            .flex_col()
-            .bg(hsla(colors.raised))
-            .text_color(hsla(colors.ink))
-            .map(|d| match colors.eink {
-                true => d.border(px(1.5)).border_color(hsla(colors.ink)),
-                false => d.border_1().border_color(hsla(colors.line)).shadow_lg(),
-            })
-            .rounded_md()
             .child(kinds)
             .children(quote_line)
             .child(Input::new(&self.input))

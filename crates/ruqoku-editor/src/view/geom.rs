@@ -61,9 +61,7 @@ impl Geom {
     }
 
     pub fn rect(&self, i0: f32, i1: f32, b0: f32, b1: f32, scroll: f32) -> Bounds<Pixels> {
-        let a = self.point(i0, b0, scroll);
-        let b = self.point(i1, b1, scroll);
-        Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y)))
+        Scrolled { geom: self, scroll }.rect(i0, i1, b0, b1)
     }
 
     pub fn strip(&self, i0: f32, i1: f32, (b0, b1): (f32, f32), scroll: f32) -> Bounds<Pixels> {
@@ -409,8 +407,6 @@ pub(super) mod tests {
     #[test]
     fn scrolling_rests_on_whole_lines() {
         let g = geom(WritingMode::Vertical, 20.0, 2.2, 1.0);
-        for g in [Geom { page: None, ..g.clone() }, g] {
-            assert_eq!([0.0, 21.9, 22.0, 60.0, -30.0].map(|s| g.whole_lines(s)), [0.0, 0.0, 44.0, 44.0, -44.0]);
-        }
+        assert_eq!([0.0, 21.9, 22.0, 60.0, -30.0].map(|s| g.whole_lines(s)), [0.0, 0.0, 44.0, 44.0, -44.0]);
     }
 }

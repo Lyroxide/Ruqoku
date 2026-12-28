@@ -1,6 +1,22 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+pub(crate) fn set_opt(table: &mut toml_edit::Table, key: &str, value: Option<toml_edit::Item>) {
+    if let Some(value) = value {
+        table[key] = value;
+    } else {
+        table.remove(key);
+    }
+}
+
+/// `base`, or the first of "`base` 2", "`base` 3", ... that is not taken.
+pub fn fresh(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1..)
+        .map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") })
+        .find(|name| !taken(name))
+        .expect("a free name")
+}
+
 /// The name a unit variant is stored under. Enums kept in files derive
 /// serde, which is then the one place their names are spelled; this reads
 /// it for files written by hand (`toml_edit`).
@@ -26,13 +42,15 @@ pub(crate) fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     let mut rest = template;
     while let Some(i) = rest.find('{') {
         out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let (value, len) = match vars.iter().find(|(k, _)| rest.starts_with(*k)) {
-            Some((k, v)) => (*v, k.len()),
-            None => ("{", 1),
-        };
-        out.push_str(value);
-        rest = &rest[len..];
+        rest = &rest[i + 1..];
+        if let Some((key, value)) =
+            vars.iter().find(|(key, _)| rest.strip_prefix(*key).is_some_and(|s| s.starts_with('}')))
+        {
+            out.push_str(value);
+            rest = &rest[key.len() + 1..];
+        } else {
+            out.push('{');
+        }
     }
     out.push_str(rest);
     out

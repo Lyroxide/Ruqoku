@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::Escape;
 use gpui_kit::component::{Disableable, Icon};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement,
@@ -12,15 +11,14 @@ use gpui_kit::{
 use ruqoku_core::collections::Subject;
 use ruqoku_core::comments::{Comment, reanchor_comments};
 use ruqoku_core::doc::{Document, Pos};
-use ruqoku_core::export::{self, CommentExport, ExportOptions, Files, Member, Problem, ProblemKind, Profile, Split};
+use ruqoku_core::export::{self, CommentExport, ExportOptions, Problem, ProblemKind, Profile};
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::project::{ItemId, Manifest, display_title};
 use ruqoku_editor::Translate;
-use ruqoku_editor::keymap::context::CHOOSER;
 
 use crate::actions::*;
 use crate::notices::Jump;
-use crate::project::{ExportComments, ExportText, ProjectModel};
+use crate::project::{BodySource, ExportComments, ProjectModel};
 use crate::scale;
 use crate::theme::{Chrome, chrome};
 use crate::widgets::{self, Named};
@@ -136,7 +134,14 @@ impl Chooser {
         self.make(cx);
     }
 
+    fn can_copy(&self) -> bool {
+        matches!(&self.shown, Some(Ok(preview)) if !preview.lines.is_empty())
+    }
+
     pub fn copy(&mut self, cx: &mut Context<Self>) {
+        if !self.can_copy() {
+            return;
+        }
         let taken = self.scopes[self.scope].taken.clone();
         cx.emit(ChooserEvent::Picked { profile: self.profile(), taken, notes: self.notes });
     }
@@ -144,6 +149,7 @@ impl Chooser {
     fn read(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.parts = None;
+        self.shown = None;
         let (taken, notes, lang) = (self.scopes[self.scope].taken.clone(), self.notes, cx.lang());
         let sources = self.project.update(cx, |m, cx| sources(m, &taken, cx));
         let read = cx.background_spawn(async move { read(sources, notes, lang) });
@@ -243,7 +249,6 @@ impl Render for Chooser {
         let shown = self.shown.as_ref().and_then(|s| s.as_ref().ok());
         let check = shown.map(|shown| {
             div()
-                .debug_selector(|| "copy-check".into())
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
@@ -264,7 +269,6 @@ impl Render for Chooser {
         let lines = shown.into_iter().flat_map(|s| &s.lines).map(|l| div().min_h(px(28.0)).child(l.clone()));
         let text = widgets::sample(&c, cx)
             .id("copy-text")
-            .debug_selector(|| "copy-text".into())
             .role(Role::Group)
             .aria_label(lang.t("copy.preview"))
             .w(px(310.0))
@@ -273,50 +277,25 @@ impl Render for Chooser {
             .overflow_y_scroll()
             .children(lines);
         let title = lang.t("copy.title");
-        let empty = shown.is_some_and(|s| s.lines.is_empty());
         let panel = widgets::dialog("chooser", title.clone(), widgets::DIALOG_WIDE, &c)
-            .key_context(CHOOSER)
-            .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ChooserUp, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &ChooserDown, _, cx| this.step(1, cx)))
-            .on_action(widgets::confirm_unless_button_focused(
-                &self.focus,
-                |this: &mut Self, _, cx| this.copy(cx),
-                cx,
-            ))
-            .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(ChooserEvent::Dismissed)))
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ChooserEvent::Dismissed)))
-            .child(widgets::header(
-                &c,
-                title,
-                widgets::close_button("chooser-close", cx, cx.listener(|_, _, _, cx| cx.emit(ChooserEvent::Dismissed))),
-                cx,
-            ))
-            .child(
-                widgets::dialog_body("chooser-body")
-                    .child(div().flex().items_start().gap(px(24.0)).child(fields).child(text)),
-            )
-            .child(widgets::footer(
-                &c,
-                summary,
-                failed,
-                widgets::button("chooser-cancel")
-                    .debug_selector(|| "chooser-cancel".into())
-                    .named(lang.t("common.cancel"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ChooserEvent::Dismissed))),
-                widgets::button("chooser-copy")
-                    .debug_selector(|| "chooser-copy".into())
-                    .primary()
-                    .disabled(failed || empty)
-                    .named(lang.t("copy.confirm"))
-                    .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
-            ));
-        widgets::centred_modal("chooser-backdrop", cx.listener(|_, _, _, cx| cx.emit(ChooserEvent::Dismissed)), panel)
+            .on_action(cx.listener(|this, _: &ChooserDown, _, cx| this.step(1, cx)));
+        let body = widgets::dialog_body("chooser-body")
+            .child(div().flex().items_start().gap(px(24.0)).child(fields).child(text));
+        widgets::Form {
+            title,
+            focus: &self.focus,
+            cancel_id: "chooser-cancel",
+            accept: widgets::primary_button("chooser-copy", lang.t("copy.confirm")).disabled(!self.can_copy()),
+            confirm: |this: &mut Self, _, cx| this.copy(cx),
+            cancel: |_, _, cx| cx.emit(ChooserEvent::Dismissed),
+        }
+        .show("chooser-backdrop", panel, body, (summary, failed), &c, cx)
     }
 }
 
 /// A document to copy, with its text and notes still to be read.
-pub type Source = (ItemId, ExportText, ExportComments);
+pub type Source = (ItemId, BodySource, ExportComments);
 
 pub struct Part {
     pub id: ItemId,
@@ -388,18 +367,8 @@ pub fn convert(
     lang: Lang,
 ) -> Converted {
     let opts = ExportOptions { comments: notes, ..manifest.export_options() };
-    let (text, problems, chars) = if notes.includes_any() {
-        let members: Vec<Member> = parts
-            .iter()
-            .map(|p| Member { title: "", parent: "", depth: 1, doc: Some(&p.doc), comments: &p.notes })
-            .collect();
-        let files = Files { split: Split::One, ..Files::default() };
-        let file = export::export_files_in(&members, profile, &opts, &files, lang).pop();
-        file.map(|f| (f.text, f.problems, f.chars)).unwrap_or_default()
-    } else {
-        let docs: Vec<&Document> = parts.iter().map(|p| &p.doc).collect();
-        export::convert_documents(&docs, profile, &opts)
-    };
+    let docs = parts.iter().map(|part| (&part.doc, part.notes.as_slice()));
+    let (text, problems, chars) = export::convert_for_posting(docs, profile, &opts, lang);
     let detail =
         problems.iter().take(20).map(|p| problem_line(p, parts.get(p.doc).map(|part| &part.id), lang)).collect();
     Converted { text, chars, detail }

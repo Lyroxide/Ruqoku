@@ -46,7 +46,6 @@ pub(super) struct FocusMode {
     backdrop: Option<BackdropImage>,
 }
 
-/// The bar along the bottom edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Bar {
     Hidden,
@@ -55,7 +54,6 @@ enum Bar {
     Shown {
         until: Instant,
     },
-    /// Fading out.
     Leaving,
 }
 
@@ -103,7 +101,8 @@ impl Workspace {
             pane.update(cx, |p, cx| p.open(&id, window, cx));
         }
         if !shows_text(&pane, cx) {
-            self.focus_on_open = pane.read(cx).item().cloned();
+            let pane = pane.read(cx);
+            self.focus_on_open = pane.item().filter(|_| pane.is_loading()).cloned();
             return;
         }
         let was_fullscreen = window.is_fullscreen();
@@ -141,7 +140,6 @@ impl Workspace {
             cx.drop_image(image, Some(window));
         }
         self.activated(window, cx);
-        cx.notify();
         true
     }
 
@@ -170,13 +168,6 @@ impl Workspace {
             let look = if k == active { look.clone() } else { None };
             pane.update(cx, |p, cx| p.set_look(look, cx));
         }
-    }
-
-    /// Makes `id` the default preset.
-    fn choose_preset(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        crate::settings_page::update_settings(cx, |s| s.focus_preset = id);
-        self.sync_focus_look(window, cx);
-        cx.notify();
     }
 
     /// Brings out the bar with the keyboard in it, for Tab to move through
@@ -250,17 +241,13 @@ impl Workspace {
             if let Some(old) = fm.backdrop.take().and_then(|b| b.image) {
                 cx.drop_image(old, Some(window));
             }
-            let name = file.to_string();
             let path = focus::backdrop_file(focus::images_dir(cx).as_deref(), file);
             let preview = path.as_deref().filter(|_| blur == 0.0).and_then(focus::small_preview);
             let load = cx.spawn(async move |ws, cx| {
                 let read = cx.background_executor().spawn(async move { focus::backdrop_image(&path?, blur) });
                 let image = read.await.map(Arc::new);
                 let _ = ws.update(cx, |ws, cx| {
-                    if let Some(b) = ws.focus_mode.as_mut().and_then(|f| f.backdrop.as_mut())
-                        && b.blur == bits
-                        && b.file == name
-                    {
+                    if let Some(b) = ws.focus_mode.as_mut().and_then(|f| f.backdrop.as_mut()) {
                         b.image = image;
                         cx.notify();
                     }
@@ -271,7 +258,6 @@ impl Workspace {
         fm.backdrop.as_ref()
     }
 
-    /// The backdrop, the pane on it, and the bar.
     pub(super) fn render_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let preset = focus::worn(focus::preset(cx), cx);
         let backdrop = self.render_backdrop(&preset, window, cx);
@@ -344,7 +330,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Title, count and targets, writing mode, zoom, appearance, exit.
     fn render_bar(
         &mut self,
         preset: &FocusPreset,
@@ -390,31 +375,20 @@ impl Workspace {
             Some(t) => {
                 let status = TargetStatus::progress(count, t.chars(), t.max_chars());
                 let text = format!("{} / {}", i18n::format_int(count), lang.format_chars(t.chars()));
-                div()
-                    .id("focus-count")
+                widgets::readout("focus-count", text, false)
                     .debug_selector(|| "focus-target".into())
-                    .role(Role::Status)
-                    .aria_label(text.clone())
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(text)
                     .when(!compact, |d| d.child(widgets::target_bar(status, Some(64.0), 4.0, &c)))
             }
-            None => {
-                let text = lang.format_chars(count);
-                div().id("focus-count").role(Role::Status).aria_label(text.clone()).child(text)
-            }
+            None => widgets::readout("focus-count", lang.format_chars(count), false),
         };
-        let session = div()
-            .id("focus-session")
+        let session = widgets::readout("focus-session", session, false)
             .debug_selector(|| "focus-session".into())
-            .role(Role::Status)
-            .aria_label(session.clone())
             .flex()
             .items_center()
             .gap_2()
-            .child(session)
             .children(session_bar.filter(|_| !compact));
         let style = ButtonCustomVariant::new(cx).foreground(ink).hover(ink.opacity(0.1)).active(ink.opacity(0.18));
         let button = |id: &'static str| {
@@ -437,7 +411,7 @@ impl Workspace {
             .hover_foreground(ink)
             .hover(ink.opacity(0.1))
             .active(ink.opacity(0.18));
-        let mode_tip = lang.t("mode.toggle");
+        let mode_tip = lang.t("cmd.toggle_writing_mode");
         let mut mode_pair = div()
             .id("focus-mode")
             .role(Role::RadioGroup)
@@ -519,11 +493,11 @@ impl Workspace {
                     menu.separator().item(PopupMenuItem::label(presets_label.clone())),
                     |menu, (id, name)| {
                         let (ws, id) = (ws.clone(), id.clone());
-                        menu.item(PopupMenuItem::new(name.clone()).checked(id == current).on_click(
-                            move |_, window, cx| {
-                                let _ = ws.update(cx, |ws, cx| ws.choose_preset(id.clone(), window, cx));
-                            },
-                        ))
+                        menu.item(PopupMenuItem::new(name.clone()).checked(id == current).on_click(move |_, _, cx| {
+                            let _ = ws.update(cx, |_, cx| {
+                                crate::settings_page::update_settings(cx, |s| s.focus_preset = id.clone());
+                            });
+                        }))
                     },
                 );
                 let ws = ws.clone();

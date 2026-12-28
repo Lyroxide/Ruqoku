@@ -5,7 +5,7 @@ use gpui_kit::{App, Bounds, Pixels};
 use ruqoku_core::doc::Pos;
 use ruqoku_core::history::Selection;
 use ruqoku_text::Affinity;
-use ruqoku_text::layout::{Layer, ParagraphLayout};
+use ruqoku_text::layout::ParagraphLayout;
 
 use super::EditorView;
 use super::geom::Geom;
@@ -117,7 +117,9 @@ impl EditorView {
         }
         let (em, past) = (l.line_em(line), from + g.style.size);
         let gap = (em.0 - g.lift - g.style.ruby_size(), em.0 - g.lift);
-        let readings = beside(&l, line).into_iter().map(|ends| self.box_at(row, ends, gap, &g)).collect();
+        let readings = super::ruling::beside_lines(&l, line..line + 1, 0.0)
+            .map(|(_, ends)| self.box_at(row, ends, gap, &g))
+            .collect();
         Some((self.box_at(row, (from, past), em, &g), readings))
     }
 
@@ -133,11 +135,4 @@ impl EditorView {
         let past = ((top + g.viewport - LEAST - l.line_em(0).0) / l.pitch).ceil().max(0.0) as usize;
         first..past.min(l.line_count())
     }
-}
-
-fn beside(l: &ParagraphLayout, line: usize) -> Vec<(f32, f32)> {
-    let lines = line..line + 1;
-    let marks = l.glyphs_of(Layer::Mark, l.clusters_on(lines.clone()));
-    let marked = marks.iter().filter_map(|m| l.clusters.get(m.cluster as usize));
-    l.rubies_on(lines).iter().map(|rb| (rb.inline0, rb.inline1)).chain(marked.map(|c| (c.inline0, c.inline1))).collect()
 }

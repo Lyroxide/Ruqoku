@@ -92,7 +92,7 @@ Ruby is the small reading beside a word, such as さぎさか beside 鷺坂.
 3. Type the reading, for example さぎさか, with your input method.
 4. Press **Enter**. The reading appears beside the base, and the caret moves to after it.
 
-To close the box without a change, press **Esc** or click outside it.
+To close the box without a change, press **Esc** or click outside it. Switching to another application keeps your draft reading. If the passage changes while the ruby or comment box is open, Ruqoku checks the selection before applying your draft and warns you if it no longer matches.
 
 To add ruby to kanji you have just typed, leave the caret right after them and press **Ctrl+R** without selecting anything. Ruqoku selects the kanji before the caret and opens the box for them.
 
@@ -109,7 +109,7 @@ To remove the ruby and keep the base text, delete the reading in the box and pre
 
 - Ruby stays within one paragraph. A selection across paragraphs gets the notice **Ruby cannot span paragraphs**.
 - A selection that covers part of an existing ruby gets the notice **The selection cuts through existing ruby**. A selection that contains whole rubies replaces them with one new reading.
-- The base can't contain `｜`, `|`, `《` or `》`. The reading can't contain `《` or `》`.
+- The base can't contain `｜`, `|`, `《` or `》`. The reading can't contain line breaks, `《` or `》`.
 - Ruby and emphasis don't share characters. Ruby added over emphasised characters removes their emphasis.
 - When the base or the reading goes over a posting site's ruby limits, the box names that site. This is advice and doesn't stop you. [Copying and exporting](../export/) lists the sites checked and their limits.
 
@@ -120,7 +120,7 @@ To remove the ruby and keep the base text, delete the reading in the box and pre
 
 Run the command again on the same text to remove the marks. In detail:
 
-- If every selected character already has emphasis, the command removes it. Otherwise the characters without emphasis get the standard mark, and characters that already have a mark keep it.
+- If every character that can take emphasis is marked, the command removes the marks. Literal `《` and `》` never take emphasis. When adding emphasis, only unmarked characters get the standard mark.
 - Characters with ruby are left out, with the notice **Text with ruby was left without emphasis**.
 - A selection across several paragraphs is fine, and it is one undo step.
 - With no selection, the command removes the emphasis at the caret. If there is none, the notice **Select text first** appears.
@@ -177,11 +177,11 @@ Typing assists are small changes Ruqoku makes as you type. Each one has a switch
 
 With **Bracket pairing** on, typing an opening bracket adds its closing bracket after the caret, and the caret stays between them. This happens when the caret is at the end of the paragraph, or before a space, a closing bracket, or one of `、。！？…`.
 
-- Typing the closing bracket when it is the next character moves past it instead of adding another one.
+- Typing the closing bracket when it is the next character moves past it instead of adding another one. This also works after **Backspace** joins lines entered together inside the pair.
 - **Backspace** right after the opening bracket of an empty pair deletes both brackets.
 - When your input method confirms both brackets at once, such as `「」`, the caret goes between them.
 - **Bracket pairs** lists the pairs, `「」『』（）【】` by default. Write each pair as its opening bracket followed by its closing bracket.
-- With **Wrap selection with brackets** also on, typing an opening bracket while text in one paragraph is selected puts the pair around the selection.
+- With **Wrap selection with brackets** also on, typing an opening bracket while text in one paragraph is selected puts the pair around the selection. Type the matching closing bracket to move past it without replacing the selected words.
 
 In these examples, `▮` is the caret:
 
@@ -195,10 +195,12 @@ In these examples, `▮` is the caret:
 
 A Japanese paragraph starts with a full-width space, unless it starts with an opening bracket. By default, **Indent new paragraphs (Manuscript)** is on and **Indent new paragraphs (elsewhere)** is off, so this assist works in the documents under **Manuscript** only.
 
-- **Enter** starts the new paragraph with a full-width space, unless the text that moves to it already starts with a space or an opening bracket.
+- **Enter** starts the new paragraph with a full-width space, unless the text that moves to it already starts with a space or an opening bracket. The same rule applies when you select a line break and press **Enter**.
 - Typing an opening bracket from **Bracket pairs** at the start of a paragraph removes the space, so `「` starts at the edge.
 - Typing into an empty paragraph, or inserting a name there with **Ctrl+J**, puts the space before the first character, unless that character is a space or an opening bracket.
-- A paragraph that holds only the space the assist added becomes truly blank when the caret leaves it. Pressing **Enter** several times leaves blank lines, not lines with a lone space.
+- A paragraph with only an automatic indent stays blank in saved files and snapshots. This holds even if you edit the next line, undo and redo other changes, or turn off indentation. Deleting the preceding line break removes the automatic space too.
+- A space you type or paste is saved, even if you select the automatic space and replace it with an identical one.
+- The automatic space disappears when you leave the blank paragraph, except when **Undo** has just restored it. In that case you can move the caret or open Find and still **Redo** the text.
 - **Backspace** right after the space deletes it. The assist doesn't put it back while you stay in that paragraph.
 
 Pasted text keeps its own indentation. To fix the indentation of pasted text with several paragraphs as you paste it, turn on **Apply indentation to pasted paragraphs**.
@@ -207,13 +209,13 @@ To fix the indentation of a whole document, choose **Edit > Format paragraph ind
 
 ### Typed notation
 
-With **Convert typed notation to ruby and emphasis** on, typing the closing `》` of `｜鷺坂《さぎさか》`, `鷺坂《さぎさか》` or `《《余白》》` turns the notation into ruby or emphasis. With it off, the characters stay as you typed them, and Ruqoku saves each `《` as `｜《` so that it stays a bracket.
+With **Convert typed notation to ruby and emphasis** on, typing the closing `》` of `｜鷺坂《さぎさか》`, `鷺坂《さぎさか》` or `《《余白》》` turns the notation into ruby or emphasis. Typing `｜《` or `|《` gives you a literal `《` immediately. With the assist off, the characters stay as you typed them, and Ruqoku saves each `《` as `｜《` so that it stays a bracket.
 
 If `《》` is in **Bracket pairs**, moving past the `》` that pairing added converts nothing. You can use `《》` as ordinary brackets that way.
 
 ### Punctuation as you type
 
-In **Manuscript**, two typing assists can save you a trip to the symbol palette:
+In **Manuscript**, these two typing assists are on by default:
 
 - Type `...` for `……` or `--` for `――`. A single `…` or `―` stays as you type it. Ruqoku skips shortcuts next to half-width letters or digits, as in `1...2`.
 - Type `え！？本当` and you get `え！？　本当`. The full-width space goes in when you type the next letter or number. Nothing goes between the marks, before a closing bracket or at the end of a paragraph.
@@ -269,9 +271,9 @@ After tidying, a notice shows how many corrections were made. **Ctrl+Z** undoes 
 
 A small mark appears at the end of the paragraph. The picture appears on its own page in the preview, PDF, EPUB and DOCX. On a blank paragraph, it takes the place of the blank line. It adds no characters to the document, text exports or copies for posting.
 
-Choose **Document > Comments**, then **Illustrations**, to see thumbnails. The **…** menu of each one has **Edit alternative text**, for the text EPUB and DOCX carry with the picture. It starts as the picture's title. **Remove illustration from text** takes out this placement without deleting the picture. To move it, remove it here and insert it again.
+Choose **Document > Comments**, then **Illustrations**, to see thumbnails. The **…** menu of each one has **Edit alternative text**, for the text EPUB and DOCX carry with the picture. It starts as the picture's title. For a decorative picture, clear the field and press **Enter**. **Remove illustration from text** takes out this placement without deleting the picture. To move it, remove it here and insert it again.
 
-Placements follow edits within a document. Undoing a paragraph join puts the picture back beside its original paragraph. Placements stay with the original document when you split, merge or duplicate documents, so check them again afterward.
+Placements follow edits within a document. Undoing a paragraph join puts the picture back beside its original paragraph. When you split or merge documents, placements follow the paragraph ends. Duplicating a document also copies its placements, not the image files.
 
 ## Notes on your text
 
@@ -279,7 +281,7 @@ To leave a note on a phrase or sentence without writing it into your prose:
 
 1. Select a phrase or sentence, or place the caret inside a sentence.
 2. Press **Ctrl+Alt+M** (**Option+Command+M** on macOS), choose **Edit > Add comment…**, or right-click in the text and choose **Add comment…**.
-3. At the top of the box, choose the kind of note. **Revision note** is chosen at first. Press **Tab** to switch to **Foreshadowing** and back, or click the kind.
+3. At the top of the box, choose the kind of note. **Revision note** is chosen at first. Click the kind or use **Switch the note's kind** (by default, **Tab**) to switch to **Foreshadowing** and back.
 4. Type the note and press **Enter**. Focus returns to the text right away so you can keep drafting.
 
 Press **Esc** or click outside the box to cancel.
@@ -291,7 +293,7 @@ Press **Esc** or click outside the box to cancel.
 | **Link** | A phrase that leads to a document or to a foreshadowing note. See **Link a phrase** below. | Teal |
 
 - A resolved revision note keeps a fainter mark. With the **E-paper** theme, foreshadowing is hatched and links are dotted, so you can tell the kinds apart without colour.
-- The marks follow your text as you edit or undo.
+- The marks follow your text as you edit or undo. If a word appears more than once, a note stays on the occurrence you marked. When you reload a document and the quoted words are gone, the note keeps its quotation and marks a point instead of highlighting the new text.
 - Notes are saved in `comments.toml` under `.ruqoku/data/attachments/` and never modify the document’s text file. Only revision notes can go into a text export: choose **Revision notes** in **File > Export…** to include them for self-proofreading. See [Copying and exporting](../export/).
 
 ### Head notes
@@ -311,7 +313,7 @@ When a note is cut short with "…", or folded into a round mark because the mar
 
 ### The Comments tab
 
-Open the **Comments** tab of the inspector, or choose **Document > Comments**, to see the document's notes in reading order. The command also gives the keyboard to the note at the caret, or else to the first one listed. When none are listed, it goes to the buttons that choose a kind.
+Open the **Comments** tab of the inspector, or choose **Document > Comments**, to see the document's notes in reading order. The command also gives the keyboard to the note at the caret, or else to the first one listed. When none are listed, it goes to the buttons that choose a kind. In Continuous view, adding a comment from this tab targets the document shown in the inspector. If the caret is in a different document, it moves to the start of the inspected one.
 
 - The buttons at the top choose a kind: **Revision notes**, **Foreshadowing**, **Links** or **Illustrations**, each with how many the document has. When the caret is in a note, the tab shows that note's kind.
 - Filter revision notes by **All**, **Open** or **Resolved**, and foreshadowing by **All**, **Open** or **Paid off**.
@@ -349,6 +351,8 @@ A link ties a phrase to another document, such as a setting sheet or an earlier 
 3. A list opens with the project's foreshadowing notes first, then its documents. A note's row shows its phrase, its text and its document. Type to narrow the list, while your input method is still composing too. Choose one with **Up** and **Down** and press **Enter**.
 
 A notice says what the phrase now links to, and the caret sits at the end of the phrase. **Esc** closes the list and makes no link, and your caret or selection is as it was.
+
+To add a note without changing the link, go to **Document > Comments > Links** and choose **Edit note** from its **…** menu. To remove just the note, clear the field and press **Enter**.
 
 To follow a link, **Ctrl+click** it (**Command+click** on macOS), or put the caret in it and press **Ctrl+Enter**. Its document opens in the next pane, at the top or with the foreshadowing note's phrase selected, and the text you were in keeps the keyboard. Resting the pointer on a link, or pressing **Ctrl+I** in it, shows a card with what it points at. Where a link covers a name, the link wins. See [Names](../names/).
 
@@ -394,6 +398,8 @@ The same commands are in the **View** menu. Zoom goes from 50% to 300% in steps 
 
 Each document has its own history, shared by every pane that shows it. Undo in any pane takes back the latest change to that document. Typing is one step until you pause, move the caret or start a new paragraph. Each conversion you confirm with the input method is its own step, and so is each change to ruby or emphasis.
 
+In Continuous view, Undo follows the order of edits across documents. Moving between documents keeps Redo available. A new edit in that view clears Redo for the whole view. Editing a single document in a separate pane doesn't clear Redo in the others.
+
 The history is not kept after you quit. [Snapshots and compare](../snapshots/) keeps older versions of a document. Undo in the tree is separate from undo in the text. [The project tree](../project-tree/) explains it.
 
 ## Split a document at the caret
@@ -412,5 +418,5 @@ These settings change how the text looks, never the text itself. [Settings](../s
 | **Show the document title above the text** | **Editor** | Shows the title before the first line. On by default. |
 | **Typewriter scrolling: keep the current line in the middle** | **Editor** | Keeps the line with the caret in the middle of the pane as you write. **View > Toggle typewriter scrolling** switches it too. |
 | **Ruled lines** | **Editor** | Draws thin lines between the lines of text. On by default. |
-| **Caret blink**, **Caret width** | **Editor** | Set how the caret looks. It doesn't blink with the **E-paper** theme or while your system asks for less motion. |
+| **Caret blink**, **Caret width** | **Editor** | Set how the caret looks. It doesn't blink with the **E-paper** theme or while your system asks for less motion. On Linux, Ruqoku reads this preference from the desktop portal at startup. |
 | **Underline names** | **Editor** | Underlines the names of characters, places and other name pages where each document first uses them. On by default. See [Names](../names/). |

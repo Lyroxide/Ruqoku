@@ -6,7 +6,6 @@ use ruqoku_editor::{EditorConfig, Translate};
 
 use crate::actions::*;
 
-#[derive(Clone)]
 enum Entry {
     Command {
         label_key: &'static str,
@@ -252,8 +251,6 @@ pub(crate) fn commands() -> Vec<(&'static str, Vec<&'static str>)> {
     TOP_MENUS.iter().map(of).collect()
 }
 
-/// Builds the native application menus for the current language,
-/// shortcuts, settings and recent-project list.
 pub fn build_native_menus(cx: &App) -> Vec<Menu> {
     let lang = cx.lang();
     let mut menus = Vec::with_capacity(TOP_MENUS.len() + 1);
@@ -264,7 +261,7 @@ pub fn build_native_menus(cx: &App) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action(lang.t("cmd.open_settings"), OpenSettings),
             MenuItem::separator(),
-            MenuItem::os_submenu("Services", gpui_kit::SystemMenuType::Services),
+            MenuItem::os_submenu(lang.t("menu.services"), gpui_kit::SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action(lang.t("cmd.quit"), Quit),
         ]));
@@ -275,7 +272,6 @@ pub fn build_native_menus(cx: &App) -> Vec<Menu> {
     menus
 }
 
-/// Installs (or refreshes) the native application menus via `cx.set_menus`.
 /// Call whenever the interface language, shortcuts or toggle settings change.
 /// [`set_recent`] installs them when the recent list changes.
 pub fn install(cx: &mut App) {

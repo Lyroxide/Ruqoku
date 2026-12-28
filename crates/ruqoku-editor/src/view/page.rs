@@ -30,8 +30,6 @@ pub struct Head {
     pub mode: HeadMode,
     /// Whether notes written out in full would leave too little for the text.
     pub tight: bool,
-    /// How deep the margin is, from the edge of the view to the frame.
-    pub size: f32,
     /// Between the frame and the notes, for the threads that join a note to
     /// its line.
     pub zone: f32,
@@ -139,7 +137,7 @@ impl Page {
             HeadMode::Full => zone,
         };
         let size = r.snap(size);
-        let head = Head { mode, tight, size, zone, length, foot: size - zone };
+        let head = Head { mode, tight, zone, length, foot: size - zone };
         let lead = r.lines(46.0);
         let mut p = Page::framed(r, head, size, room - size - FOOT, (lead, lead), r.whole(r.width, 10.0));
         if mode != HeadMode::None {
@@ -163,7 +161,6 @@ impl Page {
         let shown = r.whole(r.height, 0.0);
         let mut p = Page::framed(r, head, from, room - 2.0 * extra, (r.lines(26.0), r.pitch), shown);
         p.head.foot = p.frame.1 + zone;
-        p.head.size = r.width - p.frame.1;
         p.paper.1 = PAPER
             + match mode {
                 HeadMode::None => p.frame.1,
@@ -232,19 +229,19 @@ mod tests {
     fn notes_are_written_out_where_the_columns_keep_twenty_four_characters() {
         let p = Page::new(&COLUMNS);
         assert_eq!((p.head.mode, p.head.zone, p.head.length), (HeadMode::Full, 30.0, 130.0));
-        assert_eq!((p.head.size, p.head.foot), (170.0, 140.0));
+        assert_eq!((p.frame.0, p.head.foot), (170.0, 140.0));
         assert_eq!(p.length, 600.0);
         let least = FRAME + 170.0 + FOOT + 24.0 * 20.0;
         assert_eq!(Page::new(&Room { height: least, ..COLUMNS }).head.mode, HeadMode::Full);
         let p = Page::new(&Room { height: least - 1.0, ..COLUMNS });
-        assert_eq!((p.head.mode, p.head.zone, p.head.size), (HeadMode::Mini, 9.0, 50.0));
+        assert_eq!((p.head.mode, p.head.zone, p.frame.0), (HeadMode::Mini, 9.0, 50.0));
         assert_eq!(p.head.foot, 41.0);
     }
 
     #[test]
     fn the_low_margin_and_the_marks_are_the_writers_to_choose() {
         let low = Page::new(&Room { margin: Some(HeadMargin::Low), ..COLUMNS });
-        assert_eq!((low.head.size, low.head.zone, low.head.length), (122.0, 20.0, 92.0));
+        assert_eq!((low.frame.0, low.head.zone, low.head.length), (122.0, 20.0, 92.0));
         let small = [Room { height: 300.0, ..COLUMNS }, Room { width: 799.0, ..LINES }];
         for (room, tight) in [(COLUMNS, false), (LINES, false), (small[0], true), (small[1], true)] {
             for margin in std::iter::once(None).chain(HeadMargin::ALL.map(Some)) {
@@ -264,9 +261,9 @@ mod tests {
         let (exact, some, much) = (tall(811.0), tall(911.0), tall(1311.0));
         assert_eq!(exact.head.length, 130.0);
         assert_eq!(some.head.length, 190.0, "six tenths of the hundred to spare");
-        assert_eq!(some.head.size, exact.head.size + 60.0);
+        assert_eq!(some.frame.0, exact.frame.0 + 60.0);
         assert_eq!(much.head.length, 220.0, "and no more than a note can use");
-        assert!(much.head.size > 260.0, "what is left is shared: {much:?}");
+        assert!(much.frame.0 > 260.0, "what is left is shared: {much:?}");
         assert!([exact, some, much].iter().all(|p| p.length == 600.0));
         let bare = Page::new(&Room { height: 811.0, chars: 30.0, notes: false, ..COLUMNS });
         let below = 811.0 - bare.frame.1;

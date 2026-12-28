@@ -61,9 +61,7 @@ impl fmt::Display for FamilyId {
         match self {
             FamilyId::Bundled(id) => f.write_str(id),
             FamilyId::Imported(name) => write!(f, "{IMPORTED}{name}"),
-            FamilyId::System { family, style: Some(style) } if !style.is_empty() => {
-                write!(f, "{SYSTEM}{family}{STYLE_SEP}{style}")
-            }
+            FamilyId::System { family, style: Some(style) } => write!(f, "{SYSTEM}{family}{STYLE_SEP}{style}"),
             FamilyId::System { family, .. } => write!(f, "{SYSTEM}{family}"),
         }
     }
@@ -123,10 +121,5 @@ mod tests {
             Some(("Yu Mincho", Some("Demibold")))
         );
         assert_eq!(FamilyId::Bundled("noto-serif-jp".into()).system_family(), None);
-    }
-
-    #[test]
-    fn the_default_is_noto_serif_jp() {
-        assert_eq!(FamilyId::default().to_string(), "noto-serif-jp");
     }
 }

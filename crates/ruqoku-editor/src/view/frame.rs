@@ -1,10 +1,9 @@
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::{App, Background, Bounds, Context, FontId, Hsla, Pixels, Point, Window, point, px, rgb};
+use gpui_kit::{App, Background, Bounds, Context, Hsla, Pixels, Point, Window, point, px, rgb};
 
 use ruqoku_core::comments::{Comment, Kind};
 use ruqoku_core::doc::{Paragraph, Pos};
@@ -151,7 +150,7 @@ impl EditorView {
         let family = look.and_then(|l| l.family.as_ref()).unwrap_or(&ap.font);
         let style = Style {
             mode: self.mode,
-            chain: cfg.font_chain(family, 400),
+            chain: cfg.engine().fonts.chain(family, 400),
             size,
             pitch,
             letter_spacing: ap.letter_spacing,
@@ -327,7 +326,6 @@ impl EditorView {
         self.composing.as_ref().is_some_and(|c| c.src == src && c.comp.hides(para))
     }
 
-    /// The composition in paragraph `para` of `src`, if there is one.
     fn comp_at(&self, src: usize, para: usize) -> Option<&Composition> {
         self.composing.as_ref().filter(|c| c.src == src && c.comp.para == para).map(|c| &c.comp)
     }
@@ -572,9 +570,8 @@ impl EditorView {
             Some(Dimming::Paragraph) => Some(Lit::Paragraph),
             Some(Dimming::Line) => Some(caret.as_ref().map_or(Lit::Paragraph, |c| Lit::Line(c.line as u32))),
             Some(Dimming::Sentence) => {
-                let composed =
-                    self.comp_at(h.src, h.pos.para).map(|c| c.composed_paragraph(self.doc(h.src, cx)).0.text);
-                let text = composed.as_deref().unwrap_or(&self.rows.row(caret_row).para.text);
+                let composed = self.comp_at(h.src, h.pos.para).and(self.comp_layout.as_ref());
+                let text = composed.map_or(&self.rows.row(caret_row).para.text, |c| &c.para.text);
                 Some(Lit::Text(ruqoku_core::text::sentence_at(text, caret_off)))
             }
         };
@@ -635,8 +632,6 @@ impl EditorView {
             clip,
             rules: Vec::new(),
             ink: ink_c,
-            selection: hsla(pick),
-            warning: hsla(colors.warning),
             inserted: hsla(colors.link.line),
             deleted: hsla(colors.danger),
             draws: Vec::new(),
@@ -654,24 +649,9 @@ impl EditorView {
             scale,
             pending_layout: pending,
         };
-        let around = px(g.style.size * 2.0);
-        let cull = Bounds::from_corners(
-            point(clip.left() - around, clip.top() - around),
-            point(clip.right() + around, clip.bottom() + around),
-        );
-        let reg_count = cx.global::<EditorConfig>().engine().fonts.face_count();
-        let faces = || g.style.chain.iter().chain(&g.title_style.chain).copied();
-        if self.fonts_cache.0 != reg_count || faces().any(|id| !self.fonts_cache.1.contains_key(&id)) {
-            let cfg = cx.global::<EditorConfig>();
-            let map: HashMap<FaceId, FontId> = faces()
-                .chain(cfg.engine().fonts.faces().iter().map(|f| f.id))
-                .filter_map(|id| config::font_id(cx, id).map(|fid| (id, fid)))
-                .collect();
-            self.fonts_cache = (reg_count, Rc::new(map));
-        }
-        let fonts = Rc::clone(&self.fonts_cache.1);
+        let cull = clip.dilate(px(g.style.size * 2.0));
         let scroll = g.snap(self.scroll);
-        let ctx = GlyphCtx { place: Scrolled { geom: &g, scroll }, cull, fonts: &fonts };
+        let ctx = GlyphCtx { place: Scrolled { geom: &g, scroll }, cull };
         let pitch = g.style.pitch;
         let vis = self.visible_rows(g.viewport);
         let ruling = Ruling {
@@ -695,39 +675,8 @@ impl EditorView {
             band.a = if dark { 0.08 } else { 0.05 };
             f.fill(g.strip(-past, g.style.line_length + past, (b0, b0 + pitch - g.hair()), scroll), band);
         }
-        if underline_names && !every_name {
-            let mut read_to: Vec<(usize, usize)> = Vec::new();
-            for row in vis.clone() {
-                let RowRef::Para(src, para) = self.rows.locate(row) else { continue };
-                match read_to.last_mut() {
-                    Some((s, last)) if *s == src => *last = para,
-                    _ => read_to.push((src, para)),
-                }
-            }
-            for (src, last) in read_to {
-                f.pending_layout |= !self.read_first_uses(src, last, cx);
-            }
-        }
-        let mut vis_comments: Vec<(usize, Vec<usize>)> = Vec::new();
-        for row in vis.clone() {
-            let RowRef::Para(src, para) = self.rows.locate(row) else { continue };
-            if self.source(src).read(cx).comments().is_empty() {
-                continue;
-            }
-            if let Some((_, list)) = vis_comments.iter_mut().find(|(s, _)| *s == src) {
-                list.push(para);
-            } else {
-                vis_comments.push((src, vec![para]));
-            }
-        }
-        for (src, paras) in &mut vis_comments {
-            let lo = paras.iter().copied().min().unwrap_or(0);
-            let hi = paras.iter().copied().max().unwrap_or(0);
-            let comments = self.source(*src).read(cx).comments();
-            let end = comments.partition_point(|c| c.start.para <= hi);
-            paras.clear();
-            paras.extend((0..end).filter(|&k| comments[k].end.para >= lo));
-        }
+        let mut visible_source = None;
+        let mut visible_comments = Vec::new();
         let mut link_spans: Vec<Range<usize>> = Vec::new();
         let active = crate::colors::find_colors(&colors, true);
         let other = crate::colors::find_colors(&colors, false);
@@ -738,7 +687,7 @@ impl EditorView {
             GlyphKind::Emoji(_) => ink_c,
             _ => color,
         };
-        for row in vis {
+        for row in vis.clone() {
             let pb = self.rows.start(row);
             let (src, i) = match self.rows.locate(row) {
                 RowRef::Heading(src) => {
@@ -764,6 +713,17 @@ impl EditorView {
                 }
                 RowRef::Para(src, i) => (src, i),
             };
+            if visible_source != Some(src) {
+                visible_source = Some(src);
+                let end = self.rows.paras(src).min(vis.end - self.rows.para_row(src, 0));
+                if underline_names && !every_name {
+                    f.pending_layout |= !self.read_first_uses(src, end - 1, cx);
+                }
+                let notes = self.source(src).read(cx).comments();
+                let past = notes.partition_point(|c| c.start.para < end);
+                visible_comments.clear();
+                visible_comments.extend((0..past).filter(|&k| notes[k].end.para >= i));
+            }
             let Some(l) = self.layout_row(row, &g, &engine, cx) else { continue };
             let marks_names = (underline_names || self.traced.is_some()) && self.comp_at(src, i).is_none();
             let names = marks_names.then(|| self.names_in(row, src, cx));
@@ -771,8 +731,7 @@ impl EditorView {
             if show_invisibles || show_fullwidth_spaces {
                 let mut faint = secondary_c;
                 faint.a = if dark { 0.45 } else { 0.42 };
-                let composed = comp.map(|c| c.composed_paragraph(self.doc(src, cx)).0.text);
-                let text = composed.as_deref().unwrap_or(&self.rows.row(row).para.text);
+                let text = comp.and(self.comp_layout.as_ref()).map_or(&self.rows.row(row).para.text, |c| &c.para.text);
                 emit_invisibles(&mut f, &l, text, pb, faint, show_invisibles, &ctx);
             }
             let on_line = |line: usize, i0: f32, i1: f32| {
@@ -784,8 +743,7 @@ impl EditorView {
                 let ext = l.lines.get(last).map(|x| x.extent).unwrap_or(0.0);
                 on_line(last, ext, ext + g.style.size * 0.5)
             };
-            let active_comments: &[usize] =
-                vis_comments.iter().find(|(s, _)| *s == src).map_or(&[], |(_, v)| v.as_slice());
+            let active_comments = visible_comments.as_slice();
             if let Some(found) = &names {
                 let comments = self.source(src).read(cx).comments();
                 let para_len = self.rows.row(row).para.text.len();
@@ -847,12 +805,13 @@ impl EditorView {
                                     });
                                 }
                                 if let Some(target) = c.target() {
-                                    f.links.push(super::links::LinkMark {
+                                    f.links.push(super::LinkAt {
                                         start: DocPos::new(src, c.start),
                                         end: DocPos::new(src, c.end),
-                                        note_id: c.id.clone(),
+                                        note: c.id.clone(),
                                         target: target.clone(),
-                                        hit_area: super::names::hit_area(&g, &l, line, i0, i1, pb, scroll),
+                                        anchor: super::names::hit_area(&g, &l, line, i0, i1, pb, scroll),
+                                        mode: self.mode,
                                     });
                                 }
                             }
@@ -946,10 +905,10 @@ impl EditorView {
             emit_glyphs(&mut f.draws, &l, pb, ink_of, &ctx, cx);
             if let Some((r, goes_on)) = picked {
                 for (line, i0, i1) in l.range_rects(r) {
-                    f.fill(on_line(line, i0, i1), f.selection);
+                    f.fill(on_line(line, i0, i1), hsla(pick));
                 }
                 if goes_on {
-                    f.fill(break_rect(), f.selection);
+                    f.fill(break_rect(), hsla(pick));
                 }
             }
             if let Some(c) = comp {
@@ -977,7 +936,7 @@ impl EditorView {
                             from: g.point(i0, b, scroll),
                             to: g.point(i1, b, scroll),
                             thickness: 1.0,
-                            color: f.warning,
+                            color: hsla(colors.warning),
                         });
                     }
                 }
@@ -1000,7 +959,7 @@ impl EditorView {
         });
         let across = caret.as_ref().map(|c| self.across(caret_row, c.line, &g));
         self.note_caret(across, caret_rect, &g, cx);
-        if self.focus.is_focused(window) && (self.blink_on || self.composing.is_some()) {
+        if self.is_focused && (self.blink_on || self.composing.is_some()) {
             f.caret = caret_rect.map(|r| (r, accent));
         }
         f
@@ -1069,7 +1028,6 @@ fn inset(a: f32, b: f32, pad: f32) -> (f32, f32) {
     (a + p, (b - p).max(a + p + 1.0))
 }
 
-#[allow(clippy::too_many_arguments, reason = "internal helper taking frame and layout geometry")]
 fn emit_invisibles(
     f: &mut Frame,
     l: &ParagraphLayout,
@@ -1080,6 +1038,11 @@ fn emit_invisibles(
     ctx: &GlyphCtx<Scrolled>,
 ) {
     let (g, scroll, cull) = (ctx.place.geom, ctx.place.scroll, ctx.cull);
+    let mut push = |kind, bounds, polylines| {
+        if cull.intersects(&bounds) {
+            f.invisibles.push(InvisibleDraw { mark: InvisibleMark { kind, bounds }, color, polylines });
+        }
+    };
     let size = l.size;
     for cb in &l.clusters[ctx.clusters_in_view(l, pb)] {
         let Some(cluster) = text.get(cb.start as usize..cb.end as usize) else { continue };
@@ -1090,13 +1053,7 @@ fn emit_invisibles(
                 let (i0, i1) = inset(cb.inline0, cb.inline1, pad);
                 let (b0, b1) = inset(pb + e0, pb + e1, pad);
                 let bounds = g.rect(i0, i1, b0, b1, scroll);
-                if cull.intersects(&bounds) {
-                    f.invisibles.push(InvisibleDraw {
-                        mark: InvisibleMark { kind: InvisibleKind::FullWidthSpace, bounds },
-                        color,
-                        polylines: Vec::new(),
-                    });
-                }
+                push(InvisibleKind::FullWidthSpace, bounds, Vec::new());
             }
             " " if show_all => {
                 let (e0, e1) = l.line_em(cb.line as usize);
@@ -1104,13 +1061,7 @@ fn emit_invisibles(
                 let bm = pb + (e0 + e1) / 2.0;
                 let r = (size * 0.085).clamp(1.25, 2.5);
                 let bounds = g.rect(im - r, im + r, bm - r, bm + r, scroll);
-                if cull.intersects(&bounds) {
-                    f.invisibles.push(InvisibleDraw {
-                        mark: InvisibleMark { kind: InvisibleKind::HalfWidthSpace, bounds },
-                        color,
-                        polylines: Vec::new(),
-                    });
-                }
+                push(InvisibleKind::HalfWidthSpace, bounds, Vec::new());
             }
             "\t" if show_all => {
                 let (e0, e1) = l.line_em(cb.line as usize);
@@ -1121,17 +1072,14 @@ fn emit_invisibles(
                 let b = a + len;
                 let w = (size * 0.18).clamp(2.5, 4.5);
                 let bounds = g.rect(a, b, bm - w, bm + w, scroll);
-                if cull.intersects(&bounds) {
-                    let polylines = vec![
+                push(
+                    InvisibleKind::Tab,
+                    bounds,
+                    vec![
                         vec![g.point(a, bm, scroll), g.point(b, bm, scroll)],
                         vec![g.point(b - w, bm - w, scroll), g.point(b, bm, scroll), g.point(b - w, bm + w, scroll)],
-                    ];
-                    f.invisibles.push(InvisibleDraw {
-                        mark: InvisibleMark { kind: InvisibleKind::Tab, bounds },
-                        color,
-                        polylines,
-                    });
-                }
+                    ],
+                );
             }
             _ => {}
         }
@@ -1146,16 +1094,13 @@ fn emit_invisibles(
         let b1 = pb + e1 - size * 0.24;
         let w = (size * 0.15).clamp(2.0, 4.0);
         let bounds = g.rect(i0, i1, b0.min(b1 - w), (b1 + w).max(b0 + 1.0), scroll);
-        if cull.intersects(&bounds) {
-            let polylines = vec![
+        push(
+            InvisibleKind::ParagraphEnd,
+            bounds,
+            vec![
                 vec![g.point(i1, b0, scroll), g.point(i1, b1, scroll), g.point(i0, b1, scroll)],
                 vec![g.point(i0 + w, b1 - w, scroll), g.point(i0, b1, scroll), g.point(i0 + w, b1 + w, scroll)],
-            ];
-            f.invisibles.push(InvisibleDraw {
-                mark: InvisibleMark { kind: InvisibleKind::ParagraphEnd, bounds },
-                color,
-                polylines,
-            });
-        }
+            ],
+        );
     }
 }

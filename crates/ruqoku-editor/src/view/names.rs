@@ -62,13 +62,7 @@ impl NameAt {
     /// first, then the others in tree order.
     pub fn pages(&self) -> Vec<ItemId> {
         let (titles, aliases): (Vec<&Name>, Vec<&Name>) = self.names.iter().partition(|n| n.is_title);
-        let mut pages: Vec<ItemId> = Vec::new();
-        for n in titles.into_iter().chain(aliases) {
-            if !pages.contains(&n.page) {
-                pages.push(n.page.clone());
-            }
-        }
-        pages
+        titles.into_iter().chain(aliases).map(|n| n.page.clone()).collect()
     }
 }
 
@@ -236,7 +230,6 @@ pub(super) fn emit_names(
     let vis_start = l.lines[seen.start].start;
     let vis_end = l.lines[seen.end - 1].end;
     let start_idx = found.partition_point(|m| m.range.end <= vis_start);
-    let mut cluster_cursor = l.lines[seen.start].first_cluster;
     let film = Hsla { a: f.ink.a * 0.09, ..f.ink };
 
     type Ends = (DocPos, DocPos);
@@ -263,34 +256,10 @@ pub(super) fn emit_names(
         if in_a_link && mark != NameLine::Solid {
             continue;
         }
-        if cluster_cursor < l.clusters.len() && (l.clusters[cluster_cursor].end as usize) <= m.range.start {
-            cluster_cursor += l.clusters[cluster_cursor..].partition_point(|cl| (cl.end as usize) <= m.range.start);
-        }
         let at = |off| DocPos::new(src, Pos::new(para, off));
         let ends = (at(m.range.start), at(m.range.end));
-        let mut cur: Option<(usize, f32, f32)> = None;
-        let mut ci = cluster_cursor;
-        while let Some(cl) = l.clusters.get(ci) {
-            if (cl.start as usize) >= m.range.end {
-                break;
-            }
-            let line = cl.line as usize;
-            match &mut cur {
-                Some((ln, i0, i1)) if *ln == line => {
-                    *i0 = i0.min(cl.inline0);
-                    *i1 = i1.max(cl.inline1);
-                }
-                Some((ln, i0, i1)) => {
-                    push_run(*ln, *i0, *i1, ends, &m.names, mark);
-                    cur = Some((line, cl.inline0, cl.inline1));
-                }
-                None => cur = Some((line, cl.inline0, cl.inline1)),
-            }
-            ci += 1;
-        }
-        if let Some((ln, i0, i1)) = cur {
+        for (ln, i0, i1) in l.range_rects(m.range.start.max(vis_start)..m.range.end.min(vis_end)) {
             push_run(ln, i0, i1, ends, &m.names, mark);
         }
-        cluster_cursor = ci.saturating_sub(1);
     }
 }

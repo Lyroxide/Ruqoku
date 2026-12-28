@@ -26,7 +26,6 @@ def caps(img, box):
     L = [[lum(img.getpixel((x, y))) for x in range(x0, x1)] for y in range(y0, y1)]
     h, w = len(L), len(L[0])
     found = []
-    seen = set()
     for y in range(1, h - 10):
         x = 0
         while x < w:
@@ -35,7 +34,7 @@ def caps(img, box):
             start = x
             while x < w and L[y][x] > L[y + 1][x] + 8 and L[y + 1][x] > L[y - 1][x] + 4:
                 x += 1
-            if x - start < 6 or (start, y) in seen:
+            if x - start < 6:
                 x += 1
                 continue
             fill, col = L[y + 1][start], start + 1
@@ -53,7 +52,6 @@ def caps(img, box):
                 right += 1
             if left == 0 or right + 1 >= w:
                 continue
-            seen.add((start, y))
             top = y + 1
             ink = lambda v: v > fill + 40
             rows = [r for r in range(top, bottom + 1) if any(ink(L[r][c]) for c in range(left, right + 1))]

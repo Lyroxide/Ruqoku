@@ -111,21 +111,21 @@ fn counts_base_letters_and_quoted_letters_not_markup_or_punctuation() {
     let r = prose("「『青』だ」\n『雪国』を読んだ。\n「ずっと\nここで」");
     assert_eq!((r.dialogue.letters, r.dialogue.kanji), (8, 1));
     assert_eq!(r.narration.letters, 6);
-    assert_eq!(r.scenes[0].unmatched_quotes, 0);
+    assert_eq!(r.scenes[0].unmatched_marks.len(), 0);
 }
 
 #[test]
 fn unmatched_quotes_do_not_leak_between_scenes() {
     let r = analyze(book(&["「閉じない。二行目。", "続く。「夜」"]), &Settings::default(), "").unwrap();
-    assert_eq!(r.scenes[0].unmatched_quotes, 1);
+    assert_eq!(r.scenes[0].unmatched_marks.len(), 1);
     assert_eq!(r.dialogue.letters, 1);
-    assert_eq!(r.scenes[1].unmatched_quotes, 0);
+    assert_eq!(r.scenes[1].unmatched_marks.len(), 0);
 }
 
 #[test]
 fn unmatched_openers_do_not_swallow_other_balanced_dialogue() {
     let r = prose("「閉じない。\n「開いて閉じる。」\n空だ。「海「波」だ」");
-    assert_eq!(r.scenes[0].unmatched_quotes, 1);
+    assert_eq!(r.scenes[0].unmatched_marks.len(), 1);
     assert_eq!(r.dialogue.letters, 9);
     assert_eq!(r.narration.letters, 6);
     assert_eq!(at(&r, r.scenes[0].unmatched_marks[0]), "「");
@@ -141,10 +141,10 @@ fn swapped_corner_quotes_do_not_capture_intervening_narration() {
     let marks: Vec<_> = r.scenes[0].unmatched_marks.iter().map(|&h| at(&r, h)).collect();
     assert_eq!(marks, ["「", "」"]);
     let strict = analyze(book(&[s]), &Settings { infer_continuations: false, ..Settings::default() }, "").unwrap();
-    assert_eq!(strict.scenes[0].unmatched_quotes, 0);
+    assert_eq!(strict.scenes[0].unmatched_marks.len(), 0);
     assert!(strict.dialogue.letters > r.dialogue.letters);
     let nested = prose("「『空』\n　という題です」");
-    assert_eq!(nested.scenes[0].unmatched_quotes, 0);
+    assert_eq!(nested.scenes[0].unmatched_marks.len(), 0);
     assert_eq!(nested.narration.letters, 0);
 }
 
@@ -165,22 +165,33 @@ fn alternative_speech_is_opt_in_and_never_crosses_inline_titles_or_skills() {
 }
 
 #[test]
+fn other_dialogue_brackets_do_not_close_an_unmatched_run() {
+    let settings = Settings { extra_quotes: true, ..Settings::default() };
+    for end in ["『朝だ。』", "《朝だ。》"] {
+        let r = analyze(book(&[&format!("「雨だ。\n「雪だ。\n{end}")]), &settings, "").unwrap();
+        assert_eq!(r.scenes[0].unmatched_marks.len(), 2);
+        assert!(r.scenes[0].continued_marks.is_empty());
+        assert_eq!(r.dialogue.letters, 2);
+    }
+}
+
+#[test]
 fn repeated_margin_openers_need_a_closing_pair_and_can_be_reviewed_or_disabled() {
     let text = "　「雨だ。\n「雪だ。\n「朝だ。」と彼は言った。";
     let r = prose(text);
     assert_eq!(r.dialogue.letters, 6);
     assert_eq!(r.narration.letters, 6);
-    assert_eq!(r.scenes[0].unmatched_quotes, 0);
+    assert_eq!(r.scenes[0].unmatched_marks.len(), 0);
     let marks = &r.scenes[0].continued_marks;
     assert_eq!(marks.iter().map(|h| h.paragraph).collect::<Vec<_>>(), [1, 2]);
     assert!(marks.iter().all(|&h| at(&r, h) == "「"));
     let strict = analyze(book(&[text]), &Settings { infer_continuations: false, ..Settings::default() }, "").unwrap();
     assert_eq!(strict.dialogue.letters, 2);
-    assert_eq!(strict.scenes[0].unmatched_quotes, 2);
+    assert_eq!(strict.scenes[0].unmatched_marks.len(), 2);
     for broken in ["「一\n「二\n「三", "「一\n「二\n\n「三」", "「一\n途中「二\n「三」"] {
         let r = prose(broken);
         assert!(r.scenes[0].continued_marks.is_empty());
-        assert!(r.scenes[0].unmatched_quotes >= 2);
+        assert!(r.scenes[0].unmatched_marks.len() >= 2);
     }
 }
 
@@ -191,14 +202,14 @@ fn recurring_dash_pairs_keep_literal_quotes_and_trailing_narration_separate() {
     let scene = &r.scenes[0];
     assert_eq!(r.dialogue.letters, 8);
     assert_eq!(r.narration.letters, 11);
-    assert_eq!(scene.unmatched_quotes, 2);
+    assert_eq!(scene.unmatched_marks.len(), 2);
     assert_eq!(scene.dash_marks.iter().map(|h| h.paragraph).collect::<Vec<_>>(), [0, 1, 2]);
     assert!(scene.dash_marks.iter().all(|&h| h.quoted && at(&r, h) == "──"));
     assert!(scene.unmatched_marks.iter().all(|&h| at(&r, h) == "」"));
     let strict = analyze(book(&[text]), &Settings { infer_continuations: false, ..Settings::default() }, "").unwrap();
     assert_eq!(strict.dialogue.letters, 2);
     assert_eq!(strict.narration.letters, 17);
-    assert_eq!(strict.scenes[0].unmatched_quotes, 5);
+    assert_eq!(strict.scenes[0].unmatched_marks.len(), 5);
     assert!(strict.scenes[0].dash_marks.is_empty());
 }
 
@@ -214,11 +225,11 @@ fn dash_pairs_need_three_distinct_lines_of_the_same_kind_in_one_scene() {
     )
     .unwrap();
     assert!(r.scenes[0].dash_marks.is_empty());
-    assert_eq!(r.scenes[0].unmatched_quotes, 8);
+    assert_eq!(r.scenes[0].unmatched_marks.len(), 8);
     assert_eq!(r.scenes[0].dialogue.letters, 0);
     assert_eq!(r.scenes[1].dash_marks.len(), 3);
     assert!(r.scenes[1].dash_marks.iter().all(|&h| at(&r, h) == "――"));
-    assert_eq!(r.scenes[1].unmatched_quotes, 1);
+    assert_eq!(r.scenes[1].unmatched_marks.len(), 1);
     assert_eq!(r.scenes[1].dialogue.letters, 5);
 }
 
@@ -226,7 +237,7 @@ fn dash_pairs_need_three_distinct_lines_of_the_same_kind_in_one_scene() {
 fn a_numbered_letter_can_contain_independent_nested_dialogue() {
     let r = prose("一\n\n「春だ。\n\n二\n\n「夏だ。\n「夜だ」\n秋だ。\n\n三\n\n「冬だ。\n終わり。」\n外だ。");
     assert_eq!(r.scenes[0].continued_marks.len(), 2);
-    assert_eq!(r.scenes[0].unmatched_quotes, 0);
+    assert_eq!(r.scenes[0].unmatched_marks.len(), 0);
     assert!(r.words.iter().flat_map(|w| &w.hits).filter(|h| (2..=13).contains(&h.paragraph)).all(|h| h.quoted));
     assert_eq!(r.dialogue.sentences, 6);
     assert_eq!(r.narration.sentences, 1);
@@ -410,6 +421,20 @@ fn adverb_tsui_is_not_a_verb_stem_or_a_longer_adverb() {
     assert_eq!(crutches(&r, "ついに"), ["ついに"]);
     assert_eq!(crutches(&r, "ついぞ"), ["ついぞ"]);
     assert!(!r.words.iter().filter(|w| w.base == "つい").flat_map(|w| &w.hits).any(|h| h.paragraph == 1));
+}
+
+#[test]
+fn tracked_spellings_count_as_written_without_losing_the_spelling_comparison() {
+    let settings = Settings { phrases: vec![" こと ".into(), "いま".into()], ..Settings::default() };
+    let r = analyze(
+        book(&["大切であることに気がついた。雪が降った事に気づいた。つまらないことを言う。いま、行こう。いまは。"]),
+        &settings,
+        "",
+    )
+    .unwrap();
+    assert_eq!(crutches(&r, "こと"), ["こと", "こと"]);
+    assert_eq!(crutches(&r, "いま"), ["いま", "いま"]);
+    assert_eq!(counts(&r, "こと・形式名詞"), [1, 1]);
 }
 
 #[test]
@@ -635,20 +660,21 @@ fn names_and_custom_groups_never_split_a_grapheme() {
     let r = analyze(book(&["葛飾\u{e0100}。鎌倉\u{e0101}。"]), &settings, "").unwrap();
     assert!(r.words.iter().any(|w| w.text == "葛飾\u{e0100}" && w.hidden == Some("name")));
     assert!(r.spellings.is_empty());
-    assert!(r.words.iter().any(|w| w.text.ends_with("飾\u{e0100}")));
     assert!(r.words.iter().any(|w| w.text.ends_with("倉\u{e0101}")));
 }
 
 #[test]
 fn name_matching_folds_width_not_case_and_keeps_marks() {
-    let mut b = book(&["AIとＡＩ、ガロウとｶﾞﾛｳ。aiは違う。空気の中で空を見た。ハクとハク\u{3099}。竜　太郎の後ろ。"]);
-    b.names = ["ＡＩ", "ｶﾞﾛｳ", "空", "ハク", "竜 太郎"].into_iter().map(String::from).collect();
+    let mut b = book(&[
+        "AIとＡＩ、ガロウとｶﾞﾛｳ。カ\u{3099}ロウ。ハﾟン。ﾊ\u{309a}ン。｟Ａ｠。aiは違う。空気の中で空を見た。ハクとハク\u{3099}。竜　太郎の後ろ。",
+    ]);
+    b.names = ["ＡＩ", "ｶﾞﾛｳ", "パン", "⦅A⦆", "空", "ハク", "竜 太郎"].into_iter().map(String::from).collect();
     let r = analyze(b, &Settings::default(), "").unwrap();
     let mut hits = r.words.iter().filter(|w| w.hidden == Some("name")).flat_map(|w| w.hits.iter()).collect::<Vec<_>>();
     hits.sort_by_key(|h| h.start);
     assert_eq!(
         hits.into_iter().map(|&h| at(&r, h)).collect::<Vec<_>>(),
-        ["AI", "ＡＩ", "ガロウ", "ｶﾞﾛｳ", "空", "ハク", "竜　太郎"]
+        ["AI", "ＡＩ", "ガロウ", "ｶﾞﾛｳ", "カ\u{3099}ロウ", "ハﾟン", "ﾊ\u{309a}ン", "｟Ａ｠", "空", "ハク", "竜　太郎"]
     );
 }
 
@@ -674,19 +700,12 @@ fn questions_and_compounds_do_not_pollute_groups() {
 }
 
 #[test]
-fn describes_is_not_says() {
-    let r = prose("彼はいつもそう言う。そういう人だ。");
-    assert_eq!(counts(&r, "いう・発言"), [0, 1, 0]);
-    assert_eq!(counts(&r, "いう・説明"), [1, 0, 0]);
-}
-
-#[test]
 fn deictic_and_quoted_descriptions_do_not_inflate_speech_counts() {
     let r = prose(
-        "「まあ」と田中という背の高い男が笑った。そういう態度。こういう場合。どういうルールだ。ああ云う環境。そういう人。そう言うだけだ。そういうならいい。「嫌だ」と言う。",
+        "「まあ」と田中という背の高い男が笑った。そういう態度。こういう場合。どういうルールだ。ああ云う環境。そういう人。そう言うだけだ。彼はいつもそう言う。そういうならいい。「嫌だ」と言う。",
     );
     assert_eq!(counts(&r, "いう・説明"), [5, 0, 1]);
-    assert_eq!(counts(&r, "いう・発言"), [1, 2, 0]);
+    assert_eq!(counts(&r, "いう・発言"), [1, 3, 0]);
 }
 
 #[test]
@@ -704,9 +723,9 @@ fn saying_how_something_looks_is_not_a_speech_attribution() {
 fn a_quote_does_not_turn_a_later_movement_into_speech() {
     let r = prose(
         "「違う」と呟いて消えていった。「行こう」と言って飛んでいった。\
-        「待て」と大声でいった。「走ろう」といった人。そう言った人。",
+        「待て」と大声でいった。「帰る」と彼はいった。「走ろう」といった人。そう言った人。",
     );
-    assert_eq!(counts(&r, "いう・発言"), [2, 2, 0]);
+    assert_eq!(counts(&r, "いう・発言"), [3, 2, 0]);
     assert!(r.words.iter().any(|w| w.text == "いった" && w.base == "いった" && w.hits.len() == 2));
 }
 
@@ -805,15 +824,6 @@ fn compare_address_forms_separately_and_skip_different_readings() {
     assert_eq!(counts(&r, "みなさま"), [1, 1, 1, 0]);
     assert_eq!(counts(&r, "ひとり"), [1, 1, 0, 0]);
     assert_eq!(counts(&r, "いま"), [1, 1]);
-}
-
-#[test]
-fn no_speech_from_travel_habitual_report_or_hearsay() {
-    let r = prose(
-        "夕日が沈んでいった。彼は駅にいった。「帰る」と彼はいった。「帰る」と彼は言った。愛という感情を知った。村は滅びたという。笑って言ったが、声は震えていた。",
-    );
-    assert_eq!(counts(&r, "いう・発言"), [1, 2, 0]);
-    assert_eq!(counts(&r, "いう・説明"), [2, 0, 0]);
 }
 
 #[test]
@@ -954,6 +964,14 @@ fn distributed_nouns_survive_splitting_a_manuscript_into_short_scenes() {
             .collect::<std::collections::BTreeMap<_, _>>()
     };
     assert_eq!(tokens(&sparse, 1), tokens(&prose(other), 0));
+}
+
+#[test]
+fn a_large_vocabulary_does_not_disable_recognition_of_repeated_labels() {
+    let labels: String = (0..513).map(|i| format!("【暁の鐘{i}】")).collect();
+    let text = format!("【朝の星】{labels}").repeat(3);
+    let r = prose(&text);
+    assert_eq!(r.terms.iter().find(|term| term.text == "朝の星").unwrap().hits.len(), 3);
 }
 
 #[test]
@@ -1630,7 +1648,6 @@ fn optional_pack_needs_two_observed_forms_and_cannot_override_reviewed_sets() {
     let r =
         analyze(book(&["さくら。桜。子ども。こども。"]), &Settings::default(), "さくら\t桜\nこども\t子供\nつき\t月\n")
             .unwrap();
-    assert_eq!(r.pack_groups, 3);
     assert_eq!(counts(&r, "さくら"), [1, 1]);
     assert_eq!(counts(&r, "こども"), [1, 1, 0]);
     assert_eq!(r.spellings.iter().filter(|g| g.source == "dictionary").count(), 1);

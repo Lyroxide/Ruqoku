@@ -1,16 +1,13 @@
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Subscription, Window,
 };
 
 use ruqoku_editor::Translate;
-use ruqoku_editor::keymap::context::CHOOSER;
 
-use crate::actions::*;
 use crate::theme::chrome;
-use crate::widgets::{self, Named};
+use crate::widgets;
 
 #[derive(Clone, Debug)]
 pub enum SnapshotPromptEvent {
@@ -59,51 +56,19 @@ impl Render for SnapshotPrompt {
         let c = chrome(cx);
         let title = lang.t("cmd.take_snapshot_titled");
         let name = lang.t("inspector.snapshot_name");
-        let panel = widgets::dialog("snapshot-prompt", title.clone(), widgets::DIALOG, &c)
-            .key_context(CHOOSER)
-            .track_focus(&self.focus)
-            .on_action(widgets::confirm_unless_button_focused(
-                &self.focus,
-                |this: &mut Self, _, cx| this.take(cx),
-                cx,
-            ))
-            .on_action(cx.listener(|_, _: &ChooserCancel, _, cx| cx.emit(SnapshotPromptEvent::Dismissed)))
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(SnapshotPromptEvent::Dismissed)))
-            .on_action(widgets::keep_enter_in_field)
-            .child(widgets::header(
-                &c,
-                title,
-                widgets::close_button(
-                    "snapshot-prompt-close",
-                    cx,
-                    cx.listener(|_, _, _, cx| cx.emit(SnapshotPromptEvent::Dismissed)),
-                ),
-                cx,
-            ))
-            .child(
-                widgets::dialog_body("snapshot-prompt-body").child(
-                    widgets::field_row(name.clone(), widgets::input(&self.input).aria_label(name), &c)
-                        .debug_selector(|| "snapshot-title".into()),
-                ),
-            )
-            .child(widgets::footer(
-                &c,
-                String::new(),
-                false,
-                widgets::button("snapshot-prompt-cancel")
-                    .debug_selector(|| "snapshot-prompt-cancel".into())
-                    .named(lang.t("common.cancel"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SnapshotPromptEvent::Dismissed))),
-                widgets::button("snapshot-prompt-take")
-                    .debug_selector(|| "snapshot-prompt-take".into())
-                    .primary()
-                    .named(lang.t("cmd.take_snapshot"))
-                    .on_click(cx.listener(|this, _, _, cx| this.take(cx))),
-            ));
-        widgets::centred_modal(
-            "snapshot-prompt-backdrop",
-            cx.listener(|_, _, _, cx| cx.emit(SnapshotPromptEvent::Dismissed)),
-            panel,
-        )
+        let panel = widgets::dialog("snapshot-prompt", title.clone(), widgets::DIALOG, &c);
+        let body = widgets::dialog_body("snapshot-prompt-body").child(
+            widgets::field_row(name.clone(), widgets::input(&self.input).aria_label(name), &c)
+                .debug_selector(|| "snapshot-title".into()),
+        );
+        widgets::Form {
+            title,
+            focus: &self.focus,
+            cancel_id: "snapshot-prompt-cancel",
+            accept: widgets::primary_button("snapshot-prompt-take", lang.t("cmd.take_snapshot")),
+            confirm: |this: &mut Self, _, cx| this.take(cx),
+            cancel: |_, _, cx| cx.emit(SnapshotPromptEvent::Dismissed),
+        }
+        .show("snapshot-prompt-backdrop", panel, body, (String::new(), false), &c, cx)
     }
 }

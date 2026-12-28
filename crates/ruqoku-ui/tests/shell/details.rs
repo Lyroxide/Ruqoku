@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::{EntityInputHandler, ExternalPaths, FileDropEvent, Pixels, Point, VisualTestContext};
+use gpui_kit::{EntityInputHandler, ExternalPaths, FileDropEvent, VisualTestContext};
 use ruqoku_core::memos::{self, MemoRef};
 use ruqoku_core::project::{CustomFieldType, CustomValue};
 use ruqoku_core::save_queue::{Failure, WriteError};
@@ -44,6 +44,7 @@ fn drop_picture(cx: &mut TestAppContext, win: &Win, path: &Path, selector: &'sta
 fn drop_files(cx: &mut TestAppContext, win: &Win, paths: Vec<PathBuf>, selector: &'static str) {
     let paths = ExternalPaths(paths.into_iter().collect());
     let position = win.bounds_of(cx, selector).center();
+    win.point_at(cx, position.x.as_f32(), position.y.as_f32());
     win.with(cx, |w, cx| {
         for event in [
             FileDropEvent::Entered { position, paths },
@@ -63,39 +64,15 @@ fn saved_to_close(cx: &mut TestAppContext, f: &Fixture, win: &Win) -> Project {
 }
 
 pub(super) fn carry(cx: &mut TestAppContext, win: &Win, from: Point<Pixels>, to: Point<Pixels>) {
-    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-    win.with(cx, |w, cx| {
-        let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        frame(w, cx);
-    });
+    win.with(cx, |w, cx| left_down(w, cx, from, 1));
     for position in [from + point(px(0.0), px(8.0)), to] {
-        win.with(cx, |w, cx| {
-            let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
-            w.dispatch_event(moved.to_platform_input(), cx);
-            frame(w, cx);
-        });
+        win.with(cx, |w, cx| drag_to(w, cx, position));
         win.settle(cx);
     }
 }
 
 pub(super) fn let_go(cx: &mut TestAppContext, win: &Win, position: Point<Pixels>) {
-    win.with(cx, |w, cx| {
-        let up = MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 };
-        w.dispatch_event(up.to_platform_input(), cx);
-        frame(w, cx);
-    });
-    win.settle(cx);
-}
-
-fn right_click(cx: &mut TestAppContext, win: &Win, position: Point<Pixels>) {
-    let (button, modifiers) = (MouseButton::Right, Modifiers::default());
-    win.with(cx, |w, cx| {
-        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
-        frame(w, cx);
-    });
+    win.with(cx, |w, cx| left_up(w, cx, position, 1));
     win.settle(cx);
 }
 
@@ -172,7 +149,6 @@ fn a_memo_on_the_page_stays_as_documents_change_and_takes_dropped_pictures(cx: &
     let path = f.root.join("map.png");
     let bytes = png(45, 35);
     fs::write(&path, &bytes).unwrap();
-    win.point_at(cx, 1200.0, 300.0);
     drop_picture(cx, &win, &path, "memo-0");
     assert!(win.shown(cx, "memo-image"), "{:?} {:?}", notes_of(cx, &win, &root), win.notice_texts(cx));
     fs::remove_file(path).unwrap();
@@ -187,7 +163,7 @@ fn a_memo_on_the_page_stays_as_documents_change_and_takes_dropped_pictures(cx: &
     assert!(win.shown(cx, "slip-0") && win.shown(cx, "memo-image"));
     assert!(win.shown(cx, "memo-home"), "its card says where it is");
 
-    let input = inspector.read_with(cx, |i, _| i.notes_input().clone());
+    let input = inspector.read_with(cx, |i, _| i.notes_input().expect("first memo").clone());
     write_memo(cx, &win, "別のメモ");
     win.with(cx, |w, cx| w.dispatch_action(cx.build_action("ruqoku::ToggleInspector", None).unwrap(), cx));
     win.settle(cx);
@@ -195,7 +171,7 @@ fn a_memo_on_the_page_stays_as_documents_change_and_takes_dropped_pictures(cx: &
     win.open_item(cx, &f.a);
     win.settle(cx);
     assert!(win.shown(cx, "slip-0") && win.shown(cx, "memo-image"));
-    win.focus_input_area(cx, &input);
+    win.focus_input(cx, &input);
     win.press(cx, "end");
     win.type_text(cx, "。");
     win.settle(cx);
@@ -313,7 +289,7 @@ fn the_only_memo_of_a_document_comes_back_alone_after_another_was_deleted(cx: &m
         win.ws(cx, |ws, w, cx| ws.show_memo(id.clone(), 0, w, cx));
         win.settle(cx);
         let strip = hold(cx, &win, "memo-strip-0");
-        right_click(cx, &win, strip);
+        win.right_click_at(cx, strip);
         win.choose_from_menu(cx, &["Tuck into the band", "Back to Details", "Add images…", "Delete"]);
         win.settle(cx);
         assert!(!win.shown(cx, "slip-0"));
@@ -330,7 +306,7 @@ fn delete_first_memo(cx: &mut TestAppContext, win: &Win, id: &ItemId) {
     win.ws(cx, |ws, w, cx| ws.show_memo(id.clone(), 0, w, cx));
     win.settle(cx);
     let strip = hold(cx, win, "memo-strip-0");
-    right_click(cx, win, strip);
+    win.right_click_at(cx, strip);
     win.choose_from_menu(cx, &["Tuck into the band", "Back to Details", "Add images…", "Delete"]);
     win.settle(cx);
 }
@@ -417,7 +393,6 @@ fn pictures_dropped_on_a_memo_are_waited_for_when_the_window_closes(cx: &mut Tes
         path
     };
     let paths = (0..4).map(file).collect();
-    win.point_at(cx, 1200.0, 300.0);
     drop_files(cx, &win, paths, "memo-0");
     let p = saved_to_close(cx, &f, &win);
     let text = p.plain_file(&f.a, TextKind::Notes).read().unwrap();
@@ -434,8 +409,8 @@ fn merging(cx: &mut TestAppContext) -> (Fixture, Win) {
     p.queue().flush(Duration::from_secs(5)).unwrap();
     drop(p);
     let win = wide(cx, &f);
-    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().clone());
-    win.focus_input_area(cx, &input);
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().expect("first memo").clone());
+    win.focus_input(cx, &input);
     win.press(cx, "end");
     let both = vec![f.a.clone(), f.b.clone()];
     win.tree(cx).update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::Merge, both)));
@@ -454,7 +429,7 @@ fn a_merge_keeps_what_is_written_on_a_memo_while_it_reads(cx: &mut TestAppContex
 #[gpui::test]
 fn a_merge_keeps_both_memos_while_one_is_being_composed(cx: &mut TestAppContext) {
     let (f, win) = merging(cx);
-    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().clone());
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().expect("first memo").clone());
     win.with(cx, |w, cx| {
         input.update(cx, |s, cx| s.replace_and_mark_text_in_range(None, "は", None, w, cx));
     });
@@ -510,9 +485,7 @@ fn a_merge_is_a_change_from_when_it_begins_to_read(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn what_is_being_typed_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    plant(&f);
+    let (f, _, _) = plant(cx);
     let win = wide(cx, &f);
     let place = win.project(cx).update(cx, |m, cx| {
         m.values(cx, |p| p.add_custom_field("Place", CustomFieldType::Text)).unwrap()
@@ -563,7 +536,7 @@ fn what_is_being_typed_is_saved_when_the_window_closes(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_composition_on_a_memo_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
     let (f, win) = with_memo(cx, "石段");
-    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().clone());
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().expect("first memo").clone());
     win.with(cx, |w, cx| {
         input.update(cx, |s, cx| s.replace_and_mark_text_in_range(None, "は", None, w, cx));
     });
@@ -587,7 +560,7 @@ fn a_deleted_memo_comes_back_from_its_notice_to_where_it_lay(cx: &mut TestAppCon
     assert!(!first.intersects(&second), "{first:?} {second:?}");
 
     let strip = hold(cx, &win, "memo-strip-0");
-    right_click(cx, &win, strip);
+    win.right_click_at(cx, strip);
     let entries = ["Tuck into the band", "Back to Details", "Tuck all into the band", "Add images…", "Delete"];
     win.choose_from_menu(cx, &entries);
     win.settle(cx);
@@ -601,6 +574,49 @@ fn a_deleted_memo_comes_back_from_its_notice_to_where_it_lay(cx: &mut TestAppCon
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let text = p.plain_file(&f.a, TextKind::Notes).read().unwrap();
     assert_eq!(text, ["一枚目", "二枚目"].join(memos::SEPARATOR));
+}
+
+#[gpui::test]
+fn vertical_memo_selection_keeps_its_anchor_and_the_unit_under_the_mouse(cx: &mut TestAppContext) {
+    let (_f, win) = with_memo(cx, "海辺の町で");
+    win.click_on(cx, "memo-grip");
+    win.settle(cx);
+    set_mode(cx, &win, WritingMode::Vertical);
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().expect("first memo").clone());
+    let selected =
+        |cx: &mut TestAppContext| input.read_with(cx, |s, _| (s.selected_range(), s.is_selection_reversed()));
+    let area = win.bounds_of(cx, "memo-columns");
+    let gesture = |cx: &mut TestAppContext, shift, click_count, path: &[f32]| {
+        let (button, modifiers) = (MouseButton::Left, Modifiers { shift, ..Default::default() });
+        let at = |y| point(area.right() - px(8.0), area.top() + px(y));
+        win.with(cx, |w, cx| {
+            let down = MouseDownEvent { button, position: at(path[0]), modifiers, click_count, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            frame(w, cx);
+            for &y in &path[1..] {
+                let moved = MouseMoveEvent { position: at(y), pressed_button: Some(button), modifiers };
+                w.dispatch_event(moved.to_platform_input(), cx);
+                frame(w, cx);
+            }
+            let up = MouseUpEvent { button, position: at(*path.last().unwrap()), modifiers, click_count };
+            w.dispatch_event(up.to_platform_input(), cx);
+        });
+        win.settle(cx);
+    };
+    gesture(cx, false, 1, &[1.0, 64.0]);
+    assert_eq!(selected(cx), (0..12, false));
+    gesture(cx, true, 1, &[32.0]);
+    assert_eq!(selected(cx), (0..6, false));
+    gesture(cx, false, 1, &[64.0]);
+    gesture(cx, true, 1, &[16.0]);
+    assert_eq!(selected(cx), (3..12, true));
+    win.press(cx, "shift-up");
+    assert_eq!(selected(cx), (0..12, true));
+    gesture(cx, false, 1, &[16.0, 48.0, 16.0]);
+    assert_eq!(selected(cx), (3..3, false));
+    gesture(cx, false, 3, &[50.0, 51.0]);
+    assert_eq!(selected(cx), (0..15, false));
+    win.close(cx);
 }
 
 #[gpui::test]
@@ -622,8 +638,8 @@ fn a_memo_has_a_place_for_each_direction_and_keeps_it_from_day_to_day(cx: &mut T
     let_go(cx, &win, to);
     let down = win.bounds_of(cx, "slip-0");
     assert!(down.left() < new.left(), "{new:?} went to {down:?}");
-    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().clone());
-    win.focus_input_area(cx, &input);
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().expect("first memo").clone());
+    win.focus_input(cx, &input);
     win.type_text(cx, "。");
     win.settle(cx);
     assert!(input.read_with(cx, |s, _| s.value().contains('。')), "and is written on in columns");
@@ -673,10 +689,7 @@ fn a_memo_turns_to_glass_over_the_line_being_written(cx: &mut TestAppContext) {
 fn another_pages_memo_comes_onto_the_page_without_leaving_the_scene(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
-    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-    p.save_plain(&f.b, TextKind::Notes, &["石段は百十八段", "踊り場は\n六十四段目"].join(memos::SEPARATOR));
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
+    super::panels::write_notes(&f, &f.b, &["石段は百十八段", "踊り場は\n六十四段目"].join(memos::SEPARATOR));
     let win = wide(cx, &f);
     win.focus_pane(cx, 0);
     let caret = win.caret(cx, 0);
@@ -723,13 +736,19 @@ fn a_picture_on_a_memo_is_looked_at_large(cx: &mut TestAppContext) {
     let (f, win) = with_memo(cx, "見取り図");
     let path = f.root.join("plan.png");
     fs::write(&path, png(45, 35)).unwrap();
-    win.point_at(cx, 1200.0, 300.0);
     drop_picture(cx, &win, &path, "memo-0");
     fs::remove_file(path).unwrap();
     win.click_on(cx, "memo-picture-0");
     win.settle(cx);
     let small = win.bounds_of(cx, "memo-zoom-picture");
     assert!(small.size.width > px(45.0), "a small picture is enlarged");
+    for factor in [1.0, 2.0] {
+        cx.simulate_window_scale_factor_change(win.window, factor);
+        win.settle(cx);
+        let width = win.bounds_of(cx, "memo-zoom-picture").size.width.as_f32();
+        let percent = (width * factor / 45.0 * 100.0).round();
+        assert!(win.a11y(cx).contains(&format!("{percent}%")), "{percent}% at {factor}x");
+    }
     win.press(cx, "secondary-=");
     win.settle(cx);
     assert!(win.bounds_of(cx, "memo-zoom-picture").size.width > small.size.width);
@@ -750,6 +769,22 @@ fn a_picture_on_a_memo_is_looked_at_large(cx: &mut TestAppContext) {
     win.focus_pane(cx, 0);
     win.settle(cx);
     assert!(!win.shown(cx, "memo-zoom"));
+
+    win.click_on(cx, "memo-grip");
+    win.settle(cx);
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.notes_input().expect("first memo").clone());
+    for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
+        set_mode(cx, &win, mode);
+        assert!(win.shown(cx, "slip-0"));
+        win.click_on(cx, "memo-picture-0");
+        win.settle(cx);
+        assert!(win.shown(cx, "memo-zoom"));
+        win.type_text(cx, "x");
+        assert_eq!(input.read_with(cx, |s, _| s.value()), "見取り図");
+        win.press(cx, "escape");
+        win.settle(cx);
+        assert!(!win.shown(cx, "memo-zoom"));
+    }
     win.close(cx);
 }
 
@@ -781,10 +816,60 @@ fn a_slip_is_moved_sized_and_written_on_from_the_keyboard(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_revision_note_in_progress_does_not_overwrite_a_change_on_disk(cx: &mut TestAppContext) {
+    let (f, _, _) = plant(cx);
+    let win = wide(cx, &f);
+    let model = win.doc(cx, 0);
+    let path = attachments(&f, &f.a).join(ruqoku_core::project::COMMENTS_FILE);
+    let body = |cx: &mut TestAppContext| model.read_with(cx, |m, _| m.comments()[0].body.clone());
+    let change_file = |cx: &mut TestAppContext, text: &str| {
+        let mut list = model.read_with(cx, |m, _| m.comments().to_vec());
+        list[0].body = text.to_string();
+        fs::write(&path, ruqoku_core::comments::to_toml(&list)).unwrap();
+        win.rescan_files(cx, [path.clone()]);
+    };
+    win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx)));
+    let edit = |cx: &mut TestAppContext| {
+        win.click_on(cx, "comment-menu-0");
+        win.settle(cx);
+        win.choose_from_menu(cx, &["Edit note"]);
+        win.settle(cx);
+    };
+    win.settle(cx);
+    edit(cx);
+    win.type_text(cx, "取消");
+    change_file(cx, "新しい版");
+    win.press(cx, "escape");
+    win.rescan_files(cx, []);
+    assert_eq!(body(cx), "新しい版");
+
+    edit(cx);
+    change_file(cx, "もう一度");
+    win.press(cx, "secondary-s");
+    win.rescan_files(cx, []);
+    assert_eq!(body(cx), "もう一度", "Save without typing does not reinstate an older note");
+
+    edit(cx);
+    win.type_text(cx, "手元の変更");
+    win.away_and_back(cx);
+    change_file(cx, "外部の変更");
+    win.press(cx, "enter");
+    win.flush(cx);
+    assert_eq!(body(cx), "手元の変更");
+    assert!(fs::read_to_string(&path).unwrap().contains("外部の変更"));
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [path.clone()]);
+    win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
+    win.click_on(cx, "compare-theirs");
+    win.rescan_files(cx, []);
+    assert_eq!(body(cx), "外部の変更");
+    let copy = fs::read_to_string(f.root.join(".ruqoku/originals/comments.txt")).unwrap();
+    assert!(copy.contains("手元の変更"));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn a_note_is_changed_in_its_list_and_the_shortcuts_still_work(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    plant(&f);
+    let (f, _, _) = plant(cx);
     let win = wide(cx, &f);
     let model = win.doc(cx, 0);
     let said = |cx: &mut TestAppContext| model.read_with(cx, |m, _| m.comments()[0].body.clone());
@@ -814,7 +899,8 @@ fn keywords_are_chosen_and_made_in_their_list(cx: &mut TestAppContext) {
     let f = fixture();
     let win = wide(cx, &f);
     let project = win.project(cx);
-    let night = project.update(cx, |m, cx| m.add_value(ValueKind::Keyword, "夜", "#5B8DEF", cx));
+    let night = project.update(cx, |m, cx| m.add_value(ValueKind::Keyword, "Night", "#5B8DEF", cx));
+    assert_eq!(project.update(cx, |m, cx| m.keyword_named("night", cx)), night);
     win.settle(cx);
     let keywords = |cx: &mut TestAppContext| {
         project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().keywords.clone())
@@ -830,12 +916,30 @@ fn keywords_are_chosen_and_made_in_their_list(cx: &mut TestAppContext) {
     let rain = rain.expect("the keyword typed is made");
     assert_eq!(keywords(cx), [rain.clone()]);
 
-    let row: &'static str = Box::leak(format!("kw-s-{night}").into_boxed_str());
+    let row = selector("kw-s", &night);
     win.click_popup(cx, row);
     assert_eq!(keywords(cx), [rain.clone(), night]);
     win.click_popup(cx, row);
     assert_eq!(keywords(cx), [rain], "a second click takes it off");
     win.close(cx);
+}
+
+#[gpui::test]
+fn the_inspector_never_shows_another_documents_synopsis_after_a_read_error(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let synopsis = |id| attachments(&f, id).join(TextKind::Synopsis.file_name());
+    fs::create_dir_all(attachments(&f, &f.a)).unwrap();
+    fs::write(synopsis(&f.a), "秘密").unwrap();
+    fs::create_dir_all(synopsis(&f.b)).unwrap();
+    let win = wide(cx, &f);
+    let input = inspector(cx, &win).read_with(cx, |i, _| i.synopsis_input().clone());
+    assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "秘密");
+    win.open_item(cx, &f.b);
+    win.settle(cx);
+    assert!(input.read_with(cx, |i, _| i.value().is_empty()));
+    win.close(cx);
+    assert!(synopsis(&f.b).is_dir());
 }
 
 #[gpui::test]
@@ -855,5 +959,30 @@ fn a_snapshot_is_taken_with_the_title_written_for_it(cx: &mut TestAppContext) {
     assert!(win.shown(cx, "snap-row-0"));
     let taken = win.project(cx).read_with(cx, |m, _| m.project().snapshots(&f.a).list());
     assert_eq!(taken.iter().map(|s| (s.kind, s.title.as_str())).collect::<Vec<_>>(), [(SnapshotKind::Manual, "初稿")]);
+    let details = |cx: &mut TestAppContext| {
+        win.with(cx, |w, cx| {
+            frame(w, cx);
+            w.debug_a11y_tree_json().unwrap()
+        })
+    };
+    win.focus_pane(cx, 0);
+    win.type_text(cx, "四五六七八九十");
+    win.settle(cx);
+    assert!(details(cx).contains("+7"), "changes while the snapshot list stays open");
+    win.press(cx, "secondary-z");
+    win.settle(cx);
+    assert!(!details(cx).contains("+7"));
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx)));
+    win.project(cx).read_with(cx, |m, _| {
+        m.project().take_snapshot(&f.a, &notation::read_document("別稿"), SnapshotKind::Auto, "置換前", None)
+    });
+    win.with(cx, |w, cx| {
+        inspector.update(cx, |i, cx| {
+            i.snapshots_changed(w, cx);
+            i.set_tab(InspectorTab::Snapshots, w, cx);
+        })
+    });
+    win.settle(cx);
+    assert!(win.shown(cx, "snap-row-1"));
     win.close(cx);
 }

@@ -10,15 +10,15 @@ use gpui_kit::{
     prelude::*, px,
 };
 use ruqoku_core::collections::{CollectionRef, Subject};
+use ruqoku_core::keymap::{COMMANDS, Platform, Scope};
 use ruqoku_core::layout::{Dir, Layout};
-use ruqoku_core::keymap::Platform;
 use ruqoku_core::project::ItemId;
 use ruqoku_core::save_queue::SaveStatus;
 use ruqoku_core::workspace::{MIN_PANE_WINDOW, PaneState, ViewKind, WindowLayout, WindowState, WorkspaceState};
 use ruqoku_editor::Translate;
 use ruqoku_editor::keymap::{self, context::WORKSPACE};
 
-use super::{Workspace, WorkspaceEvent, make_slot};
+use super::{Workspace, make_slot};
 use crate::actions::*;
 use crate::finder::{Finder, FinderEvent, FinderKind};
 use crate::notices::{Line, Notices};
@@ -317,7 +317,6 @@ impl Workspace {
         match request {
             Request::Moved => self.schedule_window_save(cx),
             Request::Save => self.save_now(&SaveNow, window, cx),
-            Request::Quit => cx.emit(WorkspaceEvent::Quit),
             Request::BringAllBack => self.bring_all_back(window, cx),
             Request::Open(item) => {
                 let pane = view.read(cx).pane.clone();
@@ -388,7 +387,7 @@ impl Workspace {
                 .max_by(|(_, a), (_, b)| (a.w * a.h).total_cmp(&(b.w * b.h)))
                 .expect("the main window always has a pane");
             let edge = if rect.w >= rect.h { Dir::Right } else { Dir::Down };
-            self.insert_pane(at, edge, state, true, window, cx).expect("reserved pane slot")
+            self.insert_pane(at, edge, state, window, cx).expect("reserved pane slot")
         };
         window.activate_window();
         self.focus_tile(index, window, cx);
@@ -397,7 +396,6 @@ impl Workspace {
 
 enum Request {
     Save,
-    Quit,
     Close,
     Return,
     BringAllBack,
@@ -411,6 +409,7 @@ pub(super) struct PaneWindow {
     notices: Entity<Notices>,
     bounds: WindowState,
     finder: Option<(Entity<Finder>, Subscription)>,
+    commands: Vec<Box<dyn gpui_kit::Action>>,
     _subs: Vec<Subscription>,
 }
 
@@ -441,17 +440,28 @@ impl PaneWindow {
                 }
             }),
         ];
-        Self { project, pane, notices, bounds: placement::state_of(window), finder: None, _subs: subs }
+        let commands = COMMANDS
+            .iter()
+            .filter(|c| {
+                matches!(c.scope, Scope::Workspace | Scope::Global | Scope::Tree)
+                    || (c.scope == Scope::Editor && c.palette && c.id.starts_with("ruqoku::"))
+            })
+            .filter_map(|c| cx.build_action(c.id, None).ok())
+            .filter(|action| !action.as_any().is::<Quit>())
+            .collect();
+        Self { project, pane, notices, bounds: placement::state_of(window), finder: None, commands, _subs: subs }
     }
 
-    fn go_to_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let finder = cx.new(|cx| Finder::new(FinderKind::Items, &self.project, window, cx));
+    fn open_finder(&mut self, kind: FinderKind, window: &mut Window, cx: &mut Context<Self>) {
+        let finder = cx.new(|cx| Finder::new(kind, &self.project, window, cx));
         let sub = cx.subscribe_in(&finder, window, |this: &mut Self, _, ev: &FinderEvent, window, cx| {
             this.finder = None;
             this.pane.update(cx, |p, cx| p.focus(window, cx));
             match ev {
-                FinderEvent::Open { item, other_pane: false } => cx.emit(Request::Open(item.clone())),
-                FinderEvent::Open { item, other_pane: true } => {
+                FinderEvent::Open { item, other_pane: false } if !this.pane.read(cx).is_locked() => {
+                    cx.emit(Request::Open(item.clone()));
+                }
+                FinderEvent::Open { item, .. } => {
                     this.pane.update(cx, |_, cx| cx.emit(PaneEvent::OpenInOther(item.clone())));
                 }
                 FinderEvent::RevealRoot(folder) => {
@@ -462,9 +472,9 @@ impl PaneWindow {
                 }
                 FinderEvent::Run(id) => match cx.build_action(id, None) {
                     Ok(action) if window.is_action_available(&*action, cx) => window.dispatch_action(action, cx),
-                    _ => main_only(&(), window, cx),
+                    _ => main_only(window, cx),
                 },
-                FinderEvent::Layout(_) => main_only(&(), window, cx),
+                FinderEvent::Layout(_) => main_only(window, cx),
                 _ => {}
             }
             cx.notify();
@@ -508,7 +518,7 @@ impl PaneWindow {
 
 // These shortcuts need the workspace's inspector, finder or tree. Never
 // dispatch them to the main window's (possibly different) active document.
-fn main_only<A>(_: &A, window: &mut Window, cx: &mut App) {
+fn main_only(window: &mut Window, cx: &mut App) {
     window.push_notification(cx.t("pane.main_only"), cx);
 }
 
@@ -546,13 +556,12 @@ impl Render for PaneWindow {
             let parts = self.pane.update(cx, |p, cx| p.bar(around, window, cx));
             crate::toolbar::bar(false, parts, window, cx)
         };
-        div()
+        let content = div()
             .key_context(WORKSPACE)
             .size_full()
             .relative()
             .flex()
             .flex_col()
-            .font(app::interface_font(cx))
             .bg(c.bg)
             .text_color(c.fg)
             .on_action(cx.listener(|_, _: &CloseWindow, _, cx| cx.emit(Request::Close)))
@@ -560,20 +569,24 @@ impl Render for PaneWindow {
             .on_action(cx.listener(|_, _: &ReturnPaneToMain, _, cx| cx.emit(Request::Return)))
             .on_action(cx.listener(|_, _: &BringAllPanesBack, _, cx| cx.emit(Request::BringAllBack)))
             .on_action(cx.listener(|_, _: &SaveNow, _, cx| cx.emit(Request::Save)))
-            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.emit(Request::Quit)))
             .on_action(cx.listener(|this, _: &DismissNotices, _, cx| this.notices.update(cx, |n, cx| n.clear(cx))))
-            .on_action(main_only::<PrintPreview>)
-            .on_action(main_only::<AddLink>)
-            .on_action(main_only::<InsertIllustration>)
-            .on_action(main_only::<OpenComments>)
-            .on_action(main_only::<InsertName>)
-            .on_action(main_only::<AddNamePage>)
-            .on_action(main_only::<TakeSnapshot>)
-            .on_action(main_only::<TakeSnapshotTitled>)
-            .on_action(main_only::<SplitAtCaret>)
-            .on_action(main_only::<SplitWithTitle>)
-            .on_action(main_only::<Merge>)
-            .on_action(cx.listener(|this, _: &QuickOpen, w, cx| this.go_to_document(w, cx)))
+            .on_action(cx.listener(|this, _: &QuickOpen, w, cx| this.open_finder(FinderKind::Items, w, cx)))
+            .on_action(cx.listener(|this, _: &CommandPalette, w, cx| this.open_finder(FinderKind::Commands, w, cx)))
+            .on_action(cx.listener(|this, _: &PreviousDocument, w, cx| {
+                this.pane.update(cx, |p, cx| p.step_document(false, w, cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &NextDocument, w, cx| this.pane.update(cx, |p, cx| p.step_document(true, w, cx))),
+            )
+            .on_action(cx.listener(|this, _: &ToggleLockPane, _, cx| {
+                this.pane.update(cx, |p, cx| p.set_locked(!p.is_locked(), cx))
+            }))
+            .on_action(cx.listener(|this, _: &NextWarning, w, cx| {
+                this.pane.update(cx, |p, cx| {
+                    p.next_warning(cx);
+                    p.focus(w, cx);
+                })
+            }))
             .on_action(cx.listener(|this, _: &RevealInTree, _, cx| {
                 this.pane.update(cx, |p, cx| {
                     if let Some(item) = p.inspected_items(cx).into_iter().next() {
@@ -621,7 +634,11 @@ impl Render for PaneWindow {
                     .child(self.pane.clone())
                     .when(window.is_window_active(), |d| d.child(self.notices.clone())),
             )
-            .children(self.finder.as_ref().map(|(finder, _)| finder.clone()))
-            .child(gpui_kit::base::TextSelectionLayer)
+            .children(self.finder.as_ref().map(|(finder, _)| finder.clone()));
+        let mut root = div().size_full();
+        for action in &self.commands {
+            root = root.on_boxed_action(&**action, |_, w, cx| main_only(w, cx));
+        }
+        root.child(content)
     }
 }

@@ -6,8 +6,7 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::{
     Bounds, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, Role, ScrollEvent,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, black, canvas, div, img, prelude::*,
-    px,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, black, div, img, prelude::*, px,
 };
 
 use ruqoku_core::images::{self, DISPLAY_PIXELS, ImageError};
@@ -61,8 +60,23 @@ enum Load {
 
 struct Press {
     at: Point<Pixels>,
-    from: Look,
+    ready: bool,
     moved: bool,
+}
+
+impl Press {
+    fn pan(&mut self, to: Point<Pixels>, current: Option<Look>) -> Option<Look> {
+        let by = to - self.at;
+        self.moved |= by.x.as_f32().hypot(by.y.as_f32()) > 4.0;
+        if !self.ready || !self.moved {
+            return None;
+        }
+        let mut look = current?;
+        self.at = to;
+        look.x += by.x.as_f32();
+        look.y += by.y.as_f32();
+        Some(look)
+    }
 }
 
 pub(super) struct Closed;
@@ -163,12 +177,9 @@ impl Zoom {
             self.press = None;
             return;
         }
-        let Some(press) = &mut self.press else { return };
-        let by = ev.position - press.at;
-        press.moved |= by.x.as_f32().hypot(by.y.as_f32()) > 4.0;
-        if press.moved {
-            let from = press.from;
-            self.look = Some(Look { x: from.x + by.x.as_f32(), y: from.y + by.y.as_f32(), ..from });
+        let current = self.look();
+        if let Some(next) = self.press.as_mut().and_then(|p| p.pan(ev.position, current)) {
+            self.look = Some(next);
             cx.notify();
         }
     }
@@ -184,21 +195,12 @@ impl Zoom {
 }
 
 impl Render for Zoom {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = chrome(cx);
         let lang = cx.lang();
         let look = self.look();
-        let (room, view) = (self.room.clone(), cx.entity_id());
-        let measure = canvas(
-            move |b, window, _| {
-                if room.replace(b) != b {
-                    window.on_next_frame(move |_, cx| cx.notify(view));
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
+        let room = self.room.clone();
+        let measure = widgets::measure(cx.entity_id(), move |b, _| room.replace(b) != b);
         let shown = match (&self.load, look) {
             (Load::Failed(e), _) => Some(widgets::readout("memo-zoom-error", e.message(lang), true).into_any_element()),
             (Load::Shown { image, size }, Some(look)) => {
@@ -227,7 +229,7 @@ impl Render for Zoom {
             }
             _ => None,
         };
-        let percent = look.map(|l| format!("{}%", (l.scale * 100.0).round()));
+        let percent = look.map(|l| format!("{}%", (l.scale * window.scale_factor() * 100.0).round()));
         let bar = widgets::lifted(div(), &c)
             .absolute()
             .top(px(12.0))
@@ -241,7 +243,7 @@ impl Render for Zoom {
             .child(
                 widgets::bar_icon("memo-zoom-out")
                     .on_click(cx.listener(|z, _, _, cx| z.closer(1.0 / BUTTON_FACTOR, (0.0, 0.0), cx)))
-                    .icon_tip(AssetIcon::ZoomOut, lang.t("memo.zoom_out")),
+                    .icon_tip(AssetIcon::ZoomOut, lang.t("book.zoom_out")),
             )
             .child(
                 div().min_w(px(50.0)).text_center().ui_small().child(
@@ -251,7 +253,7 @@ impl Render for Zoom {
             .child(
                 widgets::bar_icon("memo-zoom-in")
                     .on_click(cx.listener(|z, _, _, cx| z.closer(BUTTON_FACTOR, (0.0, 0.0), cx)))
-                    .icon_tip(AssetIcon::ZoomIn, lang.t("memo.zoom_in")),
+                    .icon_tip(AssetIcon::ZoomIn, lang.t("book.zoom_in")),
             )
             .child(
                 widgets::bar_icon("memo-zoom-close")
@@ -287,8 +289,7 @@ impl Render for Zoom {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|z, ev: &MouseDownEvent, _, _| {
-                    let from = z.look().unwrap_or(Look::fitted(1.0));
-                    z.press = Some(Press { at: ev.position, from, moved: false });
+                    z.press = Some(Press { at: ev.position, ready: z.size().is_some(), moved: false });
                 }),
             )
             .on_mouse_move(cx.listener(|z, ev: &MouseMoveEvent, _, cx| z.drag(ev, cx)))
@@ -320,6 +321,23 @@ mod tests {
         assert!(look.covers((600.0, 600.0), (100.0, -40.0)));
         assert_eq!(look.closer(100.0, (0.0, 0.0), 0.5).scale, LARGEST);
         assert_eq!(look.closer(0.001, (0.0, 0.0), 0.5).scale, 0.25);
+    }
+
+    #[test]
+    fn panning_follows_zoom_and_never_takes_a_size_from_an_unloaded_image() {
+        let at = |x| gpui_kit::point(px(x), px(5.0));
+        let fit = Look::fitted(0.25);
+        let mut press = Press { at: at(0.0), ready: false, moved: false };
+        assert_eq!(press.pan(at(10.0), None), None);
+        assert!(press.moved);
+        assert_eq!(press.pan(at(12.0), Some(fit)), None);
+
+        let mut press = Press { at: at(0.0), ready: true, moved: false };
+        assert_eq!(press.pan(at(1.0), Some(fit)), None);
+        let moved = press.pan(at(10.0), Some(fit)).unwrap();
+        let zoomed = moved.closer(2.0, (0.0, 0.0), fit.scale);
+        assert_eq!(press.pan(at(20.0), Some(zoomed)), Some(Look { x: 30.0, ..zoomed }));
+        assert_eq!(press.pan(at(22.0), Some(fit)), Some(Look { x: 2.0, ..fit }));
     }
 
     #[test]

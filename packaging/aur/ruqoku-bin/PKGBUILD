@@ -9,7 +9,8 @@ arch=('x86_64')
 url="https://github.com/Lyroxide/Ruqoku"
 license=('GPL-3.0-or-later' 'OFL-1.1')
 depends=('gcc-libs' 'glibc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'vulkan-icd-loader' 'vulkan-driver'
-         'hicolor-icon-theme')
+         'hicolor-icon-theme' 'xdg-desktop-portal')
+optdepends=('xdg-desktop-portal-gtk: file chooser for desktops without their own implementation')
 provides=("$_pkgname=$pkgver")
 conflicts=("$_pkgname")
 options=('!strip' '!debug')

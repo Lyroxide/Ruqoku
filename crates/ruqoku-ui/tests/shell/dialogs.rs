@@ -53,7 +53,6 @@ fn dialogs_keep_their_buttons_in_the_smallest_window(cx: &mut TestAppContext) {
     fs::write(&novel, "第一話　出会い\n\n晴れ。\n\n第二話\n雨。\n").unwrap();
     let win = open_sized(cx, &f.root, size(px(MIN_WINDOW.0), px(MIN_WINDOW.1)));
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     let dialogs: [(&str, &'static str, &[&'static str]); 10] = [
         ("QuickOpen", "finder", &["finder-list"]),
         ("CommandPalette", "finder", &["finder-list"]),
@@ -113,9 +112,7 @@ fn the_print_preview_keeps_its_buttons_in_the_smallest_window(cx: &mut TestAppCo
 #[gpui::test]
 fn versions_in_conflict_are_settled_in_the_smallest_window(cx: &mut TestAppContext) {
     let (_f, win, path) = in_conflict(cx, "一二三", "四", "外の版\n");
-    gpui_kit::VisualTestContext::from_window(win.window, cx)
-        .simulate_resize(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1)));
-    win.settle(cx);
+    win.resize(cx, MIN_WINDOW.0, MIN_WINDOW.1);
     for lang in [Lang::En, Lang::Ja] {
         speak(cx, &win, lang);
         fits(cx, &win, "compare", &["compare-mine", "compare-theirs"]);
@@ -208,7 +205,7 @@ fn a_notice_stands_over_the_band_and_offers_to_undo(cx: &mut TestAppContext) {
     let (shown, band) = (win.bounds_of(cx, "notices"), win.bounds_of(cx, "band"));
     assert!(shown.bottom() <= band.top(), "{shown:?} lies over the band, {band:?}");
     let id = notices.read_with(cx, |n, _| n.list()[0].id);
-    win.click_on(cx, Box::leak(format!("notice-action-{id}").into_boxed_str()));
+    win.click_on(cx, selector("notice-action", &id));
     win.settle(cx);
     assert_eq!(tree_titles(cx, &win), ["A", "B"]);
     assert!(notices.read_with(cx, |n, _| n.list().is_empty()), "the notice goes with it");
@@ -291,17 +288,14 @@ fn a_notice_with_the_keys_on_it_stays_and_then_gives_them_back(cx: &mut TestAppC
     project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.b, "戊"))).unwrap();
     win.settle(cx);
     assert!(win.editor_focused(cx, 0), "the button that had them is gone");
+    win.wait(cx, 20_000);
+    assert_eq!(left(cx), 0, "removing the focused Undo button resumes the timer");
     win.close(cx);
 }
 
 #[gpui::test]
 fn notices_keep_off_the_line_being_written(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, &"行を書く。\n".repeat(80), "別");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
+    let (_f, win) = story(cx, &"行を書く。\n".repeat(80), "別");
     win.press(cx, "ctrl-end");
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     notices.update(cx, |n, cx| n.error("the message ".repeat(8), cx));
@@ -329,12 +323,7 @@ fn the_text_for_posting_is_read_and_checked_before_it_is_copied(cx: &mut TestApp
     use ruqoku_core::comments::Kind;
     use ruqoku_core::export::CommentExport;
 
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, &format!("雨。\n｜東京《{}》", "と".repeat(60)), "四五");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
+    let (_f, win) = story(cx, &format!("雨。\n｜東京《{}》", "と".repeat(60)), "四五");
     let doc = win.doc(cx, 0);
     doc.update(cx, |m, cx| {
         m.add_comment(Pos::new(0, 0)..Pos::new(0, 3), Kind::REVISION, "要確認".into(), cx);

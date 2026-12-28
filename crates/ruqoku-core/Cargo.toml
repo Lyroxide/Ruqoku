@@ -21,6 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
 regex.workspace = true
+regex-syntax.workspace = true
 memchr.workspace = true
 encoding_rs.workspace = true
 thiserror.workspace = true
@@ -38,6 +39,7 @@ tempfile.workspace = true
 resvg.workspace = true
 ureq.workspace = true
 ammonia.workspace = true
+percent-encoding.workspace = true
 html5ever.workspace = true
 chardetng.workspace = true
 
@@ -45,8 +47,11 @@ chardetng.workspace = true
 winapi-util.workspace = true
 windows-sys.workspace = true
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+[target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+sysinfo.workspace = true
 
 [dev-dependencies]
 pdf-writer.workspace = true

@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use gpui_kit::{App, Global, ImgResourceLoader, IntoElement, RenderImage};
 
 use ruqoku_core::focus::{BUILT_IN, Backdrop, Fit, FocusPreset, FocusPresets, PAPER, image_path};
+use ruqoku_core::images::{self, ImageError, Picture};
 use ruqoku_core::theme::{Color, Colors};
 use ruqoku_editor::{EditorConfig, backdrop::fitted_photo};
 
@@ -196,11 +197,14 @@ pub(crate) fn preview(path: PathBuf, fit: Fit, position: [u8; 2]) -> impl IntoEl
 /// 1920 pixels wide. A blurred image is first made smaller: it loses no
 /// detail it would show.
 pub fn backdrop_image(path: &Path, blur: f32) -> Option<RenderImage> {
-    let image = image::load_from_memory(&std::fs::read(path).ok()?).ok()?;
-    Some(render_backdrop(image, blur))
+    let bytes = ruqoku_core::fsx::read_capped(path, images::MAX_FILE_BYTES).ok()?;
+    let picture = images::decode(&bytes, images::DISPLAY_PIXELS).ok()?;
+    render_backdrop(picture, blur).ok()
 }
 
-pub(crate) fn render_backdrop(image: image::DynamicImage, blur: f32) -> RenderImage {
+pub(crate) fn render_backdrop(p: Picture, blur: f32) -> Result<RenderImage, ImageError> {
+    let pixels = image::RgbaImage::from_raw(p.width, p.height, p.rgba).ok_or(ImageError::Damaged)?;
+    let image = image::DynamicImage::ImageRgba8(pixels);
     let largest = if blur > 0.0 { 960 } else { 3840 };
     let image = if image.width().max(image.height()) > largest { image.thumbnail(largest, largest) } else { image };
     let mut pixels = image.into_rgba8();
@@ -211,7 +215,7 @@ pub(crate) fn render_backdrop(image: image::DynamicImage, blur: f32) -> RenderIm
     for p in pixels.chunks_exact_mut(4) {
         p.swap(0, 2);
     }
-    RenderImage::new(vec![image::Frame::new(pixels)])
+    Ok(RenderImage::new(vec![image::Frame::new(pixels)]))
 }
 
 #[cfg(test)]
@@ -250,6 +254,22 @@ mod tests {
         assert!(Look::from(&dark).sheet, "a sheet on its ground");
         let Backdrop::Color(ground) = dark.backdrop else { panic!("a plain ground") };
         assert!(ground & 0xFF < dark.paper & 0xFF);
+    }
+
+    #[test]
+    fn focus_backdrops_honour_the_orientation_of_a_photo() {
+        use image::ImageEncoder;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("portrait.jpg");
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        let rotate = vec![b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0];
+        encoder.set_exif_metadata(rotate).unwrap();
+        encoder.write_image(&[0; 16 * 8 * 3], 16, 8, image::ExtendedColorType::Rgb8).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let size = backdrop_image(&path, 0.0).unwrap().size(0);
+        assert_eq!((u32::from(size.width), u32::from(size.height)), (8, 16));
     }
 
     #[test]

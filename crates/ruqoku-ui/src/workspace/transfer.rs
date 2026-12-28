@@ -26,13 +26,10 @@ impl Workspace {
     pub(super) fn import_text_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let beside = self.reference_for_new_item(window, cx);
         let prompt = Some(cx.t("import.pick").into());
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt });
-        cx.spawn_in(window, async move |ws, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| ws.open_import(paths, beside, window, cx));
-            }
-        })
-        .detach();
+        let options = PathPromptOptions { files: true, directories: false, multiple: true, prompt };
+        widgets::ask_paths(options, window, cx, move |ws, paths, window, cx| {
+            ws.open_import(paths, beside, window, cx);
+        });
     }
 
     pub fn open_import(&mut self, paths: Vec<PathBuf>, beside: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -41,44 +38,44 @@ impl Workspace {
             return;
         }
         let choice = self.state.last_import.clone().unwrap_or_default();
-        let basis = self.project.read(cx).project().manifest().primary_count;
-        let dialog = cx.new(|cx| ImportDialog::new(paths, choice, basis, window, cx));
-        let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, _, ev: &ImportEvent, window, cx| match ev {
+        let place = self.tree.read(cx).new_item_place(beside, cx);
+        let project = self.project.read(cx).project();
+        let basis = project.manifest().primary_count;
+        let parent = match &place {
+            Place::FirstIn(id) | Place::LastIn(id) => id,
+            Place::Before(id) | Place::After(id) => project.item(id).and_then(|it| it.parent.as_ref()).unwrap_or(id),
+        };
+        let destination = project.path_titles(parent, cx.lang()).join(" / ");
+        let dialog = cx.new(|cx| ImportDialog::new(paths, choice, basis, destination, window, cx));
+        let sub = cx.subscribe_in(&dialog, window, move |ws: &mut Self, _, ev: &ImportEvent, window, cx| match ev {
             ImportEvent::Import { files, choice } => {
-                let Some(pending) = ws.import.take() else { return };
+                if ws.import.take().is_none() {
+                    return;
+                }
                 ws.state.last_import = Some(choice.clone());
-                let files = files.clone();
-                ws.tree.update(cx, |t, cx| {
-                    let place = t.new_item_place(pending.beside, cx);
-                    t.finish_import(files, place, cx);
-                });
+                ws.tree.update(cx, |t, cx| t.finish_import(files.clone(), place.clone(), cx));
                 ws.show_sidebar(SidebarTab::Tree, window, cx);
                 ws.tree.read(cx).focus_handle(cx).focus(window, cx);
                 ws.save_state(cx);
                 cx.notify();
             }
             ImportEvent::Cancel => {
-                let open = ws.import.take().is_some();
-                ws.overlay_closed(open, window, cx);
+                ws.import = None;
+                ws.overlay_closed(window, cx);
             }
         });
         dialog.read(cx).focus_handle(cx).focus(window, cx);
-        self.import = Some(super::PendingImport { dialog, beside, _sub: sub });
+        self.import = Some(super::PendingImport { dialog, _sub: sub });
         cx.notify();
     }
 
     /// "Import image…" and "Link image instead of copying…".
     pub(super) fn import_images(&mut self, link: bool, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = Some(cx.t(if link { "image.link_pick" } else { "import.pick" }).into());
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt });
-        cx.spawn_in(window, async move |ws, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| {
-                    ws.import_images_from(paths, link, window, cx).detach()
-                });
-            }
-        })
-        .detach();
+        let options = PathPromptOptions { files: true, directories: false, multiple: true, prompt };
+        widgets::ask_paths(options, window, cx, move |ws, paths, window, cx| {
+            ws.import_images_from(paths, link, window, cx).detach();
+        });
     }
 
     /// Adds picture files, copied or linked, where the panel's selection says,
@@ -101,13 +98,10 @@ impl Workspace {
 
     pub(super) fn import_pdfs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = Some(cx.t("import.pick").into());
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt });
-        cx.spawn_in(window, async move |ws, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = ws.update_in(cx, |ws, window, cx| ws.import_pdfs_from(paths, window, cx).detach());
-            }
-        })
-        .detach();
+        let options = PathPromptOptions { files: true, directories: false, multiple: true, prompt };
+        widgets::ask_paths(options, window, cx, |ws, paths, window, cx| {
+            ws.import_pdfs_from(paths, window, cx).detach();
+        });
     }
 
     /// Select the whole import, but open only the first PDF in an unlocked pane.
@@ -137,15 +131,14 @@ impl Workspace {
         })
     }
 
-    /// "Add web page…": asks for the address.
     pub(super) fn ask_web_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.web_prompt.is_some() {
             return;
         }
         let prompt = cx.new(|cx| WebPrompt::new(window, cx));
         let sub = cx.subscribe_in(&prompt, window, |ws: &mut Self, _, ev: &WebPromptEvent, window, cx| {
-            let open = ws.web_prompt.take().is_some();
-            ws.overlay_closed(open, window, cx);
+            ws.web_prompt = None;
+            ws.overlay_closed(window, cx);
             if let WebPromptEvent::Add(url) = ev {
                 ws.add_web_page(url.clone(), window, cx);
             }
@@ -232,7 +225,7 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn subject(&self, whole_view: bool, window: &Window, cx: &App) -> Vec<ItemId> {
+    pub(super) fn subject(&self, window: &Window, cx: &App) -> Vec<ItemId> {
         let tree = self.tree.read(cx);
         if tree.focus_handle(cx).contains_focused(window, cx) {
             let selected = tree.selection(cx);
@@ -240,21 +233,7 @@ impl Workspace {
                 return selected;
             }
         }
-        let pane = self.active_pane().read(cx);
-        if pane.is_cards() || pane.is_outline() {
-            let sel = pane.inspected_items(cx);
-            if !sel.is_empty() {
-                return sel;
-            }
-            if whole_view {
-                return pane.subject();
-            }
-            return Vec::new();
-        }
-        if whole_view && pane.is_continuous() {
-            return pane.continuous().to_vec();
-        }
-        pane.item().cloned().into_iter().collect()
+        self.active_pane().read(cx).inspected_items(cx)
     }
 
     pub(super) fn posting_subject(&self, window: &Window, cx: &App) -> Option<Taken> {
@@ -341,7 +320,7 @@ impl Workspace {
             Taken::Document(id) => title(id),
             Taken::All(Subject::Items(ids)) => match ids.as_slice() {
                 [id] => title(id),
-                ids => lang.t_args("copy.selected", &[("n", &i18n::format_int(ids.len()))]),
+                ids => lang.t_args("pane.n_items", &[("n", &i18n::format_int(ids.len()))]),
             },
             Taken::All(Subject::Collection(col)) => collection_name(col, p, lang).unwrap_or_default(),
         };
@@ -355,8 +334,8 @@ impl Workspace {
     }
 
     fn close_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.chooser.take().is_some();
-        self.overlay_closed(open, window, cx);
+        self.chooser = None;
+        self.overlay_closed(window, cx);
     }
 
     pub(super) fn copy_direct(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
@@ -364,10 +343,6 @@ impl Workspace {
             self.nothing_to_copy(cx);
             return;
         };
-        if matches!(&taken, Taken::All(Subject::Items(ids)) if ids.is_empty()) {
-            self.nothing_to_copy(cx);
-            return;
-        }
         self.copy(profile, taken, CommentExport::Omit, window, cx);
     }
 
@@ -412,6 +387,9 @@ impl Workspace {
     }
 
     fn copied(&mut self, profile: Profile, converted: Converted, lang: Lang, cx: &mut Context<Self>) {
+        if converted.text.is_empty() {
+            return self.nothing_to_copy(cx);
+        }
         self.state.last_profile = Some(profile);
         self.save_state(cx);
         let sticky = !converted.detail.is_empty();
@@ -433,7 +411,17 @@ impl Workspace {
         }
     }
 
-    fn prepare_export(&mut self, selection: Option<Vec<ItemId>>, proof: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn prepare_export(
+        &mut self,
+        selection: Option<Vec<ItemId>>,
+        proof: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((dialog, _)) = &self.export {
+            dialog.read(cx).focus_handle(cx).focus(window, cx);
+            return;
+        }
         self.commit_compositions(window, cx);
         let reads = self.project.update(cx, |m, cx| m.read_collections(cx));
         if reads.is_empty() {
@@ -441,9 +429,9 @@ impl Workspace {
         }
         cx.spawn_in(window, async move |ws, cx| {
             for read in reads {
-                read.await;
+                let _ = read.recv().await;
             }
-            let _ = ws.update_in(cx, |ws, window, cx| ws.show_export(selection, proof, window, cx));
+            let _ = ws.update_in(cx, |ws, window, cx| ws.prepare_export(selection, proof, window, cx));
         })
         .detach();
     }
@@ -500,7 +488,7 @@ impl Workspace {
             let it = p.item(&id)?;
             let text = it.kind.has_text() && it.include_in_export;
             if text && !texts.contains_key(&id) {
-                texts.insert(id.clone(), (model.export_text(&id, cx), model.export_comments(&id, cx)));
+                texts.insert(id.clone(), (model.text_now(&id, cx), model.export_comments(&id, cx)));
             }
             let parent = it.parent.as_ref().map(&title).unwrap_or_default();
             Some(ScopeMember { title: title(&id), parent, depth, exportable_text: text, id })
@@ -530,7 +518,6 @@ impl Workspace {
             m.export_options(),
             self.state.last_export.clone().unwrap_or_default(),
         );
-        let texts: Vec<_> = texts.into_iter().map(|(id, (t, c))| (id, t, c)).collect();
         let dialog = cx.new(|cx| ExportDialog::new(scopes, collection_labels, texts, choice, publication, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |ws: &mut Self, dialog, ev: &ExportEvent, window, cx| match ev {
             ExportEvent::Choose(pending) => ws.choose_export_folder(dialog.clone(), pending.clone(), window, cx),
@@ -553,7 +540,7 @@ impl Workspace {
         if let Some((dialog, _)) = self.export.take() {
             self.print_layout = dialog.read(cx).layout();
             self.save_state(cx);
-            self.overlay_closed(true, window, cx);
+            self.overlay_closed(window, cx);
         }
     }
 
@@ -569,15 +556,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let prompt = Some(cx.t("export.pick").into());
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt });
-        cx.spawn_in(window, async move |ws, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(dir) = paths.into_iter().next()
-            {
-                let _ = ws.update_in(cx, |ws: &mut Workspace, window, cx| ws.export_to(dialog, dir, pending, window, cx));
-            }
-        })
-        .detach();
+        let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt };
+        widgets::ask_path(options, window, cx, move |ws, dir, window, cx| {
+            ws.export_to(dialog, dir, pending, window, cx);
+        });
     }
 
     fn export_to(

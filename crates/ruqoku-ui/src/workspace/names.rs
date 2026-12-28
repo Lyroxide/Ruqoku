@@ -4,7 +4,7 @@ use ruqoku_core::doc::Document;
 use ruqoku_core::i18n::{self, Lang};
 use ruqoku_core::name_ruby::{self, PlaceKind, RubyPlace};
 use ruqoku_core::names::Name;
-use ruqoku_core::project::{BodyFile, ItemId, PageNames, Replacement, StoreError, Text, TextKind, display_title};
+use ruqoku_core::project::{ItemId, PageNames, Replacement, StoreError, Text, TextKind, display_title};
 use ruqoku_core::search::{self, CONTEXT, Field};
 use ruqoku_editor::Translate;
 
@@ -24,11 +24,6 @@ pub(super) struct RubyReview {
     pub(super) preview: Entity<ReplacePreview>,
     docs: Vec<(ItemId, Document, Vec<RubyPlace>)>,
     _sub: Subscription,
-}
-
-enum Source {
-    Open(Document),
-    File(BodyFile),
 }
 
 impl Workspace {
@@ -135,23 +130,10 @@ impl Workspace {
             return;
         }
         let (index, rule) = (m.names().clone(), p.manifest().name_ruby);
-        let sources: Vec<(ItemId, Source)> = ids
-            .into_iter()
-            .map(|id| {
-                let src = match m.open_doc(&id) {
-                    Some(d) => Source::Open(d.read(cx).doc().clone()),
-                    None => Source::File(p.body_file(&id)),
-                };
-                (id, src)
-            })
-            .collect();
+        let sources: Vec<_> = ids.iter().map(|id| (id.clone(), m.text_now(id, cx))).collect();
         let found = cx.background_spawn(async move {
-            crate::project::par_map(sources, |(id, src): (ItemId, Source)| {
-                let doc = match src {
-                    Source::Open(d) => Some(d),
-                    Source::File(f) => f.read().ok().map(|b| b.doc),
-                };
-                let found = doc.map(|doc| {
+            crate::project::par_map(sources, |(id, src)| {
+                let found = src.read().ok().map(|doc| {
                     let places = name_ruby::review(&index, &doc, rule);
                     (doc, places)
                 });
@@ -185,13 +167,10 @@ impl Workspace {
                 if places.is_empty() {
                     continue;
                 }
-                match p.can_rewrite(&id) {
-                    Ok(()) => {}
-                    Err(why) => {
-                        let count = if why == StoreError::NotUtf8 { &mut not_utf8 } else { &mut locked };
-                        *count += usize::from(missing);
-                        continue;
-                    }
+                if let Err(why) = p.can_rewrite(&id) {
+                    let count = if why == StoreError::NotUtf8 { &mut not_utf8 } else { &mut locked };
+                    *count += usize::from(missing);
+                    continue;
                 }
                 let Some(title) = p.item(&id).map(|it| display_title(it, lang)) else { continue };
                 let lines = places.iter().map(|pl| ruby_line(&doc, pl, lang)).collect();
@@ -215,8 +194,8 @@ impl Workspace {
     }
 
     fn close_ruby_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.ruby_review.take().is_some();
-        self.overlay_closed(open, window, cx);
+        self.ruby_review = None;
+        self.overlay_closed(window, cx);
     }
 
     fn apply_name_ruby(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -230,14 +209,11 @@ impl Workspace {
                 .filter(|(_, l)| it.checked && l.tick == Tick::Own(true))
                 .map(|(pl, _)| pl.clone())
                 .collect();
-            if ticked.is_empty() {
-                continue;
-            }
             let mut after = doc.clone();
             let given = name_ruby::apply(&mut after, &ticked);
             if given > 0 {
                 let texts = vec![(TextKind::Body, Text::Body(doc.clone()), Text::Body(after))];
-                reps.push((Replacement { id: id.clone(), title: None, texts }, given));
+                reps.push((Replacement::new(id.clone(), None, texts), given));
             }
         }
         if !reps.is_empty()
@@ -248,7 +224,7 @@ impl Workspace {
             let step = self.project.read(cx).project().next_undo();
             self.notices.update(cx, |nt, cx| nt.undoable(msg, step, cx));
         }
-        self.overlay_closed(true, window, cx);
+        self.overlay_closed(window, cx);
     }
 }
 

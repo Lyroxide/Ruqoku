@@ -50,19 +50,10 @@ impl ExplicitMark {
         }
     }
 
-    pub fn from_char(c: char) -> Option<Self> {
-        Self::ALL.into_iter().find(|m| m.char() == c)
-    }
-
     /// Recognises a ruby text that consists of exactly one mark character,
     /// which reads as emphasis with that mark rather than as ruby.
     pub fn from_ruby_text(s: &str) -> Option<Self> {
-        let mut it = s.chars();
-        let c = it.next()?;
-        if it.next().is_some() {
-            return None;
-        }
-        Self::from_char(c)
+        Self::ALL.into_iter().find(|m| s.chars().eq([m.char()]))
     }
 
     /// Translation key of the mark's name.
@@ -115,11 +106,21 @@ impl Span {
     pub fn range(&self) -> Range<usize> {
         self.start..self.end
     }
-    pub fn len(&self) -> usize {
-        self.end - self.start
-    }
-    pub fn is_empty(&self) -> bool {
-        self.end <= self.start
+
+    pub(crate) fn fill_gaps(&self, blockers: impl Iterator<Item = Range<usize>>, out: &mut Vec<Span>) {
+        let mut start = self.start;
+        for r in blockers {
+            if r.start >= self.end {
+                break;
+            }
+            if start < r.start {
+                out.push(Span::new(start, r.start, self.kind.clone()));
+            }
+            start = start.max(r.end);
+        }
+        if start < self.end {
+            out.push(Span::new(start, self.end, self.kind.clone()));
+        }
     }
 }
 
@@ -131,7 +132,7 @@ pub fn allowed_in_ruby_base(c: char) -> bool {
     !(text::is_bar(c) || c == OPEN_RUBY || c == CLOSE_RUBY)
 }
 
-fn allowed_in_emphasis(c: char, mark: Mark) -> bool {
+pub(crate) fn allowed_in_emphasis(c: char, mark: Mark) -> bool {
     match mark {
         Mark::Standard => c != OPEN_RUBY && c != CLOSE_RUBY,
         Mark::Explicit(_) => allowed_in_ruby_base(c),
@@ -152,9 +153,7 @@ impl Paragraph {
 
     pub fn with_spans(text: impl Into<String>, spans: Vec<Span>) -> Self {
         let mut p = Paragraph { text: text.into(), spans };
-        if !p.spans.is_empty() {
-            p.normalize();
-        }
+        p.normalize();
         p
     }
 
@@ -262,26 +261,15 @@ impl Paragraph {
                 emphases_raw.push(s);
             }
         }
-        let mut emphases: Vec<Span> = Vec::new();
-        for s in emphases_raw {
-            let mut pieces = vec![s];
-            for blocker in resolved.iter().chain(emphases.iter()) {
-                let mut next = Vec::new();
-                for p in pieces {
-                    if p.end <= blocker.start || p.start >= blocker.end {
-                        next.push(p);
-                        continue;
-                    }
-                    if p.start < blocker.start {
-                        next.push(Span::new(p.start, blocker.start, p.kind.clone()));
-                    }
-                    if p.end > blocker.end {
-                        next.push(Span::new(blocker.end, p.end, p.kind.clone()));
-                    }
-                }
-                pieces = next;
+        let mut emphases = Vec::new();
+        let mut covered = 0;
+        for mut s in emphases_raw {
+            s.start = s.start.max(covered);
+            covered = covered.max(s.end);
+            if s.start < s.end {
+                let first = resolved.partition_point(|ruby| ruby.end <= s.start);
+                s.fill_gaps(resolved[first..].iter().map(Span::range), &mut emphases);
             }
-            emphases.extend(pieces);
         }
         resolved.extend(emphases);
         let mut out: Vec<Span> = Vec::with_capacity(resolved.len());
@@ -302,9 +290,7 @@ impl Paragraph {
                             break;
                         }
                         if text[a..b].chars().all(|c| allowed_in_emphasis(c, *m)) {
-                            if run_start.is_none() {
-                                run_start = Some(a);
-                            }
+                            run_start.get_or_insert(a);
                         } else if let Some(rs) = run_start.take() {
                             out.push(Span::new(rs, a, s.kind.clone()));
                         }
@@ -459,6 +445,15 @@ impl Document {
         &self.paras
     }
 
+    pub(crate) fn with_blank_paragraphs(mut self, blank: &[usize]) -> Self {
+        for &i in blank {
+            if let Some(p) = Arc::make_mut(&mut self.paras).get_mut(i) {
+                *p = Arc::default();
+            }
+        }
+        self
+    }
+
     pub fn para(&self, i: usize) -> &Paragraph {
         &self.paras[i]
     }
@@ -494,16 +489,7 @@ impl Document {
 
     pub fn splice(&mut self, range: Range<usize>, new: Vec<Arc<Paragraph>>) {
         let paras = Arc::make_mut(&mut self.paras);
-        if range.len() == new.len() {
-            for (slot, p) in paras[range].iter_mut().zip(new) {
-                *slot = p;
-            }
-        } else {
-            paras.splice(range, new);
-        }
-        if paras.is_empty() {
-            paras.push(Arc::new(Paragraph::default()));
-        }
+        paras.splice(range, new);
     }
 
     /// Plain base text with paragraphs joined by `\n` (no notation).

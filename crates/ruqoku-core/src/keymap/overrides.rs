@@ -88,11 +88,6 @@ impl Overrides {
         }
     }
 
-    /// Puts every command back to its defaults.
-    pub fn reset_all(&mut self) {
-        self.doc = DocumentMut::new();
-    }
-
     pub(super) fn entries(&self, platform: Platform, problems: &mut Vec<Problem>) -> UserKeys {
         let mut out = UserKeys::new();
         for (name, item) in self.doc.iter() {

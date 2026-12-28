@@ -1,13 +1,13 @@
 //! Project-defined custom fields and item values.
 
 use std::cmp::Ordering;
-use std::fmt;
-use std::hash::{Hash, Hasher};
+
+use serde::{Deserialize, Serialize};
 
 use crate::timestamp::{self, Day};
 
-/// The kind of values a custom field holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CustomFieldType {
     Text,
     Number,
@@ -25,27 +25,6 @@ impl CustomFieldType {
         CustomFieldType::Choice,
     ];
 
-    pub fn toml_name(self) -> &'static str {
-        match self {
-            CustomFieldType::Text => "text",
-            CustomFieldType::Number => "number",
-            CustomFieldType::Date => "date",
-            CustomFieldType::Checkbox => "checkbox",
-            CustomFieldType::Choice => "choice",
-        }
-    }
-
-    pub fn from_toml_name(s: &str) -> Option<Self> {
-        match s {
-            "text" => Some(CustomFieldType::Text),
-            "number" => Some(CustomFieldType::Number),
-            "date" => Some(CustomFieldType::Date),
-            "checkbox" => Some(CustomFieldType::Checkbox),
-            "choice" => Some(CustomFieldType::Choice),
-            _ => None,
-        }
-    }
-
     /// The catalogue key for this field type's name.
     pub fn key(self) -> &'static str {
         match self {
@@ -58,8 +37,7 @@ impl CustomFieldType {
     }
 }
 
-/// One option of a [`CustomFieldKind::Choice`] field. Items refer to it
-/// by `id`, so renaming or recolouring never touches item files.
+/// Items refer to a choice option by `id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChoiceOption {
     pub id: String,
@@ -108,7 +86,6 @@ impl CustomFieldKind {
     }
 }
 
-/// A project-defined custom field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomField {
     pub id: String,
@@ -124,7 +101,7 @@ impl CustomField {
 
 /// A finite decimal number for a `Number` custom field.
 /// Rejects NaN and infinities, and normalises `-0.0` to `0.0`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CustomNumber(f64);
 
 impl CustomNumber {
@@ -175,9 +152,6 @@ impl CustomNumber {
     /// decimal point, ignoring grouping commas and spaces.
     pub fn parse(s: &str) -> Option<Self> {
         let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
         let mut chars = trimmed.chars().peekable();
         let mut buf = String::with_capacity(trimmed.len());
         if let Some(&c) = chars.peek() {
@@ -212,7 +186,7 @@ impl CustomNumber {
                     has_dot = true;
                     buf.push('.');
                 }
-                ',' | '_' | ' ' | '\u{3000}' => {}
+                ',' | '，' | '、' | '_' | ' ' | '\u{3000}' => {}
                 _ => return None,
             }
         }
@@ -243,25 +217,12 @@ impl CustomNumber {
         if neg {
             out.push('−');
         }
-        let bytes = int_part.as_bytes();
-        let len = bytes.len();
-        for (i, &b) in bytes.iter().enumerate() {
-            if i > 0 && (len - i) % 3 == 0 {
-                out.push(',');
-            }
-            out.push(b as char);
-        }
+        crate::i18n::push_grouped(&mut out, int_part);
         if let Some(frac) = frac_part {
             out.push('.');
             out.push_str(frac);
         }
         out
-    }
-}
-
-impl PartialEq for CustomNumber {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.to_bits() == other.0.to_bits()
     }
 }
 
@@ -279,18 +240,6 @@ impl PartialOrd for CustomNumber {
     }
 }
 
-impl Hash for CustomNumber {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.to_bits().hash(state);
-    }
-}
-
-impl fmt::Display for CustomNumber {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.format_plain())
-    }
-}
-
 /// A typed custom field value projected against a [`CustomField`] definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CustomValue {
@@ -299,6 +248,18 @@ pub enum CustomValue {
     Date(Day),
     Checkbox(bool),
     Choice(String),
+}
+
+impl CustomValue {
+    pub fn into_text(self, field: &CustomField) -> Option<String> {
+        match self {
+            CustomValue::Text(text) => Some(text),
+            CustomValue::Number(n) => Some(n.format_plain()),
+            CustomValue::Date(day) => Some(crate::timestamp::format_day(day)),
+            CustomValue::Choice(id) => Some(field.option(&id)?.name.clone()),
+            CustomValue::Checkbox(checked) => checked.then(|| field.name.clone()),
+        }
+    }
 }
 
 /// Lossless scalar stored under `[items.custom]` in `project.toml`.
@@ -346,20 +307,15 @@ impl CustomScalar {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
 
     #[test]
     fn custom_field_type_metadata_and_round_trip() {
         for ty in CustomFieldType::ALL {
-            assert_eq!(CustomFieldType::from_toml_name(ty.toml_name()), Some(ty));
-            assert!(ty.key().starts_with("custom_field.type."));
             let kind = CustomFieldKind::from_type(ty);
             assert_eq!(kind.field_type(), ty);
             assert!(kind.options().is_empty());
         }
-        assert_eq!(CustomFieldType::from_toml_name("unknown"), None);
     }
 
     #[test]
@@ -375,14 +331,11 @@ mod tests {
         assert_eq!(neg_zero.format_plain(), "0");
         assert_eq!(neg_zero.format_grouped(), "0");
 
-        let mut set = HashSet::new();
-        set.insert(zero);
-        assert!(set.contains(&neg_zero));
-
         assert_eq!(CustomNumber::parse("42").unwrap().get(), 42.0);
         assert_eq!(CustomNumber::parse("+42").unwrap().get(), 42.0);
         assert_eq!(CustomNumber::parse("-42").unwrap().get(), -42.0);
         assert_eq!(CustomNumber::parse("−42").unwrap().get(), -42.0);
+        assert_eq!(CustomNumber::parse("＋１，２３４．５").unwrap().get(), 1234.5);
         assert_eq!(CustomNumber::parse("－４２").unwrap().get(), -42.0);
         assert_eq!(CustomNumber::parse("＋１,２３４．５").unwrap().get(), 1234.5);
         assert_eq!(CustomNumber::parse(" 1,234_567.25 ").unwrap().get(), 1_234_567.25);
@@ -399,7 +352,6 @@ mod tests {
         assert_eq!(CustomNumber::new(42.0).unwrap().format_plain(), "42");
         assert_eq!(CustomNumber::new(12.5).unwrap().format_plain(), "12.5");
         assert_eq!(CustomNumber::new(-1234.0).unwrap().format_plain(), "-1234");
-        assert_eq!(CustomNumber::new(1234.5).unwrap().to_string(), "1234.5");
 
         assert_eq!(CustomNumber::new(999.0).unwrap().format_grouped(), "999");
         assert_eq!(CustomNumber::new(1000.0).unwrap().format_grouped(), "1,000");

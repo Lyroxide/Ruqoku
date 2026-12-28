@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::ops::Range;
 
 use gpui_kit::assets::IconName as AssetIcon;
@@ -76,9 +75,7 @@ impl TreeView {
                     }
                     out.push((known && !docs.is_empty()).then(|| RowBadge::Text(i18n::format_int(sum))));
                 }
-                if !unknown.is_empty() {
-                    m.ensure_counted(&unknown, cx);
-                }
+                m.ensure_counted(&unknown, cx);
                 out
             }),
             TreeBadge::Target => self.project.update(cx, |m, cx| {
@@ -101,9 +98,7 @@ impl TreeView {
                         }
                     }
                 }
-                if !unknown.is_empty() {
-                    m.ensure_counted(&unknown, cx);
-                }
+                m.ensure_counted(&unknown, cx);
                 out
             }),
         }
@@ -144,8 +139,6 @@ impl TreeView {
         let memo_marks: Vec<Option<AnyElement>> =
             rows.iter().map(|(id, _)| if in_trash { None } else { self.memo_mark(id, &c, cx) }).collect();
         let m = self.project.read(cx);
-        let capturing: HashSet<ItemId> =
-            rows.iter().map(|(id, _)| id).filter(|id| m.is_capturing(id)).cloned().collect();
         let p = m.project();
         let mut out = Vec::with_capacity(rows.len());
         for (k, (((id, depth), badge), memos)) in rows.into_iter().zip(badges).zip(memo_marks).enumerate() {
@@ -226,10 +219,6 @@ impl TreeView {
                 _ => on.muted,
             };
             let dragged: Vec<ItemId> = if selected { selection.clone() } else { vec![id.clone()] };
-            let label = match dragged.as_slice() {
-                [one] => p.item(one).map(|it| display_title(it, lang)).unwrap_or_default(),
-                many => lang.t_args("tree.n_items", &[("n", &i18n::format_int(many.len()))]),
-            };
             let drop_at = self.drop.as_ref().filter(|(d, _)| dragging && *d == id).map(|(_, at)| *at);
             let badge = badge.map(|b| match b {
                 RowBadge::Text(text) => {
@@ -257,7 +246,6 @@ impl TreeView {
             .filter(|(is, _)| *is)
             .map(|(_, key)| lang.t(key))
             .collect();
-            let comma = if lang == i18n::Lang::Ja { "、" } else { ", " };
             let (id_click, id_middle, id_right, id_menu) = (id.clone(), id.clone(), id.clone(), id.clone());
             let start = indent(depth);
             let mut row = div()
@@ -265,7 +253,7 @@ impl TreeView {
                 .debug_selector(|| format!("tr-{id}"))
                 .role(Role::TreeItem)
                 .aria_label(display_title(it, lang))
-                .when(!said.is_empty(), |d| d.aria_description(said.join(comma)))
+                .when(!said.is_empty(), |d| d.aria_description(said.join(&lang.t("common.list_sep"))))
                 .aria_selected(selected)
                 .when(self.cursor.as_ref() == Some(&id), |d| d.aria_active_descendant())
                 .aria_level(depth + 1)
@@ -305,7 +293,7 @@ impl TreeView {
                     )
                 })
                 .child(chevron)
-                .child(if capturing.contains(&id) {
+                .child(if m.is_capturing(&id) {
                     div()
                         .debug_selector(|| format!("tree-capturing-{id}"))
                         .child(Spinner::new().small().color(on.muted))
@@ -347,7 +335,7 @@ impl TreeView {
                         }
                     }),
                 )
-                .on_drag(DraggedItems::new(dragged, label), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()));
+                .on_drag(DraggedItems::new(dragged, p, lang), |d: &DraggedItems, _, _, cx| cx.new(|_| d.clone()));
             if let Some(at @ (DropAt::Before | DropAt::After)) = drop_at {
                 let line = div().absolute().left(px(start)).right_0().h(px(2.0)).bg(c.accent);
                 row = row.child(if at == DropAt::Before { line.top_0() } else { line.bottom_0() });
@@ -377,7 +365,7 @@ impl TreeView {
     }
 
     fn place(&self, id: ItemId, gap: f32, cx: &Context<Self>) -> Div {
-        let (id_move, id_file_move, id_file_drop) = (id.clone(), id.clone(), id.clone());
+        let id_move = id.clone();
         div()
             .relative()
             .w_full()
@@ -387,25 +375,7 @@ impl TreeView {
                 this.drag_over_row(&id_move, ev, cx)
             }))
             .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
-                this.drag_over_row(&id_file_move, ev, cx)
-            }))
-            .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
-                match this.drop.clone().filter(|(t, _)| *t == id_file_drop) {
-                    Some((_, at)) => this.import_files(&id_file_drop, at, files.paths().to_vec(), cx),
-                    None => {
-                        this.hover = None;
-                        cx.notify();
-                    }
-                }
-            }))
-            .on_drop(cx.listener(move |this, d: &DraggedItems, _, cx| {
-                match this.drop.clone().filter(|(t, _)| *t == id) {
-                    Some((_, at)) => this.drop_on(&id, at, &d.items, cx),
-                    None => {
-                        this.hover = None;
-                        cx.notify();
-                    }
-                }
+                this.drag_over_row(&id, ev, cx)
             }))
     }
 
@@ -429,12 +399,11 @@ impl TreeView {
                 let (click, right, files, dropped, menu) =
                     (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
                 let weak = cx.entity().downgrade();
-                let label = name.clone();
                 div()
                     .id(SharedString::from(format!("tr-{id}")))
                     .debug_selector(|| format!("tr-{id}"))
                     .role(Role::TreeItem)
-                    .aria_label(label)
+                    .aria_label(name.clone())
                     .aria_selected(selected)
                     .aria_expanded(true)
                     .when(self.cursor.as_ref() == Some(&id), |d| {
@@ -503,7 +472,7 @@ impl TreeView {
                         .debug_selector(|| "tree-new-doc".into())
                         .text_color(c.muted)
                         .on_click(cx.listener(|this, _, window, cx| this.create_here(ItemKind::Text, window, cx)))
-                        .icon_key_tip(IconName::Plus, lang.t("item.new_document"), "ruqoku::NewDocument", cx),
+                        .icon_key_tip(IconName::Plus, lang.t("cmd.new_document"), "ruqoku::NewDocument", cx),
                 )
                 .child(
                     widgets::bar_icon("tree-new-folder")
@@ -511,7 +480,7 @@ impl TreeView {
                         .on_click(cx.listener(|this, _, window, cx| this.create_here(ItemKind::Folder, window, cx)))
                         .icon_key_tip(
                             Icon::from(AssetIcon::FolderPlus),
-                            lang.t("item.new_folder"),
+                            lang.t("cmd.new_folder"),
                             "ruqoku::NewFolder",
                             cx,
                         ),

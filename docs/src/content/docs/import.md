@@ -10,7 +10,7 @@ Import turns `.txt` files into documents in your project. Ruqoku reads the ruby 
 1. Choose where the documents go. They go after the document you are editing, or after the item selected in the tree. With a top-level folder such as **Manuscript** selected, they go at its end. With nothing selected, they go at the end of **Manuscript**.
 2. Choose **File > Import text files…**.
 3. Pick one or more `.txt` files and confirm.
-4. In the dialog, choose where the text comes from and how to split it. The preview shows the documents you will get.
+4. Check **Import into** in the dialog. Showing **Research** alone doesn't select it as the destination. Then choose where the text comes from and how to split it. The preview shows the documents you will get.
 5. Click **Import**, or press **Enter**.
 
 Press **Esc** or click **Cancel** to close the dialog without importing.
@@ -27,7 +27,7 @@ The dialog keeps your choices in the project for the next import.
 
 | Text from | Ruby it reads | Emphasis it reads |
 |---|---|---|
-| **Ruqoku or カクヨム** | `｜鷺坂《さぎさか》`, also with a half-width `|`, and `鷺坂《さぎさか》` when the base is kanji | `《《余白》》` |
+| **Ruqoku or カクヨム** | `｜鷺坂《さぎさか》`, also with a half-width vertical bar, and `鷺坂《さぎさか》` when the base is kanji | `《《余白》》` |
 | **小説家になろう** | `｜鷺坂《さぎさか》`, `｜鷺坂(さぎさか)` and `｜鷺坂（さぎさか）`, and the same without the bar when the base is kanji and the reading is all kana | Readings of middle dots, as below |
 
 Both read a bar before `《` as a literal `《`. In 小説家になろう text, a bar before a parenthesis makes a literal parenthesis too.

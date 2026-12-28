@@ -6,15 +6,6 @@ use ruqoku_core::project::WritingMode;
 use super::names::{self, NameAt};
 use super::{DocPos, EditorEvent, EditorView};
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct LinkMark {
-    pub start: DocPos,
-    pub end: DocPos,
-    pub note_id: String,
-    pub target: Target,
-    pub hit_area: Bounds<Pixels>,
-}
-
 /// A link the writer means: the one the pointer rests on, or the one at
 /// the caret.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,7 +87,6 @@ impl EditorView {
     fn link_at_caret(&mut self, cx: &mut Context<Self>) -> Option<LinkAt> {
         let free = self.composing.is_none() && self.ruby.is_none() && self.comment.is_none();
         let g = self.geom.clone().filter(|_| free)?;
-        self.sync(cx);
         let h = self.sel.head;
         let notes = self.source(h.src).read(cx).comments();
         let link = notes.iter().find(|c| c.target().is_some() && c.start < c.end && c.start <= h.pos && h.pos <= c.end);
@@ -128,16 +118,9 @@ impl EditorView {
         if !self.geom.as_ref()?.shows(p) {
             return None;
         }
-        let Some(m) = self.painted_links.iter().find(|m| m.hit_area.contains(&p)) else {
+        let Some(m) = self.painted_links.iter().find(|m| m.anchor.contains(&p)) else {
             return self.name_under(p).map(Meant::Name);
         };
-        Some(Meant::Link(LinkAt {
-            start: m.start,
-            end: m.end,
-            note: m.note_id.clone(),
-            target: m.target.clone(),
-            anchor: m.hit_area,
-            mode: self.mode,
-        }))
+        Some(Meant::Link(m.clone()))
     }
 }

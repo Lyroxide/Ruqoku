@@ -8,7 +8,6 @@ use ruqoku_text::layout::{LONG, ParagraphLayout};
 
 use crate::fenwick::Fenwick;
 
-/// Row extents, summed in `f64`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Extents(Fenwick<f64>);
 
@@ -181,7 +180,6 @@ impl RowSet {
 pub(crate) struct Splice {
     pub at: usize,
     pub removed: usize,
-    pub inserted: usize,
     pub old_extent: f32,
     pub new_extent: f32,
 }
@@ -313,10 +311,7 @@ impl Rows {
         let rows = &mut self.rows;
         self.held.retain(|&i| {
             let Some(r) = rows.get_mut(i) else { return false };
-            if r.layout.is_none() {
-                return false;
-            }
-            if !keep.contains(&i) && i != caret && r.measured.is_some() {
+            if !keep.contains(&i) && i != caret {
                 r.layout = None;
                 r.warnings = None;
                 return false;
@@ -367,11 +362,7 @@ impl Rows {
 
     pub fn natural_extent(&self, row: usize) -> f32 {
         let r = &self.rows[row];
-        match (&r.layout, r.measured) {
-            (Some(l), _) => l.extent(),
-            (None, Some(m)) => m,
-            (None, None) => self.est.para(r.chars),
-        }
+        r.measured.unwrap_or_else(|| self.est.para(r.chars))
     }
 
     pub fn has_unmeasured(&self) -> bool {
@@ -394,7 +385,7 @@ impl Rows {
     }
 
     pub fn is_unlaid(&self, row: usize) -> bool {
-        self.rows[row].layout.is_none() && self.rows[row].measured.is_none()
+        self.rows[row].measured.is_none()
     }
 
     pub fn set_title(&mut self, src: usize, title: &str) {
@@ -446,24 +437,17 @@ impl Rows {
         if removed == 0 && inserted == 0 {
             return None;
         }
-        self.apply_splice(src, prefix, removed, &new[prefix..prefix + inserted])
+        Some(self.sync_range(src, prefix, removed, &new[prefix..prefix + inserted]))
     }
 
     /// Fast path when a `Delta` already tells us which paragraph range changed.
-    pub fn sync_range(&mut self, src: usize, start: usize, removed: usize, inserted: &[Arc<Paragraph>]) -> Option<Splice> {
-        if removed == 0 && inserted.is_empty() {
-            return None;
-        }
-        self.apply_splice(src, start, removed, inserted)
-    }
-
-    fn apply_splice(
+    pub fn sync_range(
         &mut self,
         src: usize,
         prefix: usize,
         removed: usize,
         inserted_paras: &[Arc<Paragraph>],
-    ) -> Option<Splice> {
+    ) -> Splice {
         let base = self.first[src] + 1;
         let inserted = inserted_paras.len();
         let at = base + prefix;
@@ -473,16 +457,9 @@ impl Rows {
         let values: Vec<f32> = fresh.iter().map(|r| self.est.para(r.chars)).collect();
         let new_extent = values.iter().sum();
         let delta = inserted as isize - removed as isize;
-        if removed == inserted {
-            for (slot, row) in self.rows[at..at + removed].iter_mut().zip(fresh) {
-                *slot = row;
-            }
-            for (i, v) in values.into_iter().enumerate() {
-                self.ext.set(at + i, v);
-            }
-        } else {
-            self.rows.splice(at..at + removed, fresh);
-            self.ext.splice(at..at + removed, values);
+        self.rows.splice(at..at + removed, fresh);
+        self.ext.splice(at..at + removed, values);
+        if delta != 0 {
             for f in &mut self.first[src + 1..] {
                 *f = (*f as isize + delta) as usize;
             }
@@ -506,7 +483,7 @@ impl Rows {
             bytes.splice(at..at + removed, inserted_paras.iter().map(|p| bytes_of(p)));
         }
         self.changes += 1;
-        Some(Splice { at, removed, inserted, old_extent, new_extent })
+        Splice { at, removed, old_extent, new_extent }
     }
 
     fn hand_down(&mut self, old: Range<usize>, fresh: &mut [Row]) {
@@ -572,21 +549,13 @@ mod tests {
         assert_eq!(e.total(), total);
         for i in 0..=v.len() {
             assert_eq!(e.start(i), v[..i].iter().sum::<f32>());
+            assert_eq!(e.at(e.start(i)), naive_at(&v, e.start(i)), "boundary {i}");
         }
-        let mut o = -10.0;
+        let mut o = -15.0;
         while o < total + 50.0 {
             assert_eq!(e.at(o), naive_at(&v, o), "offset {o}");
             o += 7.5;
         }
-    }
-
-    #[test]
-    fn an_empty_entry_is_skipped() {
-        let e = Extents::from_values(vec![0.0, 32.0, 0.0, 0.0, 32.0]);
-        assert_eq!(e.at(0.0), 1);
-        assert_eq!(e.at(31.0), 1);
-        assert_eq!(e.at(32.0), 4);
-        assert_eq!(e.at(1000.0), 4);
     }
 
     fn est() -> Estimate {

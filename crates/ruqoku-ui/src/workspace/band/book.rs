@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::{App, Context, Entity, Hsla};
+use gpui_kit::{App, Context, Entity};
 
 use ruqoku_core::band::{self, Bar, LINE, Lines, Plan};
 use ruqoku_core::comments::{Comment, Kind};
@@ -11,7 +11,6 @@ use ruqoku_core::i18n::Lang;
 use ruqoku_core::project::{ItemId, ItemKind, Project, display_title};
 
 use crate::project::ProjectModel;
-use crate::widgets;
 
 #[derive(Clone)]
 pub(super) struct Chapter {
@@ -24,8 +23,6 @@ pub(super) struct Chapter {
 pub(super) struct Scene {
     pub id: ItemId,
     pub title: String,
-    pub label: Option<Hsla>,
-    pub status: Option<String>,
     pub lines: Arc<Lines>,
 }
 
@@ -67,12 +64,7 @@ struct Known {
 
 impl PartialEq for Known {
     fn eq(&self, other: &Known) -> bool {
-        let same = match (&self.lines, &other.lines) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        same && self.chars == other.chars
+        self.lines.as_ref().map(Arc::as_ptr) == other.lines.as_ref().map(Arc::as_ptr) && self.chars == other.chars
     }
 }
 
@@ -108,16 +100,13 @@ impl Book {
                 scenes.push(Scene {
                     id: id.clone(),
                     title: display_title(item, outline.lang),
-                    label: widgets::item_label_color(p, item),
-                    status: item.status.as_deref().and_then(|s| p.manifest().status(s)).map(|s| s.name.clone()),
                     lines,
                 });
             }
             layout.push(chapter);
         }
         let plan = Plan::new(&layout, open, width);
-        let placed = |i: usize| i < plan.scenes.len();
-        let bars = scenes.iter().enumerate().filter(|(i, _)| placed(*i)).map(|(i, s)| plan.bars(i, &s.lines)).collect();
+        let bars = scenes.iter().enumerate().map(|(i, s)| plan.bars(i, &s.lines)).collect();
         let told_apart = (0..plan.scenes.len()).filter(|&i| plan.chapters[plan.scenes[i].chapter].open);
         let bar_chars = told_apart.map(|i| plan.lines_a_bar(i)).max().unwrap_or(1) * LINE;
         let at = scenes.iter().enumerate().map(|(i, s)| (s.id.clone(), i)).collect();
@@ -192,11 +181,10 @@ impl Shelf {
         if let Some(id) = here.filter(|id| holding(id).is_some()) {
             self.last_open = Some(id.clone());
         }
-        let items = outline.items.clone();
         let known: Vec<Known> = project.update(cx, |m, cx| {
             let basis = m.project().manifest().primary_count;
-            let lines = m.lines_of(&items, cx);
-            let known = items.iter().zip(lines).map(|(id, lines)| {
+            let lines = m.lines_of(&outline.items, cx);
+            let known = outline.items.iter().zip(lines).map(|(id, lines)| {
                 Known { lines, chars: m.counts(id, cx).map(|c| c.primary(basis)) }
             });
             known.collect()

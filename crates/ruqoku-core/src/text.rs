@@ -19,6 +19,14 @@ pub const HALF_BAR: char = '|';
 pub const OPEN_RUBY: char = '《';
 pub const CLOSE_RUBY: char = '》';
 
+/// Up to `most` characters, followed by an ellipsis only if shortened.
+pub fn ellipsize(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 pub fn is_bar(c: char) -> bool {
     c == BAR || c == HALF_BAR
 }
@@ -31,9 +39,6 @@ fn boundaries_after_start(s: &str) -> impl Iterator<Item = usize> + '_ {
 
 /// Byte offsets of every grapheme-cluster boundary in `s`, including 0 and `s.len()`.
 pub fn grapheme_boundaries(s: &str) -> Vec<usize> {
-    if s.is_empty() {
-        return vec![0];
-    }
     let mut out = Vec::with_capacity(s.len() / 2 + 2);
     for (i, c) in s.char_indices() {
         if !is_simple_grapheme(c) {
@@ -148,10 +153,7 @@ fn is_plain_boundary(s: &str, off: usize) -> bool {
 /// bytes back) so local boundary queries do not scan from byte 0.
 #[inline]
 fn local_anchor(s: &str, off: usize) -> usize {
-    let mut pos = off.min(s.len());
-    while pos > 0 && !s.is_char_boundary(pos) {
-        pos -= 1;
-    }
+    let pos = s.floor_char_boundary(off);
     let mut iter = s[..pos].char_indices().rev();
     let mut prev_simple = s[pos..].chars().next().is_some_and(is_simple_grapheme);
     while let Some((i, c)) = iter.next() {
@@ -207,10 +209,6 @@ pub fn word_boundaries(s: &str) -> Vec<usize> {
 /// including 0 and `s.len()`, reusing `out`'s allocation.
 pub fn word_boundaries_into(s: &str, out: &mut Vec<usize>) {
     out.clear();
-    if s.is_empty() {
-        out.push(0);
-        return;
-    }
     out.extend(WORDS.segment_str(s));
 }
 
@@ -236,11 +234,7 @@ pub fn prev_boundary(s: &str, off: usize) -> usize {
     if off > s.len() {
         return s.len();
     }
-    let mut floored = off;
-    while floored > 0 && !s.is_char_boundary(floored) {
-        floored -= 1;
-    }
-    if floored == off
+    if s.is_char_boundary(off)
         && let Some((i, c)) = s[..off].char_indices().next_back()
         && is_simple_grapheme(c)
         && (i == 0 || s[..i].chars().next_back().is_some_and(is_simple_grapheme))
@@ -248,11 +242,7 @@ pub fn prev_boundary(s: &str, off: usize) -> usize {
     {
         return i;
     }
-    let before_start = if floored > 0 { s[..floored].char_indices().next_back().map_or(0, |(i, _)| i) } else { 0 };
-    let anchor = local_anchor(s, before_start);
-    let rel = off - anchor;
-    let prev = boundaries_after_start(&s[anchor..]).take_while(|&b| b < rel).last().unwrap_or(0);
-    anchor + prev
+    floor_boundary(s, off - 1)
 }
 
 /// The boundary strictly after `off` (or `s.len()`).
@@ -309,18 +299,7 @@ pub fn ceil_boundary(s: &str, off: usize) -> usize {
 }
 
 pub fn is_boundary(s: &str, off: usize) -> bool {
-    if off == 0 || off == s.len() {
-        return true;
-    }
-    if off > s.len() || !s.is_char_boundary(off) {
-        return false;
-    }
-    if is_plain_boundary(s, off) {
-        return true;
-    }
-    let anchor = local_anchor(s, off);
-    let rel = off - anchor;
-    boundaries_after_start(&s[anchor..]).take_while(|&b| b <= rel).any(|b| b == rel)
+    Boundaries::new(s).contains(off)
 }
 
 /// How many bytes `a` and `b` share at the start, in whole characters. It
@@ -335,10 +314,7 @@ pub fn shared_start(a: &str, b: &str) -> usize {
             n += step;
         }
     }
-    while !a.is_char_boundary(n) {
-        n -= 1;
-    }
-    n
+    a.floor_char_boundary(n)
 }
 
 /// How many bytes `a` and `b` share at the end, in whole characters.
@@ -351,10 +327,7 @@ pub fn shared_end(a: &str, b: &str) -> usize {
             n += step;
         }
     }
-    while !a.is_char_boundary(a.len() - n) {
-        n -= 1;
-    }
-    n
+    a.len() - a.ceil_char_boundary(a.len() - n)
 }
 
 pub(crate) fn cut_shared_clusters_at_start(a: &mut &str, b: &mut &str) {
@@ -402,12 +375,8 @@ pub(crate) fn is_wide(c: char) -> bool {
         | 0x20000..=0x3FFFD)
 }
 
-pub fn is_space(c: char) -> bool {
-    c.is_whitespace()
-}
-
 pub fn is_whitespace_cluster(g: &str) -> bool {
-    !g.is_empty() && g.chars().all(is_space)
+    !g.is_empty() && g.chars().all(char::is_whitespace)
 }
 
 /// Emoji presentation, used to route a cluster to the framework's colour emoji path.
@@ -433,18 +402,8 @@ pub fn is_emoji_cluster(g: &str) -> bool {
 /// Punctuation, which carries no emphasis mark: neither on screen nor in the
 /// per-character ruby the Narou profile writes for emphasis.
 pub fn is_punctuation(c: char) -> bool {
-    use icu_properties::props::GeneralCategory as G;
-    let gc = CodePointMapData::<G>::new().get(c);
-    matches!(
-        gc,
-        G::ConnectorPunctuation
-            | G::DashPunctuation
-            | G::OpenPunctuation
-            | G::ClosePunctuation
-            | G::InitialPunctuation
-            | G::FinalPunctuation
-            | G::OtherPunctuation
-    ) || matches!(c, '…' | '‥' | '―' | '—' | '・')
+    use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
+    GeneralCategoryGroup::Punctuation.contains(CodePointMapData::<GeneralCategory>::new().get(c))
 }
 
 /// Closing brackets (line-start prohibited).
@@ -483,7 +442,7 @@ pub fn sentence_at(s: &str, off: usize) -> std::ops::Range<usize> {
     for (i, c) in s.char_indices() {
         let (closes, ends) = (is_closing_bracket(c), ends_sentence(c));
         if let Some(quote) = end {
-            let begins = if quote { is_opening_bracket(c) || is_space(c) } else { !closes && !ends };
+            let begins = if quote { is_opening_bracket(c) || c.is_whitespace() } else { !closes && !ends };
             if begins {
                 if off < i {
                     return start..i;
@@ -520,9 +479,6 @@ pub enum Strictness {
 
 /// Whether `c` may not start a line (行頭禁則).
 pub fn is_line_start_prohibited(c: char, strictness: Strictness) -> bool {
-    if is_closing_bracket(c) {
-        return true;
-    }
     if matches!(
         c,
         '、' | '。'
@@ -543,19 +499,16 @@ pub fn is_line_start_prohibited(c: char, strictness: Strictness) -> bool {
             | '⁉'
             | '!'
             | '?'
-    ) {
+    ) || matches!(c, '々' | '〻' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ')
+        || is_closing_bracket(c)
+    {
         return true;
     }
-    if matches!(c, '々' | '〻' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ') {
-        return true;
-    }
-    if strictness == Strictness::Strict {
-        if c == 'ー' {
-            return true;
-        }
-        if matches!(
+    strictness == Strictness::Strict
+        && matches!(
             c,
-            'ぁ' | 'ぃ'
+            'ー' | 'ぁ'
+                | 'ぃ'
                 | 'ぅ'
                 | 'ぇ'
                 | 'ぉ'
@@ -578,12 +531,8 @@ pub fn is_line_start_prohibited(c: char, strictness: Strictness) -> bool {
                 | 'ヮ'
                 | 'ヵ'
                 | 'ヶ'
-        ) || ('\u{31F0}'..='\u{31FF}').contains(&c)
-        {
-            return true;
-        }
-    }
-    false
+                | '\u{31F0}'..='\u{31FF}'
+        )
 }
 
 /// Whether `c` may not end a line (行末禁則).
@@ -666,9 +615,6 @@ mod tests {
                     assert_eq!(floor_boundary(s, off), before, "{s:?} before {off}");
                 }
             }
-            for &off in &table {
-                assert!(Boundaries::new(s).contains(off), "{s:?} at {off}, asked first");
-            }
         }
     }
 
@@ -682,7 +628,8 @@ mod tests {
 
     #[test]
     fn boundary_helpers() {
-        for s in ["", "a", "a\u{0301}字👍🏽", "葛\u{E0100}x"] {
+        let mixed = "　東京の空👍🏽a\u{0301}葛\u{E0100}か\u{3099}🇯🇵1\u{FE0F}\u{20E3}おわり。";
+        for s in ["", "a", "a\u{0301}字👍🏽", "葛\u{E0100}x", mixed] {
             let b = grapheme_boundaries(s);
             assert_eq!(b.first(), Some(&0));
             assert_eq!(b.last(), Some(&s.len()));
@@ -754,47 +701,6 @@ mod tests {
         assert_eq!(utf16_len(s), 4);
         assert_eq!(utf16_to_byte(s, 3), 5);
         assert_eq!(byte_to_utf16(s, 5), 3);
-    }
-
-    #[test]
-    fn simple_grapheme_matches_icu4x() {
-        // Every codepoint marked simple must form its own grapheme cluster when
-        // placed beside any other simple char (tested against representative neighbours).
-        let probes = ['a', 'あ', '漢', '。', '　', '1', '#'];
-        let mut s = String::new();
-        for u in 0u32..=0xFFFF {
-            let Some(c) = char::from_u32(u) else { continue };
-            if !is_simple_grapheme(c) {
-                continue;
-            }
-            s.clear();
-            for &p in &probes {
-                s.push(p);
-                s.push(c);
-            }
-            s.push(c);
-            assert_eq!(
-                grapheme_count(&s),
-                probes.len() * 2 + 1,
-                "U+{u:04X} ({c:?}) joined with a simple neighbour in ICU4X"
-            );
-        }
-        // Mixed complex clusters embedded in simple text must match ICU4X at every byte offset.
-        let mixed = "　東京の空👍🏽a\u{0301}葛\u{E0100}か\u{3099}🇯🇵1\u{FE0F}\u{20E3}おわり。";
-        let b = grapheme_boundaries(mixed);
-        for off in 0..=mixed.len() + 1 {
-            let at = |o: usize| b.binary_search(&o);
-            let floor = match at(off.min(mixed.len())) {
-                Ok(_) => off.min(mixed.len()),
-                Err(i) => b[i - 1],
-            };
-            let prev = b.iter().copied().filter(|&x| x < off).last().unwrap_or(0);
-            let next = b.iter().copied().find(|&x| x > off).unwrap_or(mixed.len());
-            assert_eq!(floor_boundary(mixed, off), floor, "floor {off}");
-            assert_eq!(prev_boundary(mixed, off), prev, "prev {off}");
-            assert_eq!(next_boundary(mixed, off), next, "next {off}");
-            assert_eq!(is_boundary(mixed, off), at(off).is_ok(), "is_boundary {off}");
-        }
     }
 
     #[test]

@@ -17,15 +17,15 @@ In **Details**, write a short summary under **Synopsis**. This also appears on t
 
 Click the dashed **Add memo** box below the last memo to start another one. Click a memo's text to edit it. The synopsis and memos save as you type and stay out of the manuscript and exports. [Project search](../search/) calls the memos **Notes**.
 
-- Drop image files on a memo, or on **Add memo** for a new one. You can also choose **Add images…** from the menu of a memo (**Memo actions**). Ruqoku copies the pictures into the project. Click a picture to see it large. It closes when you press **Esc** or go back to the text. **Remove image**, the button on the picture, detaches it.
+- Drop image files on a memo, or on **Add memo** for a new one. You can also choose **Add images…** from the menu of a memo (**Memo actions**). Ruqoku copies the pictures into the project. Click a picture to see it large. Drag to pan and turn the wheel to zoom, even while dragging. At 100%, each image pixel takes up one screen pixel. While the picture is enlarged, typing won't change the memo. It closes when you press **Esc** or go back to the text. **Remove image**, the button on the picture, detaches it.
 - To remove a memo, open its menu and choose **Delete**. The notice **Memo deleted** has **Undo**, which puts the memo back where it was. If it can't be put back, a notice says so and offers **Undo** again.
 
 ### Keep a memo beside the text
 
 A memo can leave the inspector and lie on the page as a slip of paper, or be tucked into the band until you need it. It still belongs to its item.
 
-- **Put it on the page.** Drag the memo from **Details** onto the page, or choose **Put on the page** from its menu. The slip stays there when you hide the inspector or open another document. Write in it as you would in **Details**. In vertical writing its text runs in columns too.
-- **Move and resize it.** Drag the strip at the top of the slip to move it. Drag its bottom corner to change its size, and double-click that corner to go back to the automatic size. Slips line up with the lines of the text and don't lie on one another. When the caret's line runs under a slip, the slip turns to glass so you can read through it.
+- **Put it on the page.** Drag the memo from **Details** onto the page, or choose **Put on the page** from its menu. The slip stays there when you hide the inspector or open another document. Write in it as you would in **Details**. In vertical writing its text runs in columns too. **Home** and **End** go to the top and bottom of the current column. **Shift+click** moves the active end of the selection. Double-click and drag to select whole words, or triple-click and drag for paragraphs.
+- **Move and resize it.** Drag the strip at the top of the slip to move it. Drag its bottom corner to change its size, and double-click that corner to go back to the automatic size. Slips follow the text grid even with narrow line spacing. They don't overlap one another. When the caret's line runs under a slip, the slip turns to glass so you can read through it.
 - **See whose it is.** The strip names the item the memo belongs to. Click the name to show that item in **Details**.
 - **Tuck it into the band.** Drag the slip onto the band, or choose **Tuck into the band**. Its end shows above the edge of the band. Point at it to read the memo, and click it to take it out again.
 - **Bring it back.** Choose **Back to Details** on the strip or in the menu. While a memo is out, **Details** says whether it is on the page or in the band, with **Bring back** beside it.
@@ -61,13 +61,15 @@ You can also set a label or a status from the tree. Right-click an item and open
 
 1. Click **Add** beside **Keywords**. A list of the project's keywords opens.
 2. Click a keyword to add it to the item. Click it again to take it off. Type to narrow the list.
-3. To make a new keyword, type it and press **Enter**. It gets its own colour.
+3. To make a new keyword, type it and press **Enter**. It gets its own colour. If a keyword already exists with different capitalization, Enter adds the existing keyword instead.
 
 Each keyword on the item shows as a chip. Click the **×** on a chip to remove the keyword from the item.
 
 ### Change several items at once
 
 Select several items in the tree, a collection, Cards or Outline. The **Details** tab then changes all of them together. Where the items have different values, the field says **Mixed**. Choosing a value gives it to every selected item. A keyword chip appears only for keywords that every selected item has.
+
+If a target, name reading, alias or custom field changes elsewhere while you type, Ruqoku keeps the newer value. Check the field again before re-entering your change.
 
 ## Fill in custom fields
 
@@ -198,7 +200,7 @@ The fields **Label** and **Status** carry the names you gave them in project set
 - **contains** ignores the case of Latin letters and matches full-width and half-width forms, as find does by default. **matches regex** takes a regular expression, as in [Find and search](../search/).
 - **Characters** is the item's own count, the one the **Details** tab shows as **Characters**.
 - **Target** with **is met** means the document's count has reached its target.
-- **before** and **after** compare calendar days and leave out the day itself. **within last** looks back that many 24-hour days from now.
+- **before** and **after** compare calendar days and leave out the day itself. **within last** looks back that many 24-hour days from now. Items leave the list and the selection as soon as they fall outside that window.
 - **Location** with **is inside** covers everything under the folder at any depth, but not the folder itself.
 - **Names in text** lists every document whose text names the page, by its title or an alias, such as each scene a character appears in. A page's own text doesn't count. The rule follows the page when you rename it, and lists nothing while the page is in the Trash or no longer a name page. See [Names](../names/).
 

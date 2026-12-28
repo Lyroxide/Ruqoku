@@ -33,7 +33,7 @@ Other documents have no **Names** section.
 
 ## What counts as a name
 
-The title of each name page is a name, and so is each of its aliases.
+The title of each name page is a name, and so is each of its aliases. Names and readings must fit on one line. Ruqoku ignores a spelling or reading with a line break, even when it was added outside the app.
 
 - A name of two or more characters counts wherever it appears, even inside a longer word: 太郎 is found in 太郎さん.
 - A name of one character counts only where it stands as a word of its own: 空 is found in 空は but not in 青空 or 空気.

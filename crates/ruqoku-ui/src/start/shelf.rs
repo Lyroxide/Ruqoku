@@ -65,11 +65,11 @@ pub(super) fn back(s: &StartScreen, room: &Room, j: &Jacket, cx: &mut Context<St
         .gap(room.px(9.0))
         .when(whole, |d| {
             d.child(
-                act("start-new", IconName::Plus, "start.new", cx)
+                act("start-new", IconName::Plus, "cmd.new_project", cx)
                     .on_click(cx.listener(|s, _, window, cx| s.show_new_form(window, cx))),
             )
             .child(
-                act("start-open", IconName::FolderOpen, "start.open", cx)
+                act("start-open", IconName::FolderOpen, "cmd.open_project", cx)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::OpenDialog))),
             )
         })

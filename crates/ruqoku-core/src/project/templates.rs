@@ -50,22 +50,14 @@ impl DocumentDefaults {
     }
 
     pub(super) fn write(&self, d: &mut DocumentMut) {
-        if let Some(key) = self.template.key() {
-            d["document_template"] = value(key);
-        } else {
-            d.remove("document_template");
-        }
+        crate::util::set_opt(d, "document_template", self.template.key().map(value));
         let (chars, max) = match self.target {
             TargetDefault::Inherit => (None, None),
             TargetDefault::Off => (Some(0), None),
             TargetDefault::Set(t) => (Some(t.chars()), t.max_chars()),
         };
         for (k, n) in [("document_target", chars), ("document_limit", max)] {
-            if let Some(n) = n {
-                d[k] = value(n as i64);
-            } else {
-                d.remove(k);
-            }
+            crate::util::set_opt(d, k, n.map(|n| value(n as i64)));
         }
     }
 }
@@ -208,10 +200,6 @@ pub(super) fn read_templates(d: &DocumentMut) -> Vec<DocumentTemplate> {
 }
 
 impl Project {
-    pub fn set_template_language(&mut self, lang: Lang) {
-        self.lang = lang;
-    }
-
     pub fn document_defaults(&self, parent: &ItemId) -> DocumentDefaults {
         let mut defaults = DocumentDefaults::default();
         for it in std::iter::once(parent).chain(self.ancestors(parent)).filter_map(|id| self.item(id)) {
@@ -222,9 +210,6 @@ impl Project {
                 if defaults.target == TargetDefault::Inherit {
                     defaults.target = it.defaults.target;
                 }
-            }
-            if defaults.template != TemplateDefault::Inherit && defaults.target != TargetDefault::Inherit {
-                break;
             }
         }
         if defaults.template.key().is_some_and(|key| !self.has_template(key)) {
@@ -276,7 +261,6 @@ impl Project {
             return Err(StoreError::NotText);
         }
         let mut metadata = Item::new(ItemId::generate(), ItemKind::Text, "", None, "V".into());
-        metadata.created = None;
         metadata.target = it.target;
         metadata.label.clone_from(&it.label);
         metadata.icon.clone_from(&it.icon);
@@ -515,6 +499,7 @@ impl Project {
             self.lang,
         );
         if options.settings {
+            m.primary_count = src.primary_count;
             m.editor.clone_from(&src.editor);
             // Personal templates don't include the project's image files.
             if matches!(m.editor.backdrop, Some(crate::focus::Backdrop::Image { .. })) {
@@ -618,9 +603,6 @@ impl ProjectBlueprint {
     }
 
     pub fn save(&self, dir: &Path, replace: Option<&ItemId>) -> io::Result<ItemId> {
-        if self.name.trim().is_empty() {
-            return Err(invalid());
-        }
         if Self::list(dir).entries.iter().any(|(k, b)| Some(k) != replace && b.name == self.name) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
@@ -647,9 +629,6 @@ impl ProjectBlueprint {
     }
 
     pub fn create(&self, parent: &Path, title: &str, mode: WritingMode, lang: Lang) -> Result<PathBuf, CreateError> {
-        if self.version != 1 {
-            return Err(invalid().into());
-        }
         let mut m = Manifest::from_toml(&self.manifest, lang).map_err(|_| invalid())?;
         let mut cf = CollectionsFile::from_toml(&self.collections).map_err(|_| invalid())?;
         let mut ids: HashMap<ItemId, ItemId> = HashMap::new();

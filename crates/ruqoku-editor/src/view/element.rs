@@ -46,8 +46,6 @@ pub(super) struct Frame {
     pub clip: Bounds<Pixels>,
     pub rules: Vec<(Bounds<Pixels>, Hsla)>,
     pub ink: Hsla,
-    pub selection: Hsla,
-    pub warning: Hsla,
     pub inserted: Hsla,
     pub deleted: Hsla,
     pub draws: Vec<Draw>,
@@ -55,7 +53,7 @@ pub(super) struct Frame {
     pub invisibles: Vec<InvisibleDraw>,
     pub names: Vec<NameMark>,
     pub name_ink: Hsla,
-    pub links: Vec<super::links::LinkMark>,
+    pub links: Vec<super::LinkAt>,
     pub lines: Vec<(Bounds<Pixels>, Hsla)>,
     pub waves: Vec<Wave>,
     pub passages: Vec<Passage>,
@@ -232,17 +230,14 @@ fn paint_invisible(window: &mut Window, inv: &InvisibleDraw) {
         }
         InvisibleKind::Tab | InvisibleKind::ParagraphEnd => {
             for pts in &inv.polylines {
-                paint_polyline(window, pts, 1.0, inv.color);
+                paint_polyline(window, pts, inv.color);
             }
         }
     }
 }
 
-fn paint_polyline(window: &mut Window, pts: &[Point<Pixels>], thickness: f32, color: Hsla) {
-    if pts.len() < 2 {
-        return;
-    }
-    let mut pb = PathBuilder::stroke(px(thickness));
+fn paint_polyline(window: &mut Window, pts: &[Point<Pixels>], color: Hsla) {
+    let mut pb = PathBuilder::stroke(px(1.0));
     pb.move_to(pts[0]);
     for &p in &pts[1..] {
         pb.line_to(p);

@@ -33,7 +33,7 @@ pub enum Recording {
     Add(Row),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Conflict {
     pub row: Row,
     pub keys: Vec<Keys>,
@@ -59,8 +59,8 @@ struct Menu {
     commands: Vec<&'static Command>,
 }
 
-fn menus() -> Vec<Menu> {
-    let mut left: Vec<&'static Command> = COMMANDS.iter().collect();
+fn menus(platform: ruqoku_core::keymap::Platform) -> Vec<Menu> {
+    let mut left: Vec<&'static Command> = COMMANDS.iter().filter(|c| c.available(platform)).collect();
     let mut take = |ids: &[&str]| {
         let mut taken = Vec::new();
         for id in ids {
@@ -98,6 +98,21 @@ fn locked(cx: &App) -> Option<&Problem> {
     active(cx).problems().iter().find(|p| matches!(p, Problem::Unreadable(_)))
 }
 
+fn describe(problem: &Problem, lang: Lang) -> String {
+    match problem {
+        Problem::Unreadable(error) => lang.t_args("shortcuts.unreadable", &[("error", error)]),
+        Problem::UnknownScope(scope) => lang.t_args("shortcuts.unknown_scope", &[("scope", scope)]),
+        Problem::NotATable(scope) => lang.t_args("shortcuts.not_table", &[("scope", scope.id())]),
+        Problem::UnknownCommand { scope, command } => {
+            lang.t_args("shortcuts.unknown_command", &[("scope", scope.id()), ("command", command)])
+        }
+        Problem::BadKeys { scope, command, keys } => {
+            lang.t_args("shortcuts.bad_keys", &[("scope", scope.id()), ("command", command), ("keys", keys)])
+        }
+        Problem::NoAction(command) => lang.t_args("shortcuts.no_action", &[("command", command)]),
+    }
+}
+
 impl ShortcutEditor {
     pub(crate) fn new(body: Body, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx));
@@ -110,9 +125,10 @@ impl ShortcutEditor {
                 }
             }),
             cx.on_blur(&focus, window, |this, _, cx| this.stop_recording(cx)),
+            cx.observe_global::<ActiveKeymap>(|this, cx| this.cancel(cx)),
         ];
         ShortcutEditor {
-            menus: menus(),
+            menus: menus(keymap::platform(cx)),
             body,
             page_search: None,
             query,
@@ -287,12 +303,7 @@ impl ShortcutEditor {
         let lang = cx.lang();
         let question = lang.t("shortcuts.reset_all_confirm");
         let confirmed = widgets::confirm(Confirm::Proceed, &question, None, "shortcuts.reset_all", window, cx);
-        cx.spawn(async move |this, cx| {
-            if confirmed.await {
-                let _ = this.update(cx, |this: &mut Self, cx| this.apply(Overrides::default(), cx));
-            }
-        })
-        .detach();
+        widgets::once_confirmed(confirmed, cx, move |this, cx| this.apply(Overrides::default(), cx));
     }
 
     fn apply(&mut self, overrides: Overrides, cx: &mut Context<Self>) {
@@ -365,7 +376,7 @@ impl ShortcutEditor {
                     widgets::bar_icon(SharedString::from(format!("sc-{i}-reset")))
                         .text_color(c.muted)
                         .on_click(cx.listener(move |this, _, _, cx| this.reset(row, cx)))
-                        .icon_tip(Lucide::Undo2, lang.t("shortcuts.reset")),
+                        .icon_tip(Lucide::Undo2, lang.t("settings.reset")),
                 )
             }))
             .child(div().w(px(200.0)).flex_none().child(keys))
@@ -404,7 +415,7 @@ impl ShortcutEditor {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().child(SettingsPage::field(&self.query).prefix(search)))
+            .child(div().flex_1().child(widgets::input(&self.query).prefix(search)))
             .child(by_keys)
             .child(
                 widgets::button("sc-reset-all")
@@ -459,7 +470,7 @@ impl Render for ShortcutEditor {
         let unchanged = k.overrides().is_empty();
         let searching = self.page_search.is_some();
         let mut col = div().track_focus(&self.focus).flex().flex_col().gap(px(26.0));
-        let problems: Vec<String> = k.problems().iter().map(|p| p.to_string()).collect();
+        let problems: Vec<String> = k.problems().iter().map(|p| describe(p, lang)).collect();
         if !problems.is_empty() && (!searching || locked_now) {
             let mut lines: Vec<AnyElement> = Vec::new();
             for (n, p) in problems.into_iter().enumerate() {
@@ -475,20 +486,17 @@ impl Render for ShortcutEditor {
         if !searching {
             col = col.child(self.tools(locked_now || unchanged, &c, cx));
         }
-        let conflict = self.conflict.clone();
         let mut i = 0;
-        let mut empty = true;
         for (at, menu) in self.menus.iter().enumerate() {
             let rows = self.rows_of(menu, cx);
             if rows.is_empty() {
                 continue;
             }
-            empty = false;
             let mut lines: Vec<AnyElement> = Vec::new();
             for row in rows {
                 lines.push(self.render_row(i, row, locked_now, &c, cx));
                 i += 1;
-                if let Some(cf) = conflict.as_ref().filter(|cf| cf.row == row) {
+                if let Some(cf) = self.conflict.as_ref().filter(|cf| cf.row == row) {
                     lines.push(self.render_conflict(cf, &c, cx));
                 }
             }
@@ -501,7 +509,7 @@ impl Render for ShortcutEditor {
                 self.body.stop(at, group.child(self.body.row(at, card, &c, cx)))
             });
         }
-        if empty {
+        if i == 0 {
             let note = SettingsPage::note(&c, lang.t("shortcuts.nothing"));
             col = col.child(SettingsPage::card(&c, [note]));
         }

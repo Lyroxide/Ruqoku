@@ -7,8 +7,9 @@ fn put(path: PathBuf, bytes: impl AsRef<[u8]>) {
     fs::write(path, bytes).unwrap();
 }
 
-fn chapter_project(parent: &Path) -> PathBuf {
-    let root = Project::create(parent, "夜明け", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
+fn open_chapters() -> (tempfile::TempDir, PathBuf, Project, ItemId, ItemId, ItemId) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Project::create(dir.path(), "夜明け", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
     let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
     let ch = p.create_item(ItemKind::Folder, "第一章", Place::LastIn(p.manifest.manuscript.clone())).unwrap();
     let a = p.create_item(ItemKind::Text, "始まり", Place::LastIn(ch.clone())).unwrap();
@@ -23,18 +24,14 @@ fn chapter_project(parent: &Path) -> PathBuf {
     flush(&p);
     put(p.text_path(&a), "｜朝《あさ》\r\n");
     put(p.text_path(&b), "続き\n");
-    root
+    drop(p);
+    let p = Project::open(&root, false, Lang::Ja).unwrap();
+    (dir, root, p, ch, a, b)
 }
 
 fn flush(p: &Project) {
     p.queue().flush(Duration::from_secs(5)).unwrap();
     assert_eq!(p.queue().conflicts(), Vec::<PathBuf>::new());
-}
-
-fn chapter(p: &Project) -> (ItemId, ItemId, ItemId) {
-    let ch = p.children(&p.manifest.manuscript)[0].clone();
-    let ids = p.children(&ch);
-    (ch, ids[0].clone(), ids[1].clone())
 }
 
 #[test]
@@ -57,10 +54,7 @@ fn case_only_renames_do_not_add_a_number() {
 
 #[test]
 fn rename_reparents_pending_text_and_keeps_references_and_undo() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = &chapter_project(dir.path());
-    let mut p = Project::open(root, false, Lang::Ja).unwrap();
-    let (ch, a, b) = chapter(&p);
+    let (_dir, root, mut p, ch, a, b) = open_chapters();
     p.save_text(&a, Document::from_plain("最新"), vec![]);
     p.rename(&ch, "春/夏").unwrap();
     p.rename(&a, "朝").unwrap();
@@ -79,10 +73,7 @@ fn rename_reparents_pending_text_and_keeps_references_and_undo() {
 
 #[test]
 fn a_background_reader_follows_the_item_even_when_the_old_path_is_reused() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = &chapter_project(dir.path());
-    let mut p = Project::open(root, false, Lang::Ja).unwrap();
-    let (ch, a, _) = chapter(&p);
+    let (_dir, root, mut p, ch, a, _) = open_chapters();
     let before = p.body_file(&a);
     let original = p.text_path(&a);
     let expected = before.read().unwrap().doc;
@@ -97,7 +88,7 @@ fn a_background_reader_follows_the_item_even_when_the_old_path_is_reused() {
     let next = root.join("資料/Transferred.txt");
     fs::rename(p.text_path(&a), &next).unwrap();
     let all = Batch { paths: Default::default(), everything: true };
-    p.apply_scan(p.scanner().scan(&all), Lang::Ja);
+    p.apply_scan(p.scanner().scan(&all));
     assert_eq!(before.read().unwrap().doc.plain_text(), "new text");
     fs::remove_file(next).unwrap();
     assert!(before.read().is_err(), "a lost manuscript is not a blank page");
@@ -115,7 +106,7 @@ fn taking_an_outside_index_cannot_discard_a_split_and_its_snapshot() {
     let index = root.join(MANIFEST);
     let theirs = format!("{}\n# Outside edit\n", fs::read_to_string(&index).unwrap());
     fs::write(&index, &theirs).unwrap();
-    let b = p.split(&a, &current, crate::doc::Pos::new(1, 0), "B").unwrap().subject.unwrap();
+    let b = p.split(&a, &current, Default::default(), crate::doc::Pos::new(1, 0), "B").unwrap().subject.unwrap();
     let _ = p.queue().flush(Duration::from_secs(2));
     assert_eq!(p.queue().conflicts(), [index.clone()]);
     p.save_text(&a, Document::from_plain("changed head"), vec![]);
@@ -166,14 +157,14 @@ fn external_files_are_discovered_live_and_across_reopens() {
     let mut p = Project::open(&root, false, Lang::En).unwrap();
     put(root.join("原稿/章/節.txt"), "hello");
     let batch = Batch { paths: [root.join("原稿/章")].into_iter().collect(), everything: false };
-    assert!(p.apply_scan(p.scanner().scan(&batch), Lang::En).tree);
+    assert!(p.apply_scan(p.scanner().scan(&batch)).tree);
     let ch = p.children(&p.manifest.manuscript)[0].clone();
     let a = p.children(&ch)[0].clone();
     p.save_plain(&a, TextKind::Notes, "kept");
     flush(&p);
     fs::rename(root.join("原稿/章"), root.join("原稿/新章")).unwrap();
     let batch = Batch { paths: Default::default(), everything: true };
-    assert!(p.apply_scan(p.scanner().scan(&batch), Lang::En).tree);
+    assert!(p.apply_scan(p.scanner().scan(&batch)).tree);
     assert_eq!(p.item(&ch).unwrap().title, "新章");
     assert_eq!(p.text_path(&a), root.join("原稿/新章/節.txt"));
     flush(&p);
@@ -191,16 +182,105 @@ fn external_files_are_discovered_live_and_across_reopens() {
 
 fn rescan_all(p: &mut Project) -> Rescan {
     let all = Batch { paths: Default::default(), everything: true };
-    p.apply_scan(p.scanner().scan(&all), Lang::En)
+    p.apply_scan(p.scanner().scan(&all))
+}
+
+#[test]
+fn a_large_drop_on_disk_appends_in_filename_order_and_survives_reopening() {
+    let (_dir, root, mut p, ch, a, b) = open_chapters();
+    let names: Vec<_> = (1..=400).map(|i| format!("{i:03}")).collect();
+    for name in &names {
+        put(p.item_path(&ch).join(format!("{name}.txt")), "text");
+    }
+    assert!(rescan_all(&mut p).tree);
+    flush(&p);
+    let check = |p: &Project| {
+        let kids = p.children(&ch);
+        assert_eq!(&kids[..2], &[a.clone(), b.clone()]);
+        assert!(kids[2..].iter().map(|id| &p.items[id].title).eq(&names));
+    };
+    check(&p);
+    drop(p);
+    check(&Project::open(&root, false, Lang::Ja).unwrap());
+}
+
+#[test]
+fn an_external_picture_rename_sets_the_extension_for_later_tree_edits() {
+    let (_dir, root, mut p, ..) = open_chapters();
+    put(root.join("資料/photo.jpeg"), b"original");
+    rescan_all(&mut p);
+    flush(&p);
+    let picture = p.item_for_path(&root.join("資料/photo.jpeg")).unwrap();
+    fs::rename(root.join("資料/photo.jpeg"), root.join("資料/photo.jpg")).unwrap();
+    rescan_all(&mut p);
+    p.rename(&picture, "map").unwrap();
+    flush(&p);
+    assert_eq!(fs::read(root.join("資料/map.jpg")).unwrap(), b"original");
+    p.undo().unwrap().unwrap();
+    flush(&p);
+    assert_eq!(p.item_path(&picture), root.join("資料/photo.jpg"));
+}
+
+#[test]
+fn references_moved_into_the_manuscript_remain_readable_until_and_after_repair() {
+    let (_dir, root, mut p, ..) = open_chapters();
+    let names = ["写真.png", "地図.pdf"];
+    for file in names {
+        put(root.join("資料/取材").join(file), file);
+    }
+    rescan_all(&mut p);
+    flush(&p);
+    let ids = names.map(|file| p.item_for_path(&root.join("資料/取材").join(file)).unwrap());
+    fs::rename(root.join("資料/取材"), root.join("原稿/取材")).unwrap();
+    put(root.join("原稿/取材/unknown.png"), b"not part of the book");
+    rescan_all(&mut p);
+    flush(&p);
+    let check = |p: &Project| {
+        for (id, file) in ids.iter().zip(names) {
+            assert_eq!(fs::read_to_string(p.item_path(id)).unwrap(), file);
+            assert_eq!(p.root_of(id).as_ref(), Some(&p.manifest.research));
+        }
+        assert!(p.item_for_path(&root.join("原稿/取材/unknown.png")).is_none());
+    };
+    check(&p);
+    assert!(p.has_unsaved_repairs());
+    drop(p);
+    let mut p = Project::open(&root, false, Lang::Ja).unwrap();
+    check(&p);
+    assert!(p.save_repairs() > 0);
+    flush(&p);
+    check(&p);
+    drop(p);
+    let p = Project::open(&root, false, Lang::Ja).unwrap();
+    assert!(p.repairs().is_empty());
+    check(&p);
+}
+
+#[test]
+fn saving_a_missing_item_repeatedly_keeps_its_record_stable() {
+    let (_dir, root, mut p, _, a, b) = open_chapters();
+    fs::remove_file(p.item_path(&a)).unwrap();
+    rescan_all(&mut p);
+    flush(&p);
+    let record = || {
+        let index = fs::read_to_string(root.join(MANIFEST)).unwrap();
+        assert!(index.contains("missing = true"));
+        index.rsplit_once("[[items]]").unwrap().0.chars().rev().take_while(|c| *c == '\n').count()
+    };
+    let initial = record();
+    drop(p);
+    for title in ["one", "two", "three"] {
+        let mut p = Project::open(&root, false, Lang::Ja).unwrap();
+        p.rename(&b, title).unwrap();
+        flush(&p);
+        assert_eq!(record(), initial);
+    }
 }
 
 #[test]
 fn a_missing_file_can_return_after_a_scan_or_reopen_with_a_new_file_number() {
     for reopen in [false, true] {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = &chapter_project(tmp.path());
-        let mut p = Project::open(root, false, Lang::Ja).unwrap();
-        let (ch, a, b) = chapter(&p);
+        let (_dir, root, mut p, ch, a, b) = open_chapters();
         let path = p.text_path(&a);
         let elsewhere = root.join("outside.txt");
         fs::rename(&path, &elsewhere).unwrap();
@@ -210,7 +290,7 @@ fn a_missing_file_can_return_after_a_scan_or_reopen_with_a_new_file_number() {
         flush(&p);
         if reopen {
             drop(p);
-            p = Project::open(root, false, Lang::Ja).unwrap();
+            p = Project::open(&root, false, Lang::Ja).unwrap();
         }
         assert!(p.item(&a).is_none());
         assert!(fs::read_to_string(root.join(MANIFEST)).unwrap().contains("missing = true"));
@@ -224,7 +304,7 @@ fn a_missing_file_can_return_after_a_scan_or_reopen_with_a_new_file_number() {
         assert_eq!(p.snapshots(&a).list().len(), 2);
         assert!(!fs::read_to_string(root.join(MANIFEST)).unwrap().contains("missing = true"));
         drop(p);
-        let p = Project::open(root, false, Lang::Ja).unwrap();
+        let p = Project::open(&root, false, Lang::Ja).unwrap();
         assert_eq!(p.children(&ch), [a.clone(), b.clone()]);
         assert_eq!(p.item(&a).unwrap().card_boards[ch.as_str()].links[0].to, b);
         assert_eq!(fs::read_to_string(p.text_path(&a)).unwrap(), "｜朝《あさ》\r\n");
@@ -234,16 +314,13 @@ fn a_missing_file_can_return_after_a_scan_or_reopen_with_a_new_file_number() {
 
 #[test]
 fn a_directory_restored_after_a_sync_gap_reclaims_its_items() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = &chapter_project(dir.path());
-    let mut p = Project::open(root, false, Lang::Ja).unwrap();
-    let (ch, a, b) = chapter(&p);
+    let (_dir, root, mut p, ch, a, b) = open_chapters();
     fs::rename(p.item_path(&ch), root.join("temporary")).unwrap();
     rescan_all(&mut p);
     flush(&p);
     drop(p);
     fs::rename(root.join("temporary"), root.join("原稿/Returned")).unwrap();
-    let p = Project::open(root, false, Lang::Ja).unwrap();
+    let p = Project::open(&root, false, Lang::Ja).unwrap();
     assert_eq!(p.item(&ch).unwrap().title, "Returned");
     assert_eq!(p.children(&ch), [a.clone(), b]);
     assert_eq!(p.snapshots(&a).list().len(), 2);
@@ -251,10 +328,7 @@ fn a_directory_restored_after_a_sync_gap_reclaims_its_items() {
 
 #[test]
 fn a_missing_document_reserves_its_name_and_follows_its_chapter() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = &chapter_project(dir.path());
-    let mut p = Project::open(root, false, Lang::Ja).unwrap();
-    let (ch, a, _) = chapter(&p);
+    let (_dir, root, mut p, ch, a, _) = open_chapters();
     let outside = root.join("elsewhere.txt");
     fs::rename(p.text_path(&a), &outside).unwrap();
     rescan_all(&mut p);
@@ -268,7 +342,7 @@ fn a_missing_document_reserves_its_name_and_follows_its_chapter() {
     flush(&p);
     drop(p);
     fs::copy(outside, root.join("原稿/Third/始まり.txt")).unwrap();
-    let p = Project::open(root, false, Lang::Ja).unwrap();
+    let p = Project::open(&root, false, Lang::Ja).unwrap();
     assert_eq!(p.text_path(&a), root.join("原稿/Third/始まり.txt"));
     assert_eq!(p.plain_file(&a, TextKind::Notes).read().unwrap(), "朝のメモ");
     assert_eq!(p.snapshots(&a).list().len(), 2);
@@ -277,10 +351,7 @@ fn a_missing_document_reserves_its_name_and_follows_its_chapter() {
 
 #[test]
 fn purging_a_folder_does_not_resurrect_it_or_destroy_unmanaged_files() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &chapter_project(tmp.path());
-    let mut p = Project::open(root, false, Lang::Ja).unwrap();
-    let (ch, _, _) = chapter(&p);
+    let (_dir, root, mut p, ch, _, _) = open_chapters();
     put(p.item_path(&ch).join(".keep"), "private");
     put(p.item_path(&ch).join("references.md"), "external");
     p.move_to_trash(&[ch.clone()]).unwrap();
@@ -291,7 +362,7 @@ fn purging_a_folder_does_not_resurrect_it_or_destroy_unmanaged_files() {
     assert!(!rescan_all(&mut p).tree);
     assert_eq!(p.empty_trash(), 0);
     drop(p);
-    let mut p = Project::open(root, false, Lang::Ja).unwrap();
+    let mut p = Project::open(&root, false, Lang::Ja).unwrap();
     assert!(p.children(&p.manifest.trash).is_empty());
     assert_eq!(fs::read(trash_dir.join(".keep")).unwrap(), b"private");
     assert_eq!(fs::read(trash_dir.join("references.md")).unwrap(), b"external");
@@ -304,10 +375,7 @@ fn purging_a_folder_does_not_resurrect_it_or_destroy_unmanaged_files() {
 
 #[test]
 fn opening_cleans_only_ruqoku_temps_and_does_not_follow_links() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = &chapter_project(tmp.path());
-    let p = Project::open(root, false, Lang::Ja).unwrap();
-    let (ch, a, _) = chapter(&p);
+    let (_dir, root, p, ch, a, _) = open_chapters();
     let folder = p.item_path(&ch);
     let paths = [root.to_path_buf(), folder.clone(), p.item_dir(&a)];
     drop(p);
@@ -322,7 +390,7 @@ fn opening_cleans_only_ruqoku_temps_and_does_not_follow_links() {
         put(outside.path().join(".notes.txt.14.11111111.tmp"), "outside");
         std::os::unix::fs::symlink(outside.path(), folder.join("outside")).unwrap();
     }
-    let _p = Project::open(root, false, Lang::Ja).unwrap();
+    let _p = Project::open(&root, false, Lang::Ja).unwrap();
     for dir in paths {
         assert!(!dir.join(".Story.txt.184.012345ab.tmp").exists());
         assert_eq!(fs::read(dir.join(".user.tmp")).unwrap(), b"private");
@@ -335,17 +403,14 @@ fn opening_cleans_only_ruqoku_temps_and_does_not_follow_links() {
 #[test]
 fn an_unreadable_subtree_does_not_block_opening_or_hide_its_siblings() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let root = &chapter_project(dir.path());
-    let p = Project::open(root, false, Lang::Ja).unwrap();
-    let (ch, a, b) = chapter(&p);
+    let (_dir, root, p, ch, a, b) = open_chapters();
     let folder = p.item_path(&ch);
     drop(p);
     let before = fs::metadata(&folder).unwrap().permissions();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0)).unwrap();
     put(root.join("原稿/Sibling.txt"), "hello");
     let inaccessible = fs::read_dir(&folder).is_err();
-    let opened = Project::open(root, false, Lang::Ja);
+    let opened = Project::open(&root, false, Lang::Ja);
     fs::set_permissions(&folder, before).unwrap();
     let p = opened.unwrap();
     assert_eq!(p.children(&ch), [a, b]);
@@ -357,15 +422,13 @@ fn an_unreadable_subtree_does_not_block_opening_or_hide_its_siblings() {
 
 #[test]
 fn a_scan_overtaken_by_an_index_save_requests_a_retry() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = &chapter_project(dir.path());
-    let mut p = Project::open(root, false, Lang::Ja).unwrap();
+    let (_dir, root, mut p, _, _, _) = open_chapters();
     put(root.join("原稿/Extra.txt"), "external");
     let all = Batch { paths: Default::default(), everything: true };
     let scan = p.scanner().scan(&all);
     p.update_manifest(|m| m.author = "me".into());
     flush(&p);
-    assert!(p.apply_scan(scan, Lang::Ja).retry);
+    assert!(p.apply_scan(scan).retry);
     assert!(rescan_all(&mut p).tree);
     assert_eq!(p.children(&p.manifest.manuscript).len(), 2);
     assert_eq!(p.manifest.author, "me");
@@ -385,7 +448,7 @@ fn a_move_and_an_edit_in_one_watcher_batch_reload_the_existing_document() {
     fs::rename(&old, &new).unwrap();
     fs::write(&new, "changed outside\n").unwrap();
     let batch = Batch { paths: [old.clone(), new.clone()].into_iter().collect(), everything: false };
-    let found = p.apply_scan(p.scanner().scan(&batch), Lang::En);
+    let found = p.apply_scan(p.scanner().scan(&batch));
     assert!(found.tree && found.removed.is_empty());
     assert_eq!(found.texts.len(), 1);
     let r = &found.texts[0];
@@ -474,7 +537,6 @@ fn a_copy_with_decomposed_names_keeps_its_order_notes_and_titles() {
         assert_eq!(fs::read_dir(&copy).unwrap().filter(|e| e.as_ref().unwrap().path().is_dir()).count(), 4);
         p.save_text(&kids[0], Document::from_plain("ざしき"), vec![]);
         flush(&p);
-        assert!(p.queue().conflicts().is_empty());
         assert_eq!(fs::read_dir(p.item_path(&chapter)).unwrap().count(), 3, "written where it was");
     }
 
@@ -482,8 +544,8 @@ fn a_copy_with_decomposed_names_keeps_its_order_notes_and_titles() {
     let mut p = Project::open(&copy, false, Lang::Ja).unwrap();
     put(p.item_path(&chapter).join("か\u{3099}いろ.txt"), "灯");
     let batch = Batch { paths: Default::default(), everything: true };
-    let scan = p.apply_scan(p.scanner().scan(&batch), Lang::Ja);
-    assert!(scan.tree && scan.repairs.is_empty());
+    let scan = p.apply_scan(p.scanner().scan(&batch));
+    assert!(scan.tree && p.repairs().is_empty());
     let new = p.children(&chapter).last().unwrap().clone();
     assert_eq!(p.item(&new).unwrap().title, "がいろ");
 }
@@ -501,13 +563,13 @@ fn a_decomposed_twin_does_not_displace_the_indexed_file() {
     let id = p.children(&p.manifest.manuscript)[0].clone();
     put(root.join("原稿/か\u{3099}くや.txt"), "another");
     let batch = Batch { paths: Default::default(), everything: true };
-    let scan = p.apply_scan(p.scanner().scan(&batch), Lang::Ja);
+    let scan = p.apply_scan(p.scanner().scan(&batch));
     assert!(!scan.tree && scan.removed.is_empty());
     assert_eq!(p.children(&p.manifest.manuscript), std::slice::from_ref(&id));
     assert_eq!(p.body_file(&id).read().unwrap().doc.plain_text(), "mine");
     // Renamed there instead of copied, it is the same document still.
     fs::remove_file(root.join("原稿/がくや.txt")).unwrap();
-    let scan = p.apply_scan(p.scanner().scan(&batch), Lang::Ja);
+    let scan = p.apply_scan(p.scanner().scan(&batch));
     assert!(scan.removed.is_empty());
     assert_eq!(p.children(&p.manifest.manuscript), std::slice::from_ref(&id));
     assert_eq!(p.item(&id).unwrap().title, "がくや");
@@ -525,9 +587,9 @@ fn an_outside_case_collision_does_not_displace_the_indexed_file() {
     let id = p.children(&p.manifest.manuscript)[0].clone();
     put(root.join("原稿/Scene.txt"), "another");
     let batch = Batch { paths: Default::default(), everything: true };
-    let scan = p.apply_scan(p.scanner().scan(&batch), Lang::En);
+    let scan = p.apply_scan(p.scanner().scan(&batch));
     assert!(!scan.tree && scan.removed.is_empty());
-    assert!(scan.repairs.iter().any(|r| r.kind == RepairKind::InvalidName));
+    assert!(p.repairs().iter().any(|r| r.kind == RepairKind::InvalidName));
     assert_eq!(p.children(&p.manifest.manuscript), std::slice::from_ref(&id));
     assert_eq!(p.body_file(&id).read().unwrap().doc.plain_text(), "mine");
     p.rename(&id, "New title").unwrap();
@@ -574,7 +636,7 @@ fn discarding_a_conflicted_rename_does_not_move_the_text() {
     p.queue().use_theirs(&index);
     flush(&p);
     let batch = Batch { paths: [index.clone()].into_iter().collect(), everything: false };
-    assert!(p.apply_scan(p.scanner().scan(&batch), Lang::Ja).tree);
+    assert!(p.apply_scan(p.scanner().scan(&batch)).tree);
     assert_eq!(p.manifest().author, "Edited outside");
     assert_eq!(p.text_path(&a), original);
     assert_eq!(fs::read_to_string(original).unwrap(), "still typing\n");
@@ -585,24 +647,21 @@ fn discarding_a_conflicted_rename_does_not_move_the_text() {
 #[test]
 fn interrupted_chapter_rename_moves_all_descendants_or_none() {
     for n in 0..40 {
-        let dir = tempfile::tempdir().unwrap();
-        let root = &chapter_project(dir.path());
-        let p = Project::open(root, false, Lang::Ja).unwrap();
-        let (ch, a, b) = chapter(&p);
+        let (_dir, root, p, ch, a, b) = open_chapters();
         put(p.item_path(&ch).join(".keep"), "private");
         put(p.item_path(&ch).join("references.md"), "handwritten");
         drop(p);
-        let mut p = Project::open_unlocked(root, Lang::Ja).unwrap();
+        let mut p = Project::open_unlocked(&root, Lang::Ja).unwrap();
         let mut changed = commands::Touched::default();
         let it = p.items.get_mut(&ch).unwrap();
         changed.items.push((ch.clone(), Some(it.clone())));
         it.title = "次の章".into();
-        let mut op = Operation::journaled(root, "rename");
+        let mut op = Operation::journaled(&root, "rename");
         p.tree_steps(&mut op, &changed, &[]);
         op.write(root.join(MANIFEST), Folder::Existing, Content::Bytes(Arc::new(p.index_bytes())));
-        let crash = journal::run(&mut op, &fsx::CrashAt::new(n), &mut vec![]).is_err();
+        let crash = journal::run(&mut op, &fsx::CrashAt::new(n), &Default::default()).is_err();
         drop(p);
-        let p = Project::open(root, false, Lang::Ja).unwrap();
+        let p = Project::open(&root, false, Lang::Ja).unwrap();
         let title = &p.item(&ch).unwrap().title;
         assert!(title == "第一章" || title == "次の章");
         let dir = root.join("原稿").join(title);

@@ -62,9 +62,7 @@ fn numbers_in(cx: &mut TestAppContext, win: &Win, selector: &'static str) -> usi
 
 #[gpui::test]
 fn each_change_has_its_number_in_both_versions(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, NEWER, "犬");
+    let f = fixture_with(cx, NEWER, "犬");
     let win = open_sized(cx, &f.root, size(px(1700.0), px(820.0)));
     win.open_item(cx, &f.a);
     let view = compare_with(cx, &win, &f.a, OLDER);
@@ -85,11 +83,9 @@ fn each_change_has_its_number_in_both_versions(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_comparison_that_failed_is_made_again_or_left(cx: &mut TestAppContext) {
     let (f, win) = start_comparing(cx);
-    let snap = win.project(cx).read_with(cx, |m, _| {
-        m.project().take_snapshot(&f.a, &notation::read_document(OLDER), SnapshotKind::Manual, "", None)
-    });
+    let snap = win.manual_snapshot(cx, &f.a, OLDER, "");
     flush(cx, &win);
-    let file = attachments(&f, &f.a).join("snapshots").join(format!("{}.txt", snap.id.as_str()));
+    let file = attachments(&f, &f.a).join("snapshots").join(format!("{}.txt", snap.id));
     let kept = fs::read(&file).unwrap();
     fs::remove_file(&file).unwrap();
     let view = press_compare(cx, &win, snap.clone());
@@ -115,10 +111,7 @@ fn a_comparison_that_failed_is_made_again_or_left(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_picture_is_zoomed_from_the_toolbar(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
-    let dir = tempfile::TempDir::new().unwrap();
-    let map = dir.path().join("地図.png");
-    fs::write(&map, png(3, 2)).unwrap();
-    let id = win.import_images(cx, vec![map], false).remove(0);
+    let id = win.import_picture(cx, 3, 2);
     win.open_item(cx, &id);
     win.settle(cx);
     let view = win.image_view(cx, 0);
@@ -133,10 +126,7 @@ fn a_picture_is_zoomed_from_the_toolbar(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_was_written_of_a_picture_stands_under_it(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let dir = tempfile::TempDir::new().unwrap();
-    let map = dir.path().join("地図.png");
-    fs::write(&map, png(3, 2)).unwrap();
-    let id = win.import_images(cx, vec![map], false).remove(0);
+    let id = win.import_picture(cx, 3, 2);
     win.open_item(cx, &id);
     win.settle(cx);
     assert!(!win.shown(cx, "image-caption"), "with nothing written, the picture has all the room");
@@ -185,6 +175,11 @@ fn a_pdf_is_searched_from_the_toolbar_and_read_again_when_it_comes_back(cx: &mut
     let (_f, win) = start(cx);
     let id = win.import_pdf(cx, false);
     let view = win.pdf(cx, 0);
+    win.focus_pane(cx, 0);
+    win.press(cx, "secondary-shift-p");
+    win.press(cx, "escape");
+    let pane = win.pane(cx, 0);
+    assert!(win.with(cx, |w, cx| pane.read(cx).pane_focused(w, cx)));
     for open in [true, false] {
         win.click_on(cx, "pdf-find");
         win.settle(cx);
@@ -203,23 +198,6 @@ fn a_pdf_is_searched_from_the_toolbar_and_read_again_when_it_comes_back(cx: &mut
     win.click_on(cx, "pdf-again");
     win.settle(cx);
     assert!(win.shown(cx, "pdf-page-0") && !win.shown(cx, "pdf-failed"));
-    win.close(cx);
-}
-
-#[gpui::test]
-fn a_page_whose_copy_is_gone_still_leads_to_the_original(cx: &mut TestAppContext) {
-    let (f, win) = start(cx);
-    let _web = fake_web(cx);
-    let id = win.add_page(cx, PAGE);
-    win.open_item(cx, &id);
-    win.flush(cx);
-    let page = attachments(&f, &id).join("page.html");
-    win.rescan_files(cx, [page.clone()]);
-    fs::remove_file(&page).unwrap();
-    win.rescan_files(cx, [page]);
-    assert!(win.shown(cx, "web-failed") && win.shown(cx, "web-failed-capture"));
-    win.click_on(cx, "web-failed-open");
-    assert_eq!(cx.opened_url().as_deref(), Some(PAGE));
     win.close(cx);
 }
 
@@ -264,28 +242,20 @@ fn a_long_address_takes_no_room_from_the_title(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_bar_that_goes_gives_the_keyboard_to_the_text(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と犬", "犬と鳥");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
-    let toggle = |cx: &mut TestAppContext| {
-        win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleTree), cx));
-        win.settle(cx);
-    };
+    let (_f, win) = story(cx, "猫と犬", "犬と鳥");
     win.press(cx, "ctrl-shift-f");
     win.type_text(cx, "犬");
     win.settle(cx);
     win.press(cx, "enter enter");
     win.settle(cx);
     assert!(!win.shown(cx, "find-bar"), "the search beside the text says it already");
-    toggle(cx);
+    win.dispatch_and_settle(cx, ruqoku_ui::actions::ToggleTree);
     assert!(win.shown(cx, "find-bar"));
     let query = win.pane(cx, 0).read_with(cx, |p, _| p.find_input().cloned()).expect("the bar's field");
     win.with(cx, |w, cx| query.update(cx, |q, cx| q.focus(w, cx)));
     win.settle(cx);
     assert!(!win.editor_focused(cx, 0));
-    toggle(cx);
+    win.dispatch_and_settle(cx, ruqoku_ui::actions::ToggleTree);
     assert!(!win.shown(cx, "find-bar") && win.editor_focused(cx, 0));
     win.press(cx, "f11");
     win.settle(cx);

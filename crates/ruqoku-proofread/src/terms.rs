@@ -38,8 +38,7 @@ pub(crate) fn acronym(text: &str, start: usize, end: usize) -> bool {
     let identifier =
         |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '＿' | '０'..='９' | 'ａ'..='ｚ' | 'Ａ'..='Ｚ');
     let word = &text[start..end];
-    word.len() <= 36
-        && (2..=12).contains(&word.chars().count())
+    (2..=12).contains(&word.chars().take(13).count())
         && word.chars().all(upper)
         && !text[..start].ends_with(identifier)
         && !text[end..].starts_with(identifier)
@@ -179,9 +178,7 @@ impl Terms {
         while let Some((start, g)) = spans.next() {
             let first = g.chars().next().unwrap();
             if upper(first) {
-                while at < pieces.len() && pieces[at].end <= start {
-                    at += 1;
-                }
+                at += pieces[at..].iter().take_while(|p| p.end <= start).count();
                 if let Some(p) = pieces.get(at)
                     && p.start == start
                     && p.hidden != Some("name")
@@ -230,9 +227,7 @@ impl Terms {
                     prefix = start;
                 }
             }
-            while at < pieces.len() && pieces[at].end <= prefix {
-                at += 1;
-            }
+            at += pieces[at..].iter().take_while(|p| p.end <= prefix).count();
             if prefix != start
                 && let Some(piece) = pieces.get(at)
             {
@@ -255,9 +250,7 @@ impl Terms {
             if kana && length < 3 {
                 continue;
             }
-            while at < pieces.len() && pieces[at].end <= start {
-                at += 1;
-            }
+            at += pieces[at..].iter().take_while(|p| p.end <= start).count();
             let mut tokens = pieces[at..].iter().take_while(|p| p.start < end);
             let Some(first) = tokens.next() else { continue };
             let mut last = first;

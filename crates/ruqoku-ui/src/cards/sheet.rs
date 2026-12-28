@@ -10,7 +10,7 @@ use ruqoku_core::cards::{self, CardArrangement, Rect};
 use ruqoku_core::project::{ItemId, display_title};
 use ruqoku_editor::{Translate, Typeface, Typeset};
 
-use super::face::{CardDraw, label_tone};
+use super::face::CardDraw;
 use super::{CardEdit, CardsView};
 use crate::motion;
 use crate::scale::TypeScale;
@@ -41,10 +41,6 @@ impl CardsView {
         left
     }
 
-    fn sheet_card(&self) -> Option<&ItemId> {
-        self.edited_card().or(self.folding.as_ref())
-    }
-
     pub(super) fn sheet_over(
         &self,
         rects: &[Rect],
@@ -54,7 +50,7 @@ impl CardsView {
         c: &Chrome,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let id = self.sheet_card()?;
+        let id = self.edited_card().or(self.folding.as_ref())?;
         let card = *rects.get(self.cards.iter().position(|i| i == id)?)?;
         if self.edits_in_place(CardDraw { rect: card, scale, drop_at: None }) {
             None
@@ -129,18 +125,17 @@ impl CardsView {
         let (title, untitled, edge) = {
             let p = self.project.read(cx).project();
             let it = p.item(&id)?;
-            let color = widgets::item_label_color(p, it).map(|ink| label_tone(ink, c));
+            let color = widgets::item_label_color(p, it).map(|ink| c.label(ink));
             (SharedString::from(display_title(it, lang)), it.title.trim().is_empty(), color)
         };
         let (head, body): (AnyElement, AnyElement) = match &self.editing {
-            Some(CardEdit::Title { input, .. }) => {
+            Some(CardEdit::Title(edit)) => {
                 let (text, lead) = self.card_text(&id);
                 let empty = lead || text.is_empty();
                 let hint = lang.t("inspector.synopsis_hint");
                 let item = id.clone();
                 let body = div()
                     .id("card-sheet-synopsis")
-                    .debug_selector(|| "card-sheet-synopsis".into())
                     .role(Role::Button)
                     .aria_label(lang.t("cards.edit_synopsis"))
                     .size_full()
@@ -153,7 +148,7 @@ impl CardsView {
                     .text_color(if empty { c.faint } else { c.fg })
                     .child(if empty { hint } else { text })
                     .on_click(cx.listener(move |this, _, window, cx| this.start_synopsis_edit(&item, window, cx)));
-                (self.title_field(&id, input, cx).into_any_element(), body.into_any_element())
+                (self.title_field(&id, &edit.input, cx).into_any_element(), body.into_any_element())
             }
             Some(CardEdit::Synopsis { input, .. }) => {
                 let item = id.clone();

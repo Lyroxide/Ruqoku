@@ -2,14 +2,15 @@
 //! visible pages have bitmaps and glyph positions. Find uses the same
 //! unpaginated UTF-8 text as project search.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Disableable;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::scroll::{ScrollableElement, ScrollbarAxis};
-use gpui_kit::component::Disableable;
 use gpui_kit::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PinchEvent, Pixels,
@@ -25,7 +26,7 @@ use ruqoku_editor::actions as ed;
 use ruqoku_editor::keymap::context::EDITOR;
 
 use crate::actions::CloseFind;
-use crate::image_view::{laid, render_image};
+use crate::image_view::{laid, percent, render_image};
 use crate::notices::Notices;
 use crate::project::{ProjectEvent, ProjectModel};
 use crate::scale::{self, TypeScale};
@@ -177,13 +178,14 @@ struct Page {
     width: u32,
     image: Option<Arc<RenderImage>>,
     layer: Layer,
+    words: OnceCell<Vec<usize>>,
 }
 
 impl Page {
     fn read(doc: &Document, index: usize, width: u32) -> Self {
         let image = doc.render(index, width).ok().and_then(render_image).map(|(image, ..)| Arc::new(image));
         let layer = doc.layer(index).unwrap_or_default();
-        Self { width, image, layer }
+        Self { width, image, layer, words: OnceCell::new() }
     }
 
     fn release(&mut self, cx: &mut App) {
@@ -211,7 +213,7 @@ pub struct PdfView {
     page: usize,
     page_input: Entity<InputState>,
     last_y: f32,
-    dragging: Option<Range<Position>>,
+    dragging: Option<(Range<Position>, bool)>,
     selection: Option<Range<Position>>,
     copy_when_ready: bool,
     text: Option<Result<Arc<pdf::Text>, PdfError>>,
@@ -252,7 +254,7 @@ impl PdfView {
                 cx.subscribe_in(&page_input, window, |this: &mut Self, input, event: &InputEvent, window, cx| {
                     match event {
                         InputEvent::PressEnter { .. } => {
-                            if let Ok(n) = input.read(cx).value().trim().parse::<usize>() {
+                            if let Some(n) = widgets::parse_count(&input.read(cx).value()) {
                                 this.go_to(n.saturating_sub(1), cx);
                             }
                             this.focus.focus(window, cx);
@@ -351,10 +353,6 @@ impl PdfView {
         self.page + 1
     }
 
-    pub fn zoom(&self) -> f32 {
-        self.zoom
-    }
-
     pub fn failure(&self) -> Option<PdfError> {
         self.document.as_ref()?.as_ref().err().copied()
     }
@@ -363,11 +361,7 @@ impl PdfView {
         if self.page_count() == 0 {
             return Vec::new();
         }
-        vec!["PDF".into(), format!("{} / {}", self.page(), self.page_count()), self.percent()]
-    }
-
-    fn percent(&self) -> String {
-        format!("{}%", (self.zoom * 100.0).round() as usize)
+        vec!["PDF".into(), format!("{} / {}", self.page(), self.page_count()), percent(self.zoom)]
     }
 
     fn open_in_system_viewer(&self, cx: &mut Context<Self>) {
@@ -496,7 +490,7 @@ impl PdfView {
         range
     }
 
-    fn glyph_at(&self, position: Point<Pixels>, dragging: bool) -> Option<Range<Position>> {
+    fn glyph_at(&self, position: Point<Pixels>, dragging: bool, by_word: bool) -> Option<Range<Position>> {
         let l = &self.layout;
         if l.tops.is_empty() {
             return None;
@@ -508,8 +502,10 @@ impl PdfView {
         let page = l.page_at(y);
         let y = y - l.tops[page];
         let h = l.height(page);
-        let glyphs = &self.pages.get(&page)?.layer.glyphs;
-        let (glyph, distance) = glyphs
+        let p = self.pages.get(&page)?;
+        let (glyph, distance) = p
+            .layer
+            .glyphs
             .iter()
             .map(|g| {
                 let dx = x - x.clamp(g.left * l.width, g.right * l.width);
@@ -517,21 +513,27 @@ impl PdfView {
                 (g, dx * dx + dy * dy)
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))?;
-        (dragging || distance <= 9.0).then_some((page, glyph.range.start)..(page, glyph.range.end))
+        if !dragging && distance > 9.0 {
+            return None;
+        }
+        if by_word {
+            let words = p.words.get_or_init(|| ruqoku_core::text::word_boundaries(&p.layer.text));
+            let at = words.partition_point(|&b| b <= glyph.range.start);
+            return Some((page, words[at - 1])..(page, words[at]));
+        }
+        Some((page, glyph.range.start)..(page, glyph.range.end))
     }
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        self.dragging = self.glyph_at(ev.position, false);
+        let by_word = ev.click_count >= 2;
+        self.dragging = self.glyph_at(ev.position, false, by_word).map(|hit| (hit, by_word));
         self.copy_when_ready = false;
         self.selection = None;
-        if let Some(hit) = &self.dragging {
-            let (page, byte) = hit.start;
-            self.page = page;
-            if ev.click_count >= 2 {
-                let words = ruqoku_core::text::word_boundaries(&self.pages[&page].layer.text);
-                let at = words.partition_point(|&b| b <= byte);
-                self.selection = Some((page, words[at - 1])..(page, words[at]));
+        if let Some((hit, _)) = &self.dragging {
+            self.page = hit.start.0;
+            if by_word {
+                self.selection = Some(hit.clone());
             }
         }
         cx.notify();
@@ -542,8 +544,8 @@ impl PdfView {
             self.dragging = None;
             return;
         }
-        let Some(anchor) = &self.dragging else { return };
-        let Some(hit) = self.glyph_at(ev.position, true) else { return };
+        let Some((anchor, by_word)) = &self.dragging else { return };
+        let Some(hit) = self.glyph_at(ev.position, true, *by_word) else { return };
         let range = anchor.start.min(hit.start)..anchor.end.max(hit.end);
         if range.start.0 != range.end.0 {
             self.read_text(cx);
@@ -596,6 +598,10 @@ impl PdfView {
             let text = read.await;
             let _ = this.update(cx, |v, cx| {
                 v.reading = None;
+                if text.as_ref().is_ok_and(|text| text.partial) {
+                    let msg = cx.t("pdf.skipped");
+                    v.notices.update(cx, |n, cx| n.text(msg, cx));
+                }
                 v.text = Some(text);
                 if std::mem::take(&mut v.copy_when_ready) {
                     v.copy(cx);
@@ -692,12 +698,7 @@ impl PdfView {
         rects
     }
 
-    pub(crate) fn header_controls(
-        &self,
-        ruler: &Ruler,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Part> {
+    pub(crate) fn header_controls(&self, ruler: &Ruler, window: &mut Window, cx: &mut Context<Self>) -> Option<Part> {
         const GAP: f32 = 2.0;
         const PERCENT_WIDTH: f32 = 44.0;
         const MARGINS: f32 = 2.0 * 4.0;
@@ -728,10 +729,7 @@ impl PdfView {
                 widgets::bar_icon("pdf-prev")
                     .debug_selector(|| "pdf-prev".into())
                     .disabled(self.page == 0)
-                    .on_click(cx.listener(|v, _, window, cx| {
-                        v.focus.focus(window, cx);
-                        v.go_to(v.page.saturating_sub(1), cx);
-                    }))
+                    .on_click(widgets::focus_and(|v, cx| v.go_to(v.page.saturating_sub(1), cx), cx))
                     .icon_tip(IconName::ChevronUp, lang.t("book.previous")),
             )
             .child(
@@ -747,39 +745,27 @@ impl PdfView {
                 widgets::bar_icon("pdf-next")
                     .debug_selector(|| "pdf-next".into())
                     .disabled(self.page() >= count)
-                    .on_click(cx.listener(|v, _, window, cx| {
-                        v.focus.focus(window, cx);
-                        v.go_to(v.page + 1, cx);
-                    }))
+                    .on_click(widgets::focus_and(|v, cx| v.go_to(v.page + 1, cx), cx))
                     .icon_tip(IconName::ChevronDown, lang.t("book.next")),
             )
             .child(widgets::group_rule(&c).mx_1())
             .child(
                 widgets::bar_icon("pdf-minus")
                     .disabled(self.zoom <= ZOOM_RANGE.0)
-                    .on_click(cx.listener(|v, _, window, cx| {
-                        v.focus.focus(window, cx);
-                        v.zoom_to(v.zoom / ZOOM_STEP, cx);
-                    }))
+                    .on_click(widgets::focus_and(|v, cx| v.zoom_to(v.zoom / ZOOM_STEP, cx), cx))
                     .icon_key_tip(IconName::ZoomOut, lang.t("book.zoom_out"), "rq_editor::ZoomOut", cx),
             )
-            .child(div().min_w(px(PERCENT_WIDTH)).text_center().child(self.percent()))
+            .child(div().min_w(px(PERCENT_WIDTH)).text_center().child(percent(self.zoom)))
             .child(
                 widgets::bar_icon("pdf-plus")
                     .disabled(self.zoom >= ZOOM_RANGE.1)
-                    .on_click(cx.listener(|v, _, window, cx| {
-                        v.focus.focus(window, cx);
-                        v.zoom_to(v.zoom * ZOOM_STEP, cx);
-                    }))
+                    .on_click(widgets::focus_and(|v, cx| v.zoom_to(v.zoom * ZOOM_STEP, cx), cx))
                     .icon_key_tip(IconName::ZoomIn, lang.t("book.zoom_in"), "rq_editor::ZoomIn", cx),
             )
             .child(
                 widgets::bar_icon("pdf-fit")
                     .debug_selector(|| "pdf-fit".into())
-                    .on_click(cx.listener(|v, _, window, cx| {
-                        v.focus.focus(window, cx);
-                        v.zoom_to(1.0, cx);
-                    }))
+                    .on_click(widgets::focus_and(|v, cx| v.zoom_to(1.0, cx), cx))
                     .icon_key_tip(IconName::UnfoldHorizontal, lang.t("pdf.fit_width"), "rq_editor::ZoomReset", cx),
             )
             .child(widgets::group_rule(&c).mx_1())

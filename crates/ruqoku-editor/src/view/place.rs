@@ -1,5 +1,7 @@
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use gpui_kit::base::animation::ease_out_cubic;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Context, IntoElement, PathBuilder, Pixels, Role, Task, Window, canvas,
     div, point, prelude::*, px, size,
@@ -109,10 +111,6 @@ impl Reading {
     }
 }
 
-fn eased(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
-}
-
 fn brought_in(scroll: f32, across: f32, view: f32, pitch: f32) -> Option<f32> {
     let clear = (CLEAR_OF_THE_EDGE * pitch).min(view / 2.0);
     if across <= 0.0 {
@@ -205,7 +203,7 @@ impl EditorView {
             Some(across) => (head, across),
             None => {
                 let (row, line) = self.line_at(g.viewport / 2.0, g);
-                ((self.line_start_of(row, line), Affinity::Downstream), self.across(row, line, g))
+                ((self.line_span(row, line).start, Affinity::Downstream), self.across(row, line, g))
             }
         };
         let (is_the_caret, at_text_start) = (caret.is_some(), self.scroll == 0.0);
@@ -227,22 +225,19 @@ impl EditorView {
         (row, line.min(lines - 1))
     }
 
-    fn line_start_of(&self, row: usize, line: usize) -> DocPos {
+    fn line_span(&self, row: usize, line: usize) -> Range<DocPos> {
         match self.rows.locate(row) {
-            RowRef::Heading(src) => DocPos::new(src, Pos::default()),
-            RowRef::Para(src, para) => DocPos::new(src, Pos::new(para, self.line_ends(row, line).0)),
-        }
-    }
-
-    fn line_ends(&self, row: usize, line: usize) -> (usize, usize) {
-        let r = self.rows.row(row);
-        let len = r.para.text.len();
-        match &r.layout {
-            Some(l) => {
-                let range = l.line_range(line.min(l.line_count() - 1));
-                (range.start.min(len), range.end.min(len))
+            RowRef::Heading(src) => {
+                let start = DocPos::new(src, Pos::default());
+                start..start
             }
-            None => (0, len),
+            RowRef::Para(src, para) => {
+                let r = self.rows.row(row);
+                let len = r.para.text.len();
+                let range = r.layout.as_ref().map_or(0..len, |l| l.line_range(line.min(l.line_count() - 1)));
+                let at = |offset: usize| DocPos::new(src, Pos::new(para, offset.min(len)));
+                at(range.start)..at(range.end)
+            }
         }
     }
 
@@ -252,12 +247,9 @@ impl EditorView {
         let g = self.geom.as_ref()?;
         let half = g.style.pitch / 2.0;
         let (row, line) = self.line_at(half, g);
-        let first = self.line_start_of(row, line);
+        let first = self.line_span(row, line).start;
         let (row, line) = self.line_at((g.viewport - half).max(half), g);
-        let last = match self.rows.locate(row) {
-            RowRef::Heading(src) => DocPos::new(src, Pos::default()),
-            RowRef::Para(src, para) => DocPos::new(src, Pos::new(para, self.line_ends(row, line).1)),
-        };
+        let last = self.line_span(row, line).end;
         Some((first, last.max(first)))
     }
 
@@ -280,8 +272,7 @@ impl EditorView {
     pub fn page_box(&self) -> Option<PageBox> {
         let g = self.geom.as_ref()?;
         let (b0, b1) = (self.scroll - g.first_band_at, self.scroll - g.first_band_at + g.viewport);
-        let lines_from = g.first_band_at + g.half_gap() + g.hair() / 2.0 - self.scroll;
-        let first = if lines_from >= 0.0 { lines_from } else { lines_from.rem_euclid(g.style.pitch) };
+        let first = (g.first_band_at + g.box_start(0) - self.scroll).rem_euclid(g.style.pitch);
         let first = if g.style.pitch - first < 0.01 { 0.0 } else { first };
         let edge = g.point(0.0, b0 + first, self.scroll);
         let first_line = if self.mode == WritingMode::Vertical { edge.x } else { edge.y };
@@ -340,7 +331,7 @@ impl EditorView {
         let gone = cx.background_executor().now().saturating_duration_since(g.since);
         let t = gone.as_secs_f32() / GLIDE.as_secs_f32();
         let announced = g.announced;
-        let to = if t >= 1.0 { g.to } else { g.from + (g.to - g.from) * eased(t) };
+        let to = if t >= 1.0 { g.to } else { g.from + (g.to - g.from) * ease_out_cubic(t) };
         if t >= 1.0 {
             self.reading.glide = None;
         }
@@ -507,12 +498,6 @@ mod tests {
             let (from, to) = (4.0 - most, 5.0 - least);
             assert!(least <= most && from >= 0.0 && to <= view as f32, "{view}: from {least} to {most}");
         }
-    }
-
-    #[test]
-    fn a_glide_starts_where_the_view_is_and_ends_on_the_line() {
-        assert_eq!((eased(0.0), eased(1.0), eased(4.0)), (0.0, 1.0, 1.0));
-        assert!(eased(0.25) > 0.25 && eased(0.5) > eased(0.25));
     }
 
     #[test]

@@ -1,11 +1,11 @@
-use gpui_kit::Pixels;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme, Size};
+use gpui_kit::{Hsla, Pixels};
 
 use super::*;
-use crate::cards::label_tone;
 use crate::theme::Chrome;
+use crate::toolbar::fit::Ruler;
 
 const NAME_COLUMN_WIDTH: Pixels = px(92.0);
 const ROW: Pixels = px(34.0);
@@ -13,6 +13,10 @@ pub(super) const FIELD: Pixels = px(28.0);
 const KEYWORD_ROW: Pixels = px(30.0);
 
 pub(super) fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyElement, c: &Chrome) -> Stateful<Div> {
+    sized_row(key, name, value, px(0.0), c)
+}
+
+fn sized_row(key: impl Into<ElementId>, name: String, value: AnyElement, room: Pixels, c: &Chrome) -> Stateful<Div> {
     div()
         .id(key)
         .role(Role::Group)
@@ -20,7 +24,8 @@ pub(super) fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyEl
         .flex_none()
         .flex()
         .items_start()
-        .gap(px(8.0))
+        .flex_wrap()
+        .gap_x(px(8.0))
         .min_h(ROW)
         .child(
             div()
@@ -31,10 +36,10 @@ pub(super) fn metadata_row(key: impl Into<ElementId>, name: String, value: AnyEl
                 .items_center()
                 .ui_small()
                 .line_height(px(20.0))
-                .text_color(widgets::label_ink(c))
+                .text_color(c.muted)
                 .child(div().min_w_0().child(name)),
         )
-        .child(div().flex_1().min_w_0().min_h(ROW).flex().flex_col().justify_center().child(value))
+        .child(div().flex_1().flex_basis(room).min_w_0().min_h(ROW).flex().flex_col().justify_center().child(value))
 }
 
 fn fact(key: &'static str, name: String, value: String, c: &Chrome) -> Stateful<Div> {
@@ -68,7 +73,7 @@ fn chooser(id: SharedString, name: &str, text: String, mark: Option<AnyElement>,
 }
 
 fn dot(color: Hsla, c: &Chrome) -> AnyElement {
-    div().size(px(8.0)).flex_none().rounded_full().bg(label_tone(color, c)).into_any_element()
+    div().size(px(8.0)).flex_none().rounded_full().bg(c.label(color)).into_any_element()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +93,7 @@ impl Has {
     }
 }
 
-fn has_keyword(items: &[Item], keyword: &str) -> Has {
+fn has_keyword(items: &[&Item], keyword: &str) -> Has {
     Has::of(items.iter().filter(|it| it.keywords.iter().any(|k| k == keyword)).count(), items.len())
 }
 
@@ -159,12 +164,12 @@ impl Inspector {
             .into_any_element()
     }
 
-    pub(super) fn status_word(&self, c: &Chrome, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let items: Vec<Item> = self.metadata_items(cx).cloned().collect();
+    pub(super) fn status_word(&self, c: &Chrome, cx: &Context<Self>) -> Option<AnyElement> {
+        let items: Vec<_> = self.metadata_items(cx).collect();
         if items.is_empty() {
             return None;
         }
-        let m = self.project.read(cx).project().manifest().clone();
+        let m = self.project.read(cx).project().manifest();
         let (text, mark) = self.status_shown(&items, px(16.0), c, cx);
         let (text, ink) = match text {
             Some(text) => (text, c.fg),
@@ -179,10 +184,16 @@ impl Inspector {
             .accessibility_label(format!("{}: {text}", m.status_title))
             .children(mark)
             .child(div().min_w_0().truncate().ui_body().child(text));
-        Some(self.status_menu(word, &items, cx).into_any_element())
+        Some(self.choice(word, widgets::ChoiceField::Status, cx))
     }
 
-    fn status_shown(&self, items: &[Item], size: Pixels, c: &Chrome, cx: &App) -> (Option<String>, Option<AnyElement>) {
+    fn status_shown(
+        &self,
+        items: &[&Item],
+        size: Pixels,
+        c: &Chrome,
+        cx: &App,
+    ) -> (Option<String>, Option<AnyElement>) {
         let m = self.project.read(cx).project().manifest();
         match widgets::common_value(items, |it| it.status.clone()) {
             None => (Some(cx.t("meta.mixed")), None),
@@ -197,73 +208,62 @@ impl Inspector {
         }
     }
 
-    fn status_menu(&self, button: Button, items: &[Item], cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let m = self.project.read(cx).project().manifest();
-        let statuses: Vec<_> = m.statuses.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
-        let now = widgets::common_value(items, |it| it.status.clone());
-        let (none, pick) = (cx.t("meta.none"), self.pick(cx));
-        button.dropdown_menu(move |menu, _, _| {
-            let checked = widgets::MenuCheck::from_shared(now.as_ref());
-            widgets::value_menu(menu, &none, &statuses, checked, MetaChange::Status, pick.clone())
-        })
-    }
-
-    fn pick(&self, cx: &mut Context<Self>) -> impl Fn(MetaChange, &mut App) + Clone + 'static + use<> {
+    fn choice(&self, button: Button, field: widgets::ChoiceField, cx: &Context<Self>) -> AnyElement {
         let weak = cx.weak_entity();
-        move |change, cx| {
-            let _ = weak.update(cx, |i, cx| i.set_meta(change, cx));
-        }
+        button
+            .dropdown_menu(move |menu, _, cx| {
+                let Some(view) = weak.upgrade() else { return menu };
+                let inspector = view.read(cx);
+                let targets = inspector.metadata_ids(cx);
+                let weak = weak.clone();
+                field.menu(
+                    menu,
+                    inspector.project.read(cx).project(),
+                    &targets,
+                    move |change, cx| {
+                        let _ = weak.update(cx, |i, cx| i.set_meta(change, cx));
+                    },
+                    cx,
+                )
+            })
+            .into_any_element()
     }
 
-    fn label_row(&self, items: &[Item], c: &Chrome, cx: &mut Context<Self>) -> Stateful<Div> {
-        let m = self.project.read(cx).project().manifest().clone();
+    fn label_row(&self, items: &[&Item], c: &Chrome, cx: &Context<Self>) -> Stateful<Div> {
+        let m = self.project.read(cx).project().manifest();
         let now = widgets::common_value(items, |it| it.label.clone());
         let none = cx.t("meta.none");
         let (text, mark) = match &now {
             None => (cx.t("meta.mixed"), None),
             Some(label) => match label.as_ref().and_then(|l| m.label(l)) {
                 Some(l) => (l.name.clone(), parse_hex(&l.color).map(|color| dot(color, c))),
-                None => (none.clone(), None),
+                None => (none, None),
             },
         };
-        let options: Vec<_> = m
-            .labels
-            .iter()
-            .map(|l| (l.id.clone(), l.name.clone(), parse_hex(&l.color).map(|color| label_tone(color, c))))
-            .collect();
-        let pick = self.pick(cx);
-        let field = chooser("insp-label".into(), &m.label_title, text, mark, cx).dropdown_menu(move |menu, _, _| {
-            let pick = pick.clone();
-            widgets::choice_menu(
-                menu,
-                &none,
-                &options,
-                widgets::MenuCheck::from_shared(now.as_ref()),
-                move |label, cx| pick(MetaChange::Label(label), cx),
-            )
-        });
-        metadata_row("row-label", m.label_title.clone(), field.into_any_element(), c)
+        let button = chooser("insp-label".into(), &m.label_title, text, mark, cx);
+        let field = self.choice(button, widgets::ChoiceField::Label, cx);
+        metadata_row("row-label", m.label_title.clone(), field, c)
     }
 
-    fn status_row(&self, items: &[Item], c: &Chrome, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn status_row(&self, items: &[&Item], c: &Chrome, cx: &Context<Self>) -> Stateful<Div> {
         let title = self.project.read(cx).project().manifest().status_title.clone();
         let (text, mark) = self.status_shown(items, px(16.0), c, cx);
         let text = text.unwrap_or_else(|| cx.t("meta.none"));
         let field = chooser("insp-status-field".into(), &title, text, mark, cx);
-        let field = self.status_menu(field, items, cx).into_any_element();
+        let field = self.choice(field, widgets::ChoiceField::Status, cx);
         metadata_row("row-status", title, field, c)
     }
 
-    fn keywords_row(&self, items: &[Item], c: &Chrome, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn keywords_row(&self, items: &[&Item], c: &Chrome, cx: &Context<Self>) -> Stateful<Div> {
         let lang = cx.lang();
-        let m = self.project.read(cx).project().manifest().clone();
+        let m = self.project.read(cx).project().manifest();
         let common: Vec<String> =
             items[0].keywords.iter().filter(|k| has_keyword(items, k) == Has::All).cloned().collect();
         let some_differ = items.iter().any(|it| it.keywords.iter().any(|k| !common.contains(k)));
         let mut chips = div().flex().flex_wrap().items_center().gap(px(4.0)).py(px(4.0));
         for k in &common {
             let Some(kw) = m.keyword(k) else { continue };
-            let color = label_tone(parse_hex(&kw.color).unwrap_or(c.muted), c);
+            let color = c.label(parse_hex(&kw.color).unwrap_or(c.muted));
             let id = k.clone();
             chips = chips.child(
                 div()
@@ -300,10 +300,10 @@ impl Inspector {
             chips = chips.child(div().ui_small().text_color(c.muted).child(lang.t("meta.mixed")));
         }
         let chips = chips.child(self.keyword_adder(cx));
-        metadata_row("row-keywords", lang.t("inspector.keywords"), chips.into_any_element(), c)
+        metadata_row("row-keywords", lang.t("field.keywords"), chips.into_any_element(), c)
     }
 
-    fn keyword_adder(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn keyword_adder(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let (weak, field) = (cx.weak_entity(), self.keyword.clone());
         let button = widgets::tool("insp-kw-add")
             .debug_selector(|| "insp-kw-add".into())
@@ -330,11 +330,11 @@ impl Inspector {
             })
     }
 
-    fn keyword_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn keyword_list(&self, cx: &Context<Self>) -> AnyElement {
         let lang = cx.lang();
         let c = chrome(cx);
-        let items: Vec<Item> = self.metadata_items(cx).cloned().collect();
-        let keywords = self.project.read(cx).project().manifest().keywords.clone();
+        let items: Vec<_> = self.metadata_items(cx).collect();
+        let keywords = &self.project.read(cx).project().manifest().keywords;
         let typed = self.keyword.read(cx).value().trim().to_string();
         let wanted = typed.to_lowercase();
         let row = |id: String, name: String| {
@@ -355,7 +355,7 @@ impl Inspector {
                 Has::Some => Some(Icon::new(IconName::Minus).small().text_color(c.muted)),
                 Has::None => None,
             };
-            let color = label_tone(parse_hex(&kw.color).unwrap_or(c.muted), &c);
+            let color = c.label(parse_hex(&kw.color).unwrap_or(c.muted));
             let id = kw.id.clone();
             list = list.child(
                 row(format!("kw-s-{}", kw.id), kw.name.clone())
@@ -389,26 +389,29 @@ impl Inspector {
             .flex_col()
             .gap(px(6.0))
             .on_action(widgets::keep_enter_in_field)
-            .on_key_down(|e: &KeyDownEvent, window, cx| {
-                match e.keystroke.key.as_str() {
-                    "down" => window.focus_next(cx),
-                    "up" => window.focus_prev(cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            })
+            .on_key_down(widgets::arrows_move_focus)
             .child(widgets::input(&self.keyword).aria_label(lang.t("inspector.add_keyword")))
             .when(new || !keywords.is_empty(), |d| d.child(list))
             .into_any_element()
     }
 
-    fn custom_row(&self, field: &CustomField, items: &[Item], c: &Chrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn custom_row(
+        &self,
+        field: &CustomField,
+        items: &[&Item],
+        c: &Chrome,
+        ruler: &Ruler,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
         let lang = cx.lang();
+        let state = self.custom_inputs.get(&field.id);
         let row = |value: AnyElement| {
             let id = SharedString::from(format!("row-cf-{}", field.id));
-            metadata_row(id, field.name.clone(), value, c).into_any_element()
+            let number = state.filter(|r| r.field_type == CustomFieldType::Number);
+            let room = number.map_or(0.0, |r| ruler.word(&r.initial) + 24.0);
+            sized_row(id, field.name.clone(), value, px(room), c).into_any_element()
         };
-        let input = self.custom_inputs.get(&field.id).map(|r| r.input.clone());
+        let input = state.map(|r| r.input.clone());
         match &field.kind {
             CustomFieldKind::Text | CustomFieldKind::Number => {
                 let Some(input) = input else { return Vec::new() };
@@ -434,7 +437,7 @@ impl Inspector {
                     }));
                 vec![row(check.into_any_element())]
             }
-            CustomFieldKind::Choice(options) => {
+            CustomFieldKind::Choice(_) => {
                 let shared = widgets::common_value(items, |it| match it.custom_value(field) {
                     Some(CustomValue::Choice(opt)) => Some(opt),
                     _ => None,
@@ -444,33 +447,13 @@ impl Inspector {
                     None => (None, lang.t("meta.mixed")),
                     Some(chosen) => match chosen.as_ref().and_then(|id| field.option(id)) {
                         Some(opt) => (opt.color.as_deref().and_then(parse_hex), opt.name.clone()),
-                        None => (None, none.clone()),
+                        None => (None, none),
                     },
                 };
-                let options: Vec<(String, String, Option<Hsla>)> = options
-                    .iter()
-                    .map(|o| {
-                        let color = o.color.as_deref().and_then(parse_hex);
-                        (o.id.clone(), o.name.clone(), color.map(|color| label_tone(color, c)))
-                    })
-                    .collect();
-                let (id, pick) = (field.id.clone(), self.pick(cx));
                 let button = SharedString::from(format!("insp-cf-choice-{}", field.id));
                 let mark = color.map(|color| dot(color, c));
-                let menu = chooser(button, &field.name, text, mark, cx).dropdown_menu(move |menu, _, _| {
-                    let (id, pick) = (id.clone(), pick.clone());
-                    widgets::choice_menu(
-                        menu,
-                        &none,
-                        &options,
-                        widgets::MenuCheck::from_shared(shared.as_ref()),
-                        move |chosen, cx| {
-                            let value = chosen.map(CustomValue::Choice);
-                            pick(MetaChange::Custom { field: id.clone(), value }, cx);
-                        },
-                    )
-                });
-                vec![row(menu.into_any_element())]
+                let button = chooser(button, &field.name, text, mark, cx);
+                vec![row(self.choice(button, widgets::ChoiceField::Custom(field.id.clone()), cx))]
             }
         }
     }
@@ -478,11 +461,11 @@ impl Inspector {
     fn date_rows(
         &self,
         field: &CustomField,
-        items: &[Item],
+        items: &[&Item],
         input: &Entity<InputState>,
         row: impl Fn(AnyElement) -> AnyElement,
         c: &Chrome,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let lang = cx.lang();
         let selected = widgets::common_value(items, |it| match it.custom_value(field) {
@@ -535,7 +518,7 @@ impl Inspector {
         rows
     }
 
-    fn include_row(&self, items: &[Item], c: &Chrome, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn include_row(&self, items: &[&Item], c: &Chrome, cx: &Context<Self>) -> Stateful<Div> {
         let lang = cx.lang();
         let include = widgets::common_value(items, |it| it.include_in_export);
         let check = Checkbox::new("insp-include")
@@ -552,20 +535,23 @@ impl Inspector {
         metadata_row("row-include", lang.t("inspector.include"), check.into_any_element(), c)
     }
 
-    fn target_rows(&self, it: &Item, own: Option<usize>, c: &Chrome, cx: &App) -> Vec<AnyElement> {
+    fn target_rows(&self, it: &Item, own: Option<usize>, c: &Chrome, ruler: &Ruler, cx: &App) -> Vec<AnyElement> {
         let lang = cx.lang();
-        let row = |key: &'static str, input: &Entity<InputState>, name: String| {
-            let filled = !input.read(cx).value().is_empty();
+        let unit = lang.t("unit.chars_suffix");
+        let row = |key: &'static str, input: &Entity<InputState>, name: String, stored: &str| {
             let field = Styled::h(widgets::input(input), FIELD).aria_label(name.clone());
-            let field = if filled {
-                field.suffix(div().ui_body().text_color(c.muted).child(lang.t("unit.chars_suffix")))
-            } else {
+            let field = if input.read(cx).value().is_empty() {
                 field
+            } else {
+                field.suffix(div().ui_body().text_color(c.muted).child(unit.clone()))
             };
-            metadata_row(key, name, field.into_any_element(), c).into_any_element()
+            let room = px(ruler.word(stored) + ruler.word(&unit) + 28.0);
+            sized_row(key, name, field.into_any_element(), room, c)
+                .debug_selector(move || key.into())
+                .into_any_element()
         };
         let status = it.target.zip(own).map(|(t, own)| TargetStatus::progress(own, t.chars(), t.max_chars()));
-        let mut rows = vec![row("row-target", &self.target_chars, lang.t("inspector.target"))];
+        let mut rows = vec![row("row-target", &self.target_chars, lang.t("inspector.target"), &self.synced_target.0)];
         if let Some(TargetStatus::Over { max, .. }) = status {
             rows.push(
                 div()
@@ -580,7 +566,7 @@ impl Inspector {
                     .into_any_element(),
             );
         }
-        rows.push(row("row-target-max", &self.target_max, lang.t("inspector.target_max")));
+        rows.push(row("row-target-max", &self.target_max, lang.t("inspector.target_max"), &self.synced_target.1));
         rows
     }
 
@@ -588,27 +574,43 @@ impl Inspector {
         let basis = self.project.read(cx).project().manifest().primary_count;
         self.project.update(cx, |model, cx| {
             [ids, members].map(|of| {
-                let documents = of.iter().filter(|id| model.project().is_document(id));
-                let documents: Vec<_> = documents.collect();
-                let counts: Vec<_> = documents.into_iter().map(|id| model.counts(id, cx)).collect();
-                counts.into_iter().map(|c| Some(c?.primary(basis))).sum()
+                of.iter().try_fold(0usize, |n, id| {
+                    if model.project().is_document(id) {
+                        n.checked_add(model.counts(id, cx)?.primary(basis))
+                    } else {
+                        Some(n)
+                    }
+                })
             })
         })
     }
 
-    fn render_metadata(&mut self, items: &[Item], c: &Chrome, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_metadata(
+        &mut self,
+        ids: &[ItemId],
+        c: &Chrome,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let ruler = Ruler::new(window, cx);
         let lang = cx.lang();
-        let ids: Vec<ItemId> = items.iter().map(|it| it.id.clone()).collect();
         let p = self.project.read(cx).project();
-        let (members, custom) = (p.members(&ids), p.manifest().custom_fields.clone());
-        let [own, all] = self.counted(&ids, &members, cx);
+        let members = p.members(ids);
+        let in_trash = ids.iter().any(|id| p.in_trash(id));
+        let [own, all] = self.counted(ids, &members, cx);
         let nested = members.len() > ids.len();
-        let count = |n: Option<usize>| n.map(|n| lang.format_chars(n)).unwrap_or_else(|| "—".into());
-        let all_have_text = items.iter().all(|it| it.kind.has_text());
         let one = self.one().is_some();
-        let created = items[0].created.filter(|_| one);
-        let modified = self.modified.as_ref().filter(|(id, _)| Some(id) == self.one()).and_then(|(_, t)| *t);
+        let count = |n: Option<usize>| n.map(|n| lang.format_chars(n)).unwrap_or_else(|| "—".into());
+        let modified = self.one().and_then(|id| {
+            self.project.update(cx, |m, cx| {
+                m.load_modified(Some(std::slice::from_ref(id)), cx);
+                m.modified_time(id)
+            })
+        });
 
+        let items = &self.metadata_items(cx).collect::<Vec<_>>();
+        let all_have_text = items.iter().all(|it| it.kind.has_text());
+        let created = items[0].created.filter(|_| one);
         let mut rows = div()
             .id("inspector-metadata")
             .debug_selector(|| "inspector-metadata".into())
@@ -623,13 +625,15 @@ impl Inspector {
             .child(self.label_row(items, c, cx))
             .child(self.status_row(items, c, cx))
             .child(self.keywords_row(items, c, cx));
-        for field in &custom {
-            rows = rows.children(self.custom_row(field, items, c, cx));
+        for field in &self.project.read(cx).project().manifest().custom_fields {
+            rows = rows.children(self.custom_row(field, items, c, &ruler, cx));
         }
         if all_have_text {
-            rows = rows.child(self.include_row(items, c, cx));
+            if !in_trash {
+                rows = rows.child(self.include_row(items, c, cx));
+            }
             if one {
-                rows = rows.children(self.target_rows(&items[0], own, c, cx));
+                rows = rows.children(self.target_rows(items[0], own, c, &ruler, cx));
             }
         }
         if items.iter().any(|it| it.kind.has_text()) && !(nested && own == Some(0)) {
@@ -654,9 +658,9 @@ impl Inspector {
         if !self.items.iter().any(|id| p.item(id).is_some()) {
             return note(lang.t("inspector.nothing"), &c);
         }
-        let items: Vec<Item> = self.metadata_items(cx).cloned().collect();
+        let ids = self.metadata_ids(cx);
         let one = self.one().cloned();
-        if items.is_empty() && one.is_none() {
+        if ids.is_empty() && one.is_none() {
             return note(lang.t("inspector.several"), &c);
         }
         let mut body = div()
@@ -679,8 +683,8 @@ impl Inspector {
                 }));
             }
         }
-        if !items.is_empty() {
-            body = body.child(self.render_metadata(&items, &c, cx));
+        if !ids.is_empty() {
+            body = body.child(self.render_metadata(&ids, &c, window, cx));
         }
         body.into_any_element()
     }

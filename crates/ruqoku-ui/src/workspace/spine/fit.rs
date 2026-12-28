@@ -1,3 +1,4 @@
+use ruqoku_core::blurb::title_parts;
 use ruqoku_editor::Typeface;
 
 use super::TOOLS;
@@ -211,14 +212,6 @@ fn need(title: &str) -> f32 {
     ((title.chars().count() as f32 * 17.7).ceil() + 2.0).min(108.0)
 }
 
-fn split(title: &str) -> Option<(&str, &str)> {
-    title.char_indices().find_map(|(at, c)| {
-        let (main, sub) = (title[..at].trim_end(), &title[at..]);
-        let dash = matches!(c, '〜' | '～' | '~' | '―' | '—' | '–');
-        (dash && main.chars().count() >= 4 && sub.chars().count() > 1).then_some((main, sub))
-    })
-}
-
 fn even(text: &str, hand: Hand, columns: usize, room: f32, m: &mut impl Measure) -> Option<Set> {
     let set = |height| Set { text: text.to_owned(), hand, columns, height };
     if columns == 1 {
@@ -245,9 +238,8 @@ fn whole(title: &str, room: f32, m: &mut impl Measure) -> Option<Title> {
     if let Some(main) = first(title, &[(23.0, 1), (21.0, 1), (19.0, 1), (17.0, 1)], room, m) {
         return Some(Title { main, sub: None, whole: true });
     }
-    let parts = split(title);
-    let main = parts.map_or(title, |(main, _)| main);
-    if let Some((_, sub)) = parts
+    let (main, sub) = title_parts(title);
+    if let Some(sub) = sub
         && let Some(main) = first(main, &[(19.0, 1), (17.0, 1), (16.0, 2), (15.0, 2)], room, m)
     {
         let (length, height) = (m.measure(sub, Hand::SUBTITLE, None).1, room - SUB_DROP);
@@ -255,7 +247,7 @@ fn whole(title: &str, room: f32, m: &mut impl Measure) -> Option<Title> {
         return Some(Title { main, sub: Some(sub), whole: length <= height });
     }
     let main = first(main, &[(17.0, 2), (16.0, 2), (15.0, 2), (15.0, 3), (14.0, 3)], room, m)?;
-    Some(Title { main, sub: None, whole: parts.is_none() })
+    Some(Title { main, sub: None, whole: sub.is_none() })
 }
 
 struct Tabs {
@@ -343,7 +335,7 @@ pub(super) fn fit(w: &Wanted, m: &mut impl Measure) -> Fit {
     }
     let room = tabs.room(w.height).max(0.0).floor();
     let title = whole(&w.title, room, m).unwrap_or_else(|| {
-        let main = split(&w.title).map_or(w.title.as_str(), |(main, _)| main);
+        let (main, _) = title_parts(&w.title);
         let main = Set { text: main.to_owned(), hand: Hand::title(14.0, 3), columns: 3, height: room };
         Title { main, sub: None, whole: false }
     });
@@ -473,10 +465,6 @@ mod tests {
     #[test]
     fn a_long_title_puts_its_subtitle_in_a_column_of_its_own() {
         let title = "海辺の町で暮らす人々 〜夏のはじめから冬の終わりまで〜";
-        assert_eq!(split(title), Some(("海辺の町で暮らす人々", "〜夏のはじめから冬の終わりまで〜")));
-        assert_eq!(split("夏――君と"), None);
-        assert_eq!(split("海辺の町へ〜"), None);
-        assert_eq!(split("〜海辺の町〜"), None);
         let whole = whole(title, 260.0, &mut Square).unwrap();
         assert_eq!((whole.main.text.as_str(), whole.main.columns), ("海辺の町で暮らす人々", 1));
         assert_eq!(whole.sub.unwrap().hand, Hand::SUBTITLE);

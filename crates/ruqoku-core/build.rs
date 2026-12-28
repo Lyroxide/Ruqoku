@@ -23,9 +23,7 @@ fn main() {
 }
 
 fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
-    let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
+    for entry in fs::read_dir(dir).unwrap().map(|entry| entry.unwrap()) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let path = entry.path();
@@ -39,7 +37,6 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
         if matches!(name.as_ref(), ".DS_Store" | "Thumbs.db") {
             continue;
         }
-        println!("cargo:rerun-if-changed={}", path.display());
         if path.is_dir() {
             collect(root, &path, out);
         } else {

@@ -1,5 +1,3 @@
-//! The focus-mode appearance of an editor.
-
 use gpui_kit::{Hsla, rgb};
 
 use ruqoku_core::focus::{Backdrop, Dimming, FocusPreset, FrameStyle};

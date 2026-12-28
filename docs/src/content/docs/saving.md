@@ -56,7 +56,7 @@ A copy of a document holds its text in the notation that [The project folder](..
 
 Ruqoku saves everything before it closes a project or quits. If a file still can't be written, it asks what to do. The message **Some changes could not be saved** lists each file and its reason.
 
-- **Save a copy…** saves a copy, as above, and keeps the project open. When every file was written and only something Ruqoku still had to read is missing, this button is **Retry**.
+- **Save a copy…** saves a copy, as above, and keeps the project open. When there is no text to copy, for example if only a rename or move failed, the band and the closing dialog offer **Retry** instead. The dialog also offers **Retry** for an unfinished read.
 - **Close without saving** gives up the changes that could not be saved and closes.
 - **Cancel** keeps the project open.
 
@@ -64,7 +64,7 @@ When you quit with several projects open, answer any save or backup prompt alrea
 
 ## A project open somewhere else
 
-A project has one main window. Its [separate panes](../panes/) share the same edits and saves. Opening the same project folder or its `project.toml` again brings that main window forward. While the project is open, Ruqoku keeps a lock file in it, `.ruqoku/lock`. It records the computer name, process ID, an identifier unique to this run and the time. Closing the project removes the lock.
+A project has one main window. Its [separate panes](../panes/) share the same edits and saves. Opening the same project folder or its `project.toml` again brings that main window forward. While the project is open, Ruqoku keeps a lock file in it, `.ruqoku/lock`. It records the computer name, process ID, the process start time when available, an identifier unique to this run and the time of opening. Closing the project removes the lock.
 
 | Message | What it means |
 |---|---|
@@ -78,7 +78,7 @@ A lock left by a Ruqoku on this computer that is no longer running, after a cras
 
 ## Files changed by another program
 
-A project is a folder of plain files, so other programs can change them: a text editor, a sync service or `git pull`. Ruqoku watches the project folder. It waits until the folder has been quiet for a second, and in a git repository until git has finished, then reads what changed. On a network drive that doesn't report changes, Ruqoku looks every few seconds.
+A project is a folder of plain files, so other programs can change them: a text editor, a sync service or `git pull`. Ruqoku watches the project folder. It reads changes after the folder has been quiet for a second. In a Git repository it also waits for active locks. A lock left unchanged for a minute no longer blocks updates. On a network drive that doesn't report changes, Ruqoku looks every few seconds.
 
 - A file that has no unsaved changes in Ruqoku is read again. An open document shows the new text, and the caret stays on text that both versions share. Undo in that document starts again from the new text. The tree, the project settings and the collections follow their files the same way.
 - A file that also has unsaved changes in this window is not overwritten. The band shows **A file was changed outside Ruqoku** and three buttons. The same happens when you are converting text with the input method in that document.
@@ -89,7 +89,11 @@ A project is a folder of plain files, so other programs can change them: a text 
 - **Use theirs** takes the version on disk and drops the one in this window.
 - **Compare** opens **Changed outside Ruqoku:** and the item's title, with **Mine (this window)** and **Theirs (on disk)** side by side. Choose **Keep mine** or **Use theirs** there. **Close** or **Esc** leaves the choice for later.
 
-For a document's text, the version you give up is kept as an automatic snapshot named **Before resolving a conflict**. You can get it back from [Snapshots and compare](../snapshots/). For a synopsis, notes or any other file, nothing is kept, so copy out what you need before you choose.
+If either version changes before you choose, Ruqoku updates the comparison instead of saving. Even after you choose **Keep mine**, Ruqoku checks the file just before replacing it. If another program has edited it again, compare the new text and choose again.
+
+For a document's text, the version you give up is kept as an automatic snapshot named **Before resolving a conflict**. You can get it back from [Snapshots and compare](../snapshots/). For other files, including notes, synopses, comments, layouts and the project index, Ruqoku keeps the version you give up in `.ruqoku/originals/` unless it's empty. The copy ends in `.txt`, for example `comments.txt` for `comments.toml`.
+
+While you edit a revision note in **Comments**, Ruqoku waits to reload outside changes to that document’s comments. **Esc** drops your draft and loads the outside version. Saving a changed note brings up a conflict for the whole `comments.toml` file. If the outside comments, saved layouts or project index can’t be read, **Use theirs** leaves the conflict open until you repair the file.
 
 If another program changed `.ruqoku/data/layouts.json`, Ruqoku asks which version to keep when you save or delete a [named layout](../panes/). **Keep mine** and **Use theirs** apply to the whole set of saved layouts, not to the manuscript or the panes currently on screen.
 
@@ -99,17 +103,19 @@ If a conflict is still open when you close the project or quit, Ruqoku opens the
 
 ## Recovery after a crash
 
-Ruqoku saves text a second after you pause, so a crash loses at most the last few seconds of typing.
-
-When Ruqoku itself stops because of an error, it first writes any text that wasn't saved yet into the project's hidden `.ruqoku/recovery` folder. The next time you open the project, **Recovered text** shows each text that differs from its file.
+When Ruqoku itself stops because of an error, it first writes any text that wasn't saved yet into the project's hidden `.ruqoku/recovery` folder. The next time you open the project, **Recovered text** shows each text that differs from its file, even if another program saved a newer version after the crash.
 
 1. Compare the two versions, **On disk** and **Recovered**, side by side. A synopsis or notes are shown with their kind after the document's title.
 2. Choose **Use recovered text** to keep the recovered version. For a document's text, the version on disk is kept as an automatic snapshot named **Before using recovered text**.
 3. Or choose **Discard** to keep the file as it is and delete the recovered copy.
 
-You decide for each text before you go on. **Esc** doesn't close this dialog.
+When you recover notes or a synopsis, the previous file is copied to `.ruqoku/originals`. If another crash leaves a second draft of the same text, the earlier draft goes there too.
 
-After a power cut or a forced quit there is no recovered text, because Ruqoku had no chance to write it. An operation that was cut short is finished or undone when you next open the project, and a notice says which: **An operation interrupted by a crash was completed** or **An operation interrupted by a crash was undone; nothing was lost**.
+A split, merge or restore can change several files at once. If another program edits a file after it’s too late to cancel the operation, Ruqoku keeps a copy of that edit in `.ruqoku/originals` before finishing. This also applies when Ruqoku resumes the operation after a crash.
+
+If either version changes while you compare, check the updated text and choose again. If a file can’t be read, check its permissions and retry. After a change or a problem, **Decide later** keeps the recovery file for the next time you open the project. **Esc** doesn't close this dialog.
+
+A power cut or forced quit gives Ruqoku no chance to write a recovery file. An operation that was cut short is finished or undone when you next open the project, and a notice says which: **An operation interrupted by a crash was completed** or **An operation interrupted by a crash was undone; nothing was lost**.
 
 ## Damaged items and the Recovered folder
 

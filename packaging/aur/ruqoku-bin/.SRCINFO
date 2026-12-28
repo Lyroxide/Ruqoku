@@ -15,6 +15,8 @@ pkgbase = ruqoku-bin
 	depends = vulkan-icd-loader
 	depends = vulkan-driver
 	depends = hicolor-icon-theme
+	depends = xdg-desktop-portal
+	optdepends = xdg-desktop-portal-gtk: file chooser for desktops without their own implementation
 	provides = ruqoku=0.1.0
 	conflicts = ruqoku
 	options = !strip

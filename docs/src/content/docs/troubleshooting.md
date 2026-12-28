@@ -66,7 +66,7 @@ A release may not be signed with a paid code-signing certificate, so the system 
 
 ## Ruqoku doesn't start on Linux, or its window is blank or slow
 
-Ruqoku draws its window with Vulkan. Without a working Vulkan driver, the window stays blank or doesn't open. A software driver that draws without the graphics card makes it slow. Install the Vulkan driver for your graphics card from your distribution. When the window can't open at all, the log says **could not open the window**.
+Ruqoku draws its window with Vulkan. Without a working Vulkan driver, the window stays blank or doesn't open. A software driver that draws without the graphics card makes it slow. Install the Vulkan driver for your graphics card from your distribution. When the window can't open at all, the log says **could not open a project window**.
 
 The AppImage needs FUSE. Without it, start the AppImage with `--appimage-extract-and-run`.
 

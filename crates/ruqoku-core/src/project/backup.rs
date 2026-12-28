@@ -95,22 +95,6 @@ impl Source {
         &self.key
     }
 
-    /// The name this project's backups were set up under before 0.1.1
-    /// converted it. The conversion noted that beside the name it gave the
-    /// project where it stands, so a copy elsewhere, which the setting was
-    /// never for, has none.
-    pub fn earlier_key(&self) -> Option<String> {
-        let noted = self.root.join(".ruqoku/backup-key");
-        if fsx::redirected_in(&self.root, &noted) {
-            return None;
-        }
-        let noted = fs::read_to_string(noted).ok()?;
-        let (now, earlier) = noted.trim().split_once('\n')?;
-        let earlier = earlier.trim();
-        let is_key = earlier.len() == 24 && earlier.bytes().all(|b| b.is_ascii_hexdigit());
-        (now.trim() == self.key && earlier != self.key && is_key).then(|| earlier.to_owned())
-    }
-
     pub fn directory(&self, folder: &Path) -> PathBuf {
         let name = self.root.file_name().unwrap_or_default().to_string_lossy();
         let name = util::sanitize_folder_name(&name.chars().take(40).collect::<String>());
@@ -191,7 +175,8 @@ fn inventory(root: &Path, key: &str) -> Result<Vec<Entry>, BackupError> {
     if fsx::is_redirection(&path) {
         return Err(BackupError::Unsafe(path));
     }
-    let index = super::storage::parse(root, &fs::read(path)?, Lang::En).map_err(|_| BackupError::Manifest)?;
+    let index =
+        super::storage::parse(root, &fsx::read_with_meta(&path)?.0, Lang::En).map_err(|_| BackupError::Manifest)?;
     let m = &index.manifest;
     if project_key(root, &m.id) != key {
         return Err(BackupError::Manifest);
@@ -251,14 +236,14 @@ fn collect(root: &Path, name: String, meta: fs::Metadata, files: &mut Vec<Entry>
 fn write_zip(dest: &mut File, root: &Path, files: &[Entry], marker: &str) -> Result<(), BackupError> {
     let mut zip = ZipWriter::new(BufWriter::new(dest));
     zip.set_comment(marker)?;
-    let offset = crate::timestamp::local_offset();
     for entry in files {
         let path = root.join(&entry.name);
         let method = match path.extension().and_then(|s| s.to_str()) {
             Some("txt" | "toml" | "jsonl" | "html" | "css" | "svg") => CompressionMethod::Deflated,
             _ => CompressionMethod::Stored,
         };
-        let modified = time::OffsetDateTime::from(entry.modified).to_offset(offset);
+        let modified = time::OffsetDateTime::from(entry.modified);
+        let modified = modified.checked_to_offset(crate::timestamp::local_offset_at(modified)).unwrap_or(modified);
         let date = zip::DateTime::from_date_and_time(
             modified.year() as u16,
             modified.month() as u8,
@@ -416,31 +401,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_project_that_was_converted_has_an_earlier_name() {
-        let (temp, p, _) = sample();
-        let source = Source::new(&p);
-        assert_eq!(source.earlier_key(), None, "it was never converted");
-        let noted = p.root().join(".ruqoku/backup-key");
-        fs::create_dir_all(noted.parent().unwrap()).unwrap();
-        let old = "0123456789abcdef01234567";
-        fs::write(&noted, format!("{}\n{old}\n", source.key())).unwrap();
-        assert_eq!(source.earlier_key().as_deref(), Some(old));
-
-        let copy = temp.path().join("copy");
-        fs::create_dir_all(copy.join(".ruqoku")).unwrap();
-        for file in [MANIFEST, ".ruqoku/backup-key"] {
-            fs::copy(p.root().join(file), copy.join(file)).unwrap();
-        }
-        let copied = Project::open_unlocked(&copy, Lang::Ja).unwrap();
-        assert_eq!(Source::new(&copied).earlier_key(), None, "a copy keeps its own archives");
-
-        for bad in ["", old, &format!("{}\nnot a name", source.key()), &format!("{old}\n{old}")] {
-            fs::write(&noted, bad).unwrap();
-            assert_eq!(source.earlier_key(), None, "{bad:?}");
-        }
-    }
-
-    #[test]
     fn backup_only_prunes_its_own_older_archives_after_success() {
         let (_temp, p, mut settings) = sample();
         let source = Source::new(&p);
@@ -490,7 +450,7 @@ mod tests {
     fn daily_backup_uses_the_archive_across_reopens_and_rolls_over_at_local_midnight() {
         let (_temp, p, mut settings) = sample();
         settings.schedule = Schedule::Daily;
-        let midnight = Timestamp::now().local_date().midnight().assume_offset(crate::timestamp::local_offset());
+        let midnight = Timestamp::now().local_date().midnight().assume_offset(Timestamp::now().to_local().offset());
         let before = Timestamp::from_unix(midnight.unix_timestamp() - 1).unwrap();
         let after = Timestamp::from_unix(midnight.unix_timestamp()).unwrap();
         let root = p.root().to_owned();
@@ -513,7 +473,7 @@ mod tests {
         let source = Source::new(&p);
         settings.keep = 1;
         settings.schedule = Schedule::Daily;
-        let midnight = Timestamp::now().local_date().midnight().assume_offset(crate::timestamp::local_offset());
+        let midnight = Timestamp::now().local_date().midnight().assume_offset(Timestamp::now().to_local().offset());
         let yesterday = Timestamp::from_unix(midnight.unix_timestamp() - 1).unwrap();
         let now = Timestamp::now();
         let old = source.write_at(&settings, yesterday, || true).unwrap().path;

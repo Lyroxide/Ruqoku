@@ -17,6 +17,8 @@ What the snapshot covers depends on where you are working:
 
 Folders have text of their own, so they can have snapshots too. Images, PDFs, web pages and top-level folders can't.
 
+If a new paragraph contains only an automatic indent, the snapshot keeps the paragraph blank, just as Save does. Spaces you typed are preserved.
+
 ### Take a snapshot of every episode
 
 Before a rewrite, right-click **Manuscript** or a folder inside it and choose **Snapshot all episodes**. Ruqoku takes a manual snapshot of each episode under it, including nested episodes, locked episodes and those left out of export. It skips the folders' own text. Use **Take snapshot** for that text.
@@ -65,7 +67,7 @@ The list shows the newest snapshot first. Each row has:
 
 - the snapshot's name: its title, **Snapshot** if it has none, or the reason for an automatic one
 - when it was taken and its length in characters
-- how much longer or shorter the text is now, such as **+120**, or **same as now**
+- how much longer or shorter the text is now, such as **+120**, or **same as now**, updated as you type or undo
 - **Manual** for one you took yourself, or **Automatic**
 
 Click a snapshot to show its buttons: **Compare with the current text**, **Restore this snapshot** and **Delete**. Pointing at a row shows the same three as icons.
@@ -138,7 +140,7 @@ Restore a snapshot in either of these ways:
 - Click **Restore this snapshot** on its row in the **Snapshots** tab.
 - In the compare view, click **Restore this version**. When you compare two snapshots, choose **Restore older** or **Restore newer**.
 
-Before the text is replaced, Ruqoku takes an automatic snapshot of the current text, named **Before restoring a snapshot**. Nothing is lost. A [locked document](../project-tree/) can't be restored until you unlock it.
+Before the text is replaced, Ruqoku takes an automatic snapshot of the current text, named **Before restoring a snapshot**. If the snapshot file is unreadable or isn’t valid UTF-8, Ruqoku leaves the draft alone. A [locked document](../project-tree/) can't be restored until you unlock it.
 
 After a restore, the notice says **Snapshot restored**. The **Snapshots** tab shows the same message with **Undo restore**. Click it to put back the text you had. You can also move the keyboard to the tree and press **Ctrl+Z**.
 

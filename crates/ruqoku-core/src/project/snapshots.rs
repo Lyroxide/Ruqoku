@@ -30,12 +30,10 @@ impl SnapshotId {
         stamp_micros(s).map(|_| SnapshotId(s.to_string()))
     }
 
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    fn taken(&self) -> Option<Timestamp> {
-        Timestamp::from_unix(stamp_micros(&self.0)? / 1_000_000)
+    fn taken(&self) -> Timestamp {
+        stamp_micros(&self.0)
+            .and_then(|t| Timestamp::from_unix(t.div_euclid(1_000_000)))
+            .expect("a snapshot id is a checked UTC timestamp")
     }
 }
 
@@ -86,8 +84,7 @@ impl Reason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotInfo {
     pub id: SnapshotId,
-    /// None when the description names no moment.
-    pub taken: Option<Timestamp>,
+    pub taken: Timestamp,
     pub kind: SnapshotKind,
     pub title: String,
     pub reason: Option<Reason>,
@@ -96,15 +93,19 @@ pub struct SnapshotInfo {
 }
 
 impl SnapshotInfo {
-    pub(super) fn new(id: SnapshotId, kind: SnapshotKind, title: &str, reason: Option<Reason>, chars: usize) -> SnapshotInfo {
-        SnapshotInfo { id, taken: Some(Timestamp::now()), kind, title: title.to_string(), reason, chars }
+    pub(super) fn new(
+        id: SnapshotId,
+        kind: SnapshotKind,
+        title: &str,
+        reason: Option<Reason>,
+        chars: usize,
+    ) -> SnapshotInfo {
+        SnapshotInfo { id, taken: Timestamp::now(), kind, title: title.to_string(), reason, chars }
     }
 
     pub(super) fn to_toml(&self) -> String {
         let mut d = DocumentMut::new();
-        if let Some(t) = self.taken {
-            d["taken"] = t.to_toml();
-        }
+        d["taken"] = self.taken.to_toml();
         d["kind"] = value(util::name_of(&self.kind));
         d["title"] = value(&self.title);
         d["reason"] = value(self.reason.map(|r| util::name_of(&r)).unwrap_or_default());
@@ -116,7 +117,7 @@ impl SnapshotInfo {
         let d = DocumentMut::from_str(s).unwrap_or_default();
         let str_of = |k: &str| d.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
         SnapshotInfo {
-            taken: Timestamp::from_toml(d.get("taken")).or_else(|| id.taken()),
+            taken: Timestamp::from_toml(d.get("taken")).unwrap_or_else(|| id.taken()),
             kind: util::from_name(&str_of("kind")).unwrap_or(SnapshotKind::Manual),
             title: str_of("title"),
             reason: util::from_name(&str_of("reason")),
@@ -140,11 +141,6 @@ impl Snapshots {
         Snapshots { root, dir, queue }
     }
 
-    #[cfg(test)]
-    fn dir(&self) -> &Path {
-        &self.dir
-    }
-
     pub(super) fn body_path(&self, id: &SnapshotId) -> PathBuf {
         self.dir.join(format!("{id}.txt"))
     }
@@ -165,11 +161,11 @@ impl Snapshots {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             let Some(id) = name.strip_suffix(".txt").and_then(SnapshotId::parse) else { continue };
-            if fsx::is_redirection(&e.path()) {
+            if !e.file_type().is_ok_and(|t| t.is_file()) || fsx::is_redirection(&e.path()) {
                 continue;
             }
             let desc = self.description_path(&id);
-            let text = if fsx::is_redirection(&desc) { None } else { fs::read_to_string(&desc).ok() };
+            let text = if fsx::is_redirection(&desc) { None } else { fsx::read_text(&desc).ok() };
             out.push(SnapshotInfo::from_toml(id, &text.unwrap_or_default()));
         }
         out.sort_unstable_by(|a, b| b.id.cmp(&a.id));
@@ -179,7 +175,7 @@ impl Snapshots {
     /// Whether an automatic snapshot for the first edit of the day was
     /// taken on the writer's calendar day `day`.
     pub fn has_daily_on(&self, day: Day) -> bool {
-        self.list().iter().any(|s| s.reason == Some(Reason::Daily) && s.taken.is_some_and(|t| t.local_date() == day))
+        self.list().iter().any(|s| s.reason == Some(Reason::Daily) && s.taken.local_date() == day)
     }
 
     /// A snapshot's text. One the save queue has yet to write is read from
@@ -193,15 +189,13 @@ impl Snapshots {
         if let Some(Content::Text { doc, .. }) = self.queue.upgrade().and_then(|q| q.pending(&path)) {
             return Ok(doc);
         }
-        let bytes = fs::read(&path)?;
-        Ok(notation::read_document(&String::from_utf8_lossy(&bytes)))
+        Ok(notation::read_document(&fsx::read_text(&path)?))
     }
 }
 
 pub(super) fn prune(root: &Path, item_dir: &Path, keep: usize) -> io::Result<()> {
     let s = Snapshots::new(root.to_owned(), item_dir.to_path_buf(), Weak::new());
-    let autos: Vec<SnapshotInfo> = s.list().into_iter().filter(|i| i.kind == SnapshotKind::Auto).collect();
-    for old in autos.iter().skip(keep) {
+    for old in s.list().into_iter().filter(|i| i.kind == SnapshotKind::Auto).skip(keep) {
         fsx::remove_durable(&s.body_path(&old.id))?;
         fsx::remove_durable(&s.description_path(&old.id))?;
     }
@@ -217,7 +211,7 @@ mod tests {
     fn descriptions_round_trip_and_untitled_bodies_list() {
         let d = tempfile::TempDir::new().unwrap();
         let s = Snapshots::new(d.path().to_owned(), d.path().to_path_buf(), Weak::new());
-        fs::create_dir_all(s.dir()).unwrap();
+        fs::create_dir_all(&s.dir).unwrap();
         let a = SnapshotInfo::new(SnapshotId::next(), SnapshotKind::Auto, "", Some(Reason::Split), 12);
         let b = SnapshotInfo::new(SnapshotId::next(), SnapshotKind::Manual, "書き直し前", None, 30);
         for i in [&a, &b] {
@@ -232,8 +226,12 @@ mod tests {
         assert_eq!(list[1], b);
         assert_eq!(list[2], a);
         assert_eq!((list[0].title.as_str(), list[0].kind), ("", SnapshotKind::Manual));
-        assert!(list[0].taken.is_some(), "dated from its ID");
+        assert_eq!(list[0].taken, c.taken());
         assert_eq!(s.read(&b.id).unwrap().plain_text(), "本文");
+        fs::write(s.body_path(&b.id), [0xff]).unwrap();
+        assert!(s.read(&b.id).is_err(), "a damaged snapshot must not restore as replacement characters");
+        fs::create_dir(s.body_path(&SnapshotId::next())).unwrap();
+        assert_eq!(s.list(), list);
     }
 
     #[test]
@@ -246,7 +244,7 @@ mod tests {
     fn pruning_keeps_manual_snapshots() {
         let d = tempfile::TempDir::new().unwrap();
         let s = Snapshots::new(d.path().to_owned(), d.path().to_path_buf(), Weak::new());
-        fs::create_dir_all(s.dir()).unwrap();
+        fs::create_dir_all(&s.dir).unwrap();
         let mut autos = Vec::new();
         for k in 0..5 {
             let kind = if k == 0 { SnapshotKind::Manual } else { SnapshotKind::Auto };
@@ -256,12 +254,11 @@ mod tests {
             if kind == SnapshotKind::Auto {
                 autos.push(i.id);
             }
-            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         prune(d.path(), d.path(), 2).unwrap();
         let left: Vec<SnapshotId> = s.list().into_iter().map(|i| i.id).collect();
         assert_eq!(left.len(), 3);
         assert!(left.contains(&autos[3]) && left.contains(&autos[2]) && !left.contains(&autos[0]));
-        assert_eq!(fs::read_dir(s.dir()).unwrap().count(), 6);
+        assert_eq!(fs::read_dir(&s.dir).unwrap().count(), 6);
     }
 }

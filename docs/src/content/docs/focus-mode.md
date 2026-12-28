@@ -98,7 +98,7 @@ A new preset and a copy of **Paper** or **Mishima Pond** go with your theme, as 
 
 The last two frame settings appear only when you choose a frame. For a visual novel look, choose an image, then lower the paper's **Opacity** until you can see the scene behind the writing. The frame fits the screen in both vertical and horizontal writing.
 
-For an image, click **Choose image…** and pick a JPEG or PNG file. Ruqoku copies it into its settings folder, so moving or deleting the original doesn't affect the preset. These settings then appear:
+For an image, click **Choose image…** and pick a JPEG or PNG file. Photos are shown in the orientation recorded by the camera. Ruqoku copies it into its settings folder, so moving or deleting the original doesn't affect the preset. These settings then appear:
 
 | Setting | What it does |
 |---|---|

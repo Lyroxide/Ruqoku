@@ -267,22 +267,8 @@ impl Dialog {
             let default = p.default_template_at(place).unwrap_or_default();
             sheets.iter().position(|t| Some(t.key.as_str()) == default.key()).unwrap_or(0)
         });
-        let initial = match mode {
-            Mode::Create => sheets[selected.unwrap()].name.clone(),
-            Mode::Document => source.as_ref().and_then(|id| p.item(id)).map(|it| it.title.clone()).unwrap_or_default(),
-            Mode::Project => p.manifest().title.clone(),
-        };
-        let name = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+        let name = cx.new(|cx| InputState::new(window, cx));
         let description = cx.new(|cx| InputState::new(window, cx));
-        let focus = cx.focus_handle();
-        if mode == Mode::Create {
-            focus.focus(window, cx);
-        } else {
-            name.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.select_all(window, cx);
-            });
-        }
         let enter = cx.subscribe_in(&name, window, |this: &mut Self, _, ev: &InputEvent, w, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 this.run(this.pending.unwrap_or(Operation::Save), w, cx);
@@ -297,16 +283,22 @@ impl Dialog {
             sheets,
             library: library.entries,
             library_incomplete: library.incomplete,
-            selected,
+            selected: None,
             options: CaptureOptions::default(),
             pending: None,
             returns_to_list: false,
             text: String::new(),
             error: None,
-            focus,
+            focus: cx.focus_handle(),
             folders: ScrollHandle::new(),
             _enter: enter,
         };
+        this.select(selected, window, cx);
+        if mode == Mode::Create {
+            this.focus.focus(window, cx);
+        } else {
+            this.ask_name(None, window, cx);
+        }
         if mode == Mode::Document {
             this.text = this.source_text(cx);
         }
@@ -340,9 +332,6 @@ impl Dialog {
     fn step(&mut self, down: bool, w: &mut Window, cx: &mut Context<Self>) {
         let first = usize::from(self.makes_new());
         let n = first + self.count();
-        if n == 0 {
-            return;
-        }
         let at = self.selected.map_or(0, |i| i + first);
         let next = if down { (at + 1) % n } else { (at + n - 1) % n };
         self.select(next.checked_sub(first), w, cx);
@@ -503,37 +492,29 @@ impl Dialog {
             .map_err(err)
     }
 
-    fn capture_options(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let o = &self.options;
-        let mut body = div().flex().flex_col().gap(px(6.0)).pt(px(5.0));
-        for (key, checked) in [
-            ("sheet.folders", o.folders),
-            ("sheet.sheets", o.defaults),
-            ("sheet.schema", o.schema),
-            ("sheet.settings", o.settings),
-            ("sheet.collections", o.collections),
-            ("sheet.titles", o.titles),
-        ] {
-            if key == "sheet.collections" && !o.schema {
-                continue;
-            }
-            body = body.child(Checkbox::new(key).checked(checked).label(cx.t(key)).on_click(cx.listener(
-                move |this, v: &bool, _, cx| {
-                    let o = &mut this.options;
-                    match key {
-                        "sheet.folders" => o.folders = *v,
-                        "sheet.sheets" => o.defaults = *v,
-                        "sheet.schema" => o.schema = *v,
-                        "sheet.settings" => o.settings = *v,
-                        "sheet.collections" => o.collections = *v,
-                        _ => o.titles = *v,
-                    }
-                    cx.notify();
-                },
-            )));
-        }
+    fn capture_options(&mut self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let schema = self.options.schema;
+        let mut option = |key: &'static str, field: fn(&mut CaptureOptions) -> &mut bool| {
+            let checked = *field(&mut self.options);
+            Checkbox::new(key).checked(checked).label(cx.t(key)).on_click(cx.listener(move |this, v: &bool, _, cx| {
+                *field(&mut this.options) = *v;
+                cx.notify();
+            }))
+        };
         let c = chrome(cx);
-        body = body.child(widgets::section_label(cx.t("sheet.content"), &c).pt(px(8.0)));
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .pt(px(5.0))
+            .child(option("sheet.folders", |o| &mut o.folders))
+            .child(option("sheet.sheets", |o| &mut o.defaults))
+            .child(option("sheet.schema", |o| &mut o.schema))
+            .child(option("sheet.settings", |o| &mut o.settings))
+            .when(schema, |d| d.child(option("sheet.collections", |o| &mut o.collections)))
+            .child(option("sheet.titles", |o| &mut o.titles))
+            .child(widgets::section_label(cx.t("sheet.content"), &c).pt(px(8.0)));
+        let o = &self.options;
         let p = self.project.read(cx).project();
         let mut list = div()
             .id("template-folders")
@@ -549,10 +530,7 @@ impl Dialog {
             .flex()
             .flex_col()
             .gap(px(6.0));
-        for root in p.roots() {
-            if root == p.manifest().trash {
-                continue;
-            }
+        for root in p.roots_without_trash() {
             for id in p.subtree(&root) {
                 let Some(it) = p.item(&id) else { continue };
                 if !matches!(it.kind, ItemKind::Root | ItemKind::Folder) {
@@ -743,11 +721,11 @@ impl Render for Dialog {
                 .line_height(px(22.0))
                 .text_color(c.danger)
         });
-        let title = cx.t(match self.mode {
+        let title = widgets::command_title(cx.t(match self.mode {
             Mode::Project => "sheet.save_project",
             Mode::Create => "sheet.create",
             Mode::Document => "sheet.save_doc",
-        });
+        }));
         let commit = widgets::button("commit-template")
             .debug_selector(|| "commit-template".into())
             .map(|b| if action == Operation::Delete { b.danger() } else { b.primary() })
@@ -761,8 +739,7 @@ impl Render for Dialog {
             Some(key) => widgets::footer(&c, cx.t(key), true, cancel, commit),
             None => widgets::footer_bar(&c).child(self.operations(cx)).child(cancel).child(commit),
         };
-        let name = title.trim_end_matches('…').to_string();
-        let panel = widgets::dialog("template-dialog", name, widgets::DIALOG_WIDE, &c)
+        let panel = widgets::dialog("template-dialog", title.clone(), widgets::DIALOG_WIDE, &c)
             .key_context(CHOOSER)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ChooserUp, w, cx| this.step(false, w, cx)))

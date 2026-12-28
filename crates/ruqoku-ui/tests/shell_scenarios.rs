@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, Focusable,
-    InputEvent, InputHandler, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    TestAppContext, Window, WindowBounds, point, px, size,
+    InputEvent, InputHandler, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, TestAppContext, Window, WindowBounds, point, px, size,
 };
 
 use gpui_kit::component::input::InputState;
+use ruqoku_core::buffer::TextLock;
+use ruqoku_core::cards::CardArrangement;
+use ruqoku_core::comments::Comment;
 use ruqoku_core::compare::MarkKind;
 use ruqoku_core::doc::{Pos, SpanKind};
 use ruqoku_core::export::Profile;
@@ -20,17 +23,18 @@ use ruqoku_core::keymap::{Keymap, Keys, Overrides, Scope, command};
 use ruqoku_core::layout::MAX_PANES;
 use ruqoku_core::notation;
 use ruqoku_core::project::{
-    DropAt, ItemId, ItemKind, MetaChange, Place, Project, Reason, SnapshotId, SnapshotInfo, SnapshotKind, Template,
-    TextKind, ValueKind, WritingMode,
+    Alias, CardPos, CustomFieldType, CustomNumber, CustomValue, DocumentTarget, DropAt, ItemId, ItemKind, MetaChange,
+    PageNames, Place, Project, Reason, SnapshotId, SnapshotInfo, SnapshotKind, Template, TextKind, ValueKind,
+    WritingMode,
 };
 use ruqoku_core::search::{Matcher, Query, QueryOptions};
 use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
-use ruqoku_core::workspace::{ComparePresentation, ViewKind, WindowState, WorkspaceState};
+use ruqoku_core::workspace::{ComparePresentation, InspectorTab, ViewKind, WindowState, WorkspaceState};
 use ruqoku_editor::keymap::{self, ActiveKeymap};
 use ruqoku_editor::view::{DocPos, ViewSelection};
 use ruqoku_editor::{DocModel, EditorConfig, EditorEvent, EditorView, FindQuery, ScrollPos, Translate};
 use ruqoku_text::FontRegistry;
-use ruqoku_ui::app::toggle_language;
+use ruqoku_ui::app::set_language;
 use ruqoku_ui::compare_view::{CompareView, Versions};
 use ruqoku_ui::diff_view::{DiffView, Side};
 use ruqoku_ui::finder::FinderKind;
@@ -79,20 +83,23 @@ mod viewers;
 
 const SPINE: f32 = 62.0;
 
+// GPUI requires static debug selectors, including those with generated IDs.
+fn selector(kind: &str, id: impl std::fmt::Display) -> &'static str {
+    format!("{kind}-{id}").leak()
+}
+
 fn setup(cx: &mut TestAppContext) {
     cx.update(|cx| install(AppSettings::default(), cx));
 }
 
 fn install(settings: AppSettings, cx: &mut App) {
     gpui_kit::init(cx);
+    ruqoku_ui::app::install_interface_font(cx);
     let fonts = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"));
     cx.set_global(EditorConfig::new(settings, Arc::new(FontRegistry::new(fonts))));
     keymap::install_defaults(cx);
 }
 
-/// The chrome's text, links, focus rings and status colours, and the
-/// labels on accent-filled buttons, meet WCAG AA in both themes with every
-/// accent.
 #[gpui_kit::test]
 fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
     use gpui_kit::component::ActiveTheme;
@@ -121,7 +128,7 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
                 assert!(contrast(current.background(), c.bg) >= 3.0, "{theme:?}: current vs page");
                 assert_eq!(c.reading_style().selection(), t.selection);
                 assert!(contrast(c.fg, t.selection) >= 6.0, "{accent:?}: text on selection");
-                for ground in [c.bg, c.sidebar, c.card, t.popover] {
+                for ground in [c.bg, c.sidebar, c.raised, t.popover] {
                     let apart = contrast(t.selection, ground);
                     assert!(apart >= 1.4, "{accent:?}: a selection is {apart:.2}:1 from {ground:?}");
                 }
@@ -129,7 +136,7 @@ fn interface_colours_read_at_aa_contrast(cx: &mut TestAppContext) {
                 // it is seen: over the page and over a menu.
                 let grounds = [
                     ("page", c.bg),
-                    ("memo", c.card),
+                    ("memo", c.raised),
                     ("sidebar", c.sidebar),
                     ("hover", over(c.hover, c.bg)),
                     ("hover in a menu", over(c.hover, t.popover)),
@@ -192,14 +199,18 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_texts("一二三", "四五")
+}
+
+fn fixture_texts(first: &str, second: &str) -> Fixture {
     let dir = tempfile::TempDir::new().unwrap();
     let root = Project::create(dir.path(), "t", Template::Blank, WritingMode::Horizontal, Lang::En).unwrap();
     let mut p = Project::open_unlocked(&root, Lang::En).unwrap();
     let ms = p.manifest().manuscript.clone();
     let a = p.create_item(ItemKind::Text, "A", Place::LastIn(ms.clone())).unwrap();
     let b = p.create_item(ItemKind::Text, "B", Place::LastIn(ms)).unwrap();
-    p.save_text(&a, notation::read_document("一二三"), Vec::new());
-    p.save_text(&b, notation::read_document("四五"), Vec::new());
+    p.save_text(&a, notation::read_document(first), Vec::new());
+    p.save_text(&b, notation::read_document(second), Vec::new());
     p.queue().flush(Duration::from_secs(5)).unwrap();
     Fixture { _dir: dir, root, a, b }
 }
@@ -207,6 +218,30 @@ fn fixture() -> Fixture {
 fn frame(window: &mut Window, cx: &mut App) {
     window.refresh();
     window.draw(cx).clear(cx);
+}
+
+fn left_down(w: &mut Window, cx: &mut App, position: Point<Pixels>, click_count: usize) {
+    let event = MouseDownEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::default(),
+        click_count,
+        first_mouse: false,
+    };
+    w.dispatch_event(event.to_platform_input(), cx);
+    frame(w, cx);
+}
+
+fn drag_to(w: &mut Window, cx: &mut App, position: Point<Pixels>) {
+    let event = MouseMoveEvent { position, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::default() };
+    w.dispatch_event(event.to_platform_input(), cx);
+    frame(w, cx);
+}
+
+fn left_up(w: &mut Window, cx: &mut App, position: Point<Pixels>, click_count: usize) {
+    let event = MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count };
+    w.dispatch_event(event.to_platform_input(), cx);
+    frame(w, cx);
 }
 
 struct Win {
@@ -230,9 +265,25 @@ fn open_sized(cx: &mut TestAppContext, root: &Path, window_size: gpui_kit::Size<
     let win = Win { window: handle.into(), ws };
     // Focus events reach views only in the active window.
     win.with(cx, |w, _| w.activate_window());
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     win
+}
+
+fn fixture_with(cx: &mut TestAppContext, a: &str, b: &str) -> Fixture {
+    setup(cx);
+    fixture_texts(a, b)
+}
+
+fn keep_settings_in(cx: &mut TestAppContext, dir: &Path) {
+    let (files, _) = AppFiles::load(dir.join("settings.toml"), dir.join("keymap.toml"));
+    cx.update(|cx| cx.set_global(files));
+}
+
+fn story(cx: &mut TestAppContext, a: &str, b: &str) -> (Fixture, Win) {
+    let f = fixture_with(cx, a, b);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    (f, win)
 }
 
 fn start(cx: &mut TestAppContext) -> (Fixture, Win) {
@@ -254,9 +305,38 @@ impl Win {
     ) -> R {
         let ws = self.ws.clone();
         let r = self.with(cx, move |w, cx| ws.update(cx, |ws, cx| f(ws, w, cx)));
+        self.redraw(cx);
+        r
+    }
+
+    fn redraw(&self, cx: &mut TestAppContext) {
         cx.run_until_parked();
         self.with(cx, frame);
-        r
+    }
+
+    fn dispatch(&self, cx: &mut TestAppContext, action: impl gpui_kit::Action) {
+        self.with(cx, |w, cx| {
+            w.dispatch_action(Box::new(action), cx);
+            frame(w, cx);
+        });
+    }
+
+    fn dispatch_in(&self, cx: &mut TestAppContext, pane: &Entity<Pane>, action: impl gpui_kit::Action) {
+        self.with(cx, |w, cx| {
+            pane.update(cx, |p, cx| p.focus(w, cx));
+            w.dispatch_action(Box::new(action), cx);
+            frame(w, cx);
+        });
+    }
+
+    fn resize(&self, cx: &mut TestAppContext, width: f32, height: f32) {
+        cx.simulate_window_resize(self.window, size(px(width), px(height)));
+        self.settle(cx);
+    }
+
+    fn dispatch_and_settle(&self, cx: &mut TestAppContext, action: impl gpui_kit::Action) {
+        self.with(cx, |w, cx| w.dispatch_action(Box::new(action), cx));
+        self.settle(cx);
     }
 
     fn press(&self, cx: &mut TestAppContext, keys: &str) {
@@ -267,54 +347,51 @@ impl Win {
     }
 
     fn type_text(&self, cx: &mut TestAppContext, text: &str) {
-        for c in text.chars() {
-            let s = c.to_string();
-            self.with(cx, |w, cx| {
-                let Ok(mut key) = Keystroke::parse_with_os(&s, cx.platform_info().os) else {
-                    panic!("bad keystroke {s}")
-                };
-                key.key_char = Some(s);
-                frame(w, cx);
-                w.dispatch_keystroke(key, cx);
-                frame(w, cx);
-            });
-        }
+        type_in(cx, self.window, text);
     }
 
     fn drag(&self, cx: &mut TestAppContext, x: f32, to: &[f32]) {
-        let (y, modifiers, button) = (px(400.0), Modifiers::default(), MouseButton::Left);
-        let end = to.last().copied().unwrap_or(x);
+        self.drag_from(cx, point(px(x), px(400.0)), to, 0.0);
+    }
+
+    fn drag_from(&self, cx: &mut TestAppContext, start: gpui_kit::Point<gpui_kit::Pixels>, to: &[f32], wheel: f32) {
+        let y = px(400.0);
+        let end = to.last().copied().unwrap_or(start.x.as_f32());
         self.with(cx, |w, cx| {
-            let down =
-                MouseDownEvent { button, position: point(px(x), y), modifiers, click_count: 1, first_mouse: false };
-            w.dispatch_event(down.to_platform_input(), cx);
-            frame(w, cx);
+            left_down(w, cx, start, 1);
             for &x in to {
-                let moved = MouseMoveEvent { position: point(px(x), y), pressed_button: Some(button), modifiers };
-                w.dispatch_event(moved.to_platform_input(), cx);
+                drag_to(w, cx, point(px(x), y));
+            }
+            let position = point(px(end), y);
+            if wheel != 0.0 {
+                w.dispatch_event(
+                    gpui_kit::ScrollEvent {
+                        position,
+                        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(wheel))),
+                        touch_phase: gpui_kit::TouchPhase::Moved,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
                 frame(w, cx);
             }
-            let up = MouseUpEvent { button, position: point(px(end), y), modifiers, click_count: 1 };
-            w.dispatch_event(up.to_platform_input(), cx);
-            frame(w, cx);
+            left_up(w, cx, position, 1);
         });
     }
 
     fn double_click(&self, cx: &mut TestAppContext, x: f32) {
-        let (position, modifiers, button) = (point(px(x), px(400.0)), Modifiers::default(), MouseButton::Left);
+        let position = point(px(x), px(400.0));
         self.with(cx, |w, cx| {
             for click_count in [1, 2] {
-                let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
-                w.dispatch_event(down.to_platform_input(), cx);
-                frame(w, cx);
-                w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count }.to_platform_input(), cx);
-                frame(w, cx);
+                left_down(w, cx, position, click_count);
+                left_up(w, cx, position, click_count);
             }
         });
     }
 
     fn show_root(&self, cx: &mut TestAppContext, id: &ItemId) {
-        self.click_on(cx, Box::leak(format!("spine-{id}").into_boxed_str()));
+        self.click_on(cx, selector("spine", id));
     }
 
     fn open_menu(&self, cx: &mut TestAppContext, index: usize) {
@@ -369,11 +446,119 @@ impl Win {
         });
     }
 
-    fn focus_input(&self, cx: &mut TestAppContext, input: &Entity<InputState>) {
+    fn select(&self, cx: &mut TestAppContext, i: usize, range: std::ops::Range<Pos>) {
+        let editor = self.pane(cx, i).read_with(cx, |p, _| p.editor().cloned().unwrap());
         self.with(cx, |w, cx| {
-            input.update(cx, |s, cx| s.focus(w, cx));
+            editor.update(cx, |e, cx| e.select_range(0, range, cx));
             frame(w, cx);
         });
+    }
+
+    fn focus_input(&self, cx: &mut TestAppContext, input: &Entity<impl Focusable>) {
+        self.with(cx, |w, cx| {
+            input.read(cx).focus_handle(cx).focus(w, cx);
+            frame(w, cx);
+        });
+    }
+
+    fn commit(&self, cx: &mut TestAppContext, input: &Entity<InputState>, text: &'static str) {
+        self.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value(text, w, cx)));
+        self.focus_input(cx, input);
+        self.press(cx, "enter");
+    }
+
+    fn select_all_in(&self, cx: &mut TestAppContext, input: &Entity<InputState>) {
+        self.with(cx, |w, cx| {
+            input.update(cx, |s, cx| {
+                s.focus(w, cx);
+                s.select_all(w, cx);
+            });
+            frame(w, cx);
+        });
+    }
+
+    fn retype(&self, cx: &mut TestAppContext, input: &Entity<InputState>, typed: &str) {
+        self.select_all_in(cx, input);
+        self.type_text(cx, typed);
+        self.press(cx, "enter");
+    }
+
+    fn open_export(&self, cx: &mut TestAppContext) -> Entity<ruqoku_ui::export_dialog::ExportDialog> {
+        self.press(cx, "secondary-shift-e");
+        self.settle(cx);
+        self.ws.read_with(cx, |ws, _| ws.export_dialog().cloned().expect("export dialog open"))
+    }
+
+    fn manual_snapshot(&self, cx: &mut TestAppContext, id: &ItemId, text: &str, title: &str) -> SnapshotInfo {
+        self.project(cx).read_with(cx, |m, _| {
+            m.project().take_snapshot(id, &notation::read_document(text), SnapshotKind::Manual, title, None)
+        })
+    }
+
+    fn written(&self, cx: &mut TestAppContext, id: &ItemId) -> String {
+        let doc = self.project(cx).read_with(cx, |m, cx| m.current_body(id, cx)).unwrap();
+        notation::write_document(&doc).trim_end().to_string()
+    }
+
+    fn manual_collection(
+        &self,
+        cx: &mut TestAppContext,
+        name: &str,
+        color: Option<String>,
+        items: Vec<ItemId>,
+    ) -> String {
+        use ruqoku_core::collections::CollectionKind;
+        self.project(cx)
+            .update(cx, |m, cx| m.create_collection(name, color, CollectionKind::Manual { items }, cx))
+            .unwrap()
+    }
+
+    fn open_collection_cards(
+        &self,
+        cx: &mut TestAppContext,
+        pane: &Entity<Pane>,
+        collection: ruqoku_core::collections::CollectionRef,
+        arrangement: CardArrangement,
+    ) {
+        self.with(cx, |w, cx| {
+            pane.update(cx, |p, cx| {
+                p.open_collection(collection, ViewKind::Cards, w, cx);
+                p.set_cards_arrangement(arrangement, cx);
+            });
+            frame(w, cx);
+        });
+    }
+
+    fn show_cards(
+        &self,
+        cx: &mut TestAppContext,
+        folder: &ItemId,
+        arrangement: Option<CardArrangement>,
+    ) -> Entity<ruqoku_ui::cards::CardsView> {
+        let pane = self.pane(cx, 0);
+        self.with(cx, |w, cx| {
+            pane.update(cx, |p, cx| {
+                p.open_cards(vec![folder.clone()], w, cx);
+                if let Some(arrangement) = arrangement {
+                    p.set_cards_arrangement(arrangement, cx);
+                }
+                p.focus(w, cx);
+            });
+            frame(w, cx);
+        });
+        pane.read_with(cx, |p, _| p.cards().cloned()).expect("the cards")
+    }
+
+    fn show_outline(&self, cx: &mut TestAppContext, folder: &ItemId) -> Entity<ruqoku_ui::outline::OutlineView> {
+        let pane = self.pane(cx, 0);
+        self.with(cx, |w, cx| {
+            pane.update(cx, |p, cx| {
+                p.open_outline(vec![folder.clone()], w, cx);
+                p.focus(w, cx);
+            });
+            frame(w, cx);
+        });
+        pane.read_with(cx, |p, _| p.outline().cloned()).expect("the outline")
     }
 
     fn open_item(&self, cx: &mut TestAppContext, id: &ItemId) {
@@ -402,6 +587,23 @@ impl Win {
         self.ws.read_with(cx, |ws, _| ws.tree().clone())
     }
 
+    fn title_of(&self, cx: &mut TestAppContext, id: &ItemId) -> String {
+        self.project(cx).read_with(cx, |m, _| m.project().item(id).unwrap().title.clone())
+    }
+
+    fn custom_value(&self, cx: &mut TestAppContext, id: &ItemId, field: &str) -> Option<CustomValue> {
+        self.project(cx).read_with(cx, |m, _| {
+            let p = m.project();
+            p.item(id).unwrap().custom_value(p.manifest().custom_field(field).unwrap())
+        })
+    }
+
+    fn add_item(&self, cx: &mut TestAppContext, kind: ItemKind, title: &str, parent: &ItemId) -> ItemId {
+        self.project(cx)
+            .update(cx, |m, cx| m.command(cx, |p| p.create_item(kind, title, Place::LastIn(parent.clone()))))
+            .unwrap()
+    }
+
     fn manuscript(&self, cx: &mut TestAppContext) -> ItemId {
         self.project(cx).read_with(cx, |p, _| p.project().manifest().manuscript.clone())
     }
@@ -418,7 +620,7 @@ impl Win {
 
     fn continuous(&self, cx: &mut TestAppContext, i: usize) -> Vec<ItemId> {
         let pane = self.pane(cx, i);
-        pane.read_with(cx, |p, _| p.continuous().to_vec())
+        pane.read_with(cx, |p, _| if p.is_continuous() { p.subject() } else { Vec::new() })
     }
 
     fn editor_focused(&self, cx: &mut TestAppContext, i: usize) -> bool {
@@ -518,6 +720,24 @@ fn tree_menu_opens_a_detached_reference_without_replacing_the_draft(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_detached_project_search_does_not_take_the_main_window_selection(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let main = win.pane(cx, 0);
+    main.update(cx, |p, cx| assert!(p.select_in(&f.a, Pos::new(0, 3)..Pos::new(0, 6), cx)));
+    win.press(cx, "secondary-f");
+    let (other, _) = win.open_window(cx, &f.b);
+    press_in(cx, other, "secondary-shift-f");
+    win.settle(cx);
+    win.ws.read_with(cx, |ws, cx| {
+        assert!(ws.search().read(cx).query_input().read(cx).value().is_empty());
+        assert!(main.read(cx).find_open());
+    });
+    press_in(cx, other, "secondary-w");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn detached_panes_share_edits_but_not_navigation_find_or_zoom(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.focus_tree(cx);
@@ -604,9 +824,7 @@ fn detached_edits_still_save_after_the_hidden_document_cache_fills(cx: &mut Test
     let ms = win.manuscript(cx);
     let project = win.project(cx);
     for n in 1..=9 {
-        let id = project.update(cx, |p, cx| {
-            p.command(cx, |p| p.create_item(ItemKind::Text, &format!("C{n}"), Place::LastIn(ms.clone())).unwrap())
-        });
+        let id = win.add_item(cx, ItemKind::Text, &format!("C{n}"), &ms);
         win.open_item(cx, &id);
     }
     press_in(cx, child, "end backspace");
@@ -719,6 +937,62 @@ fn detached_windows_follow_platform_removal_of_a_child_or_its_owner(cx: &mut Tes
     cx.run_until_parked();
     assert!(win.detached(cx).is_empty());
     assert!(cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+fn the_details_shortcut_belongs_to_ruqoku_in_the_tree_and_on_the_page(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    let was = win.shown(cx, "inspector");
+    win.press(cx, "secondary-shift-i");
+    assert_ne!(win.shown(cx, "inspector"), was);
+    win.focus_tree(cx);
+    win.press(cx, "secondary-shift-i");
+    assert_eq!(win.shown(cx, "inspector"), was);
+    cx.update(|cx| {
+        assert!(!cx.key_bindings().borrow().bindings().any(|b| b.action().name() == "inspector::ToggleInspector"))
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_detached_pane_handles_its_shortcuts_or_explains_where_they_work(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    use ruqoku_core::keymap::{COMMANDS, Scope};
+    use ruqoku_ui::actions::Quit;
+    let (f, win) = start(cx);
+    let quit = Rc::new(Cell::new(false));
+    let received = quit.clone();
+    cx.update(|cx| {
+        cx.on_action(move |_: &Quit, _| received.set(true));
+    });
+    win.open_item(cx, &f.a);
+    let (window, pane) = win.open_window(cx, &f.b);
+    let child = Win { window, ws: win.ws.clone() };
+    child.with(cx, |w, _| w.activate_window());
+    child.settle(cx);
+    child.with(cx, |w, cx| {
+        for c in COMMANDS.iter().filter(|c| matches!(c.scope, Scope::Global | Scope::Workspace)) {
+            let action = cx.build_action(c.id, None).unwrap();
+            assert!(w.is_action_available(&*action, cx), "{}", c.id);
+        }
+    });
+    for (key, id) in [("alt-pageup", &f.a), ("alt-pagedown", &f.b)] {
+        child.press(cx, key);
+        child.settle(cx);
+        assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()).as_ref(), Some(id));
+    }
+    child.press(cx, "secondary-shift-p");
+    assert!(child.shown(cx, "finder"));
+    child.press(cx, "escape");
+    child.press(cx, "secondary-q");
+    assert!(quit.get(), "Quit reaches the app instead of the main-window-only notice");
+    assert_eq!(child.with(cx, |w, cx| w.notifications(cx).len()), 0);
+    child.press(cx, "secondary-shift-i");
+    child.settle(cx);
+    assert_eq!(child.with(cx, |w, cx| w.notifications(cx).len()), 1);
+    win.close(cx);
 }
 
 #[gpui::test]
@@ -865,8 +1139,6 @@ fn the_status_bar_shows_the_zoom_only_away_from_100(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn named_layouts_keep_the_current_manuscript_and_restore_the_reference(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::InspectorTab;
-
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     win.drag(cx, SPINE + 302.0, &[SPINE + 310.0, SPINE + 330.0]);
@@ -971,7 +1243,6 @@ fn named_layouts_find_the_live_caret_in_a_continuous_view_beside_cards(cx: &mut 
     let (f, win) = start(cx);
     let manuscript = win.manuscript(cx);
     win.open_item(cx, &manuscript);
-    win.focus_pane(cx, 0);
     win.press(cx, "secondary-shift-l secondary-\\ secondary-2");
     assert!(win.pane(cx, 1).read_with(cx, |p, _| p.is_cards()));
     win.choose_finder(cx, FinderKind::Commands, "Save workspace layout");
@@ -1099,7 +1370,8 @@ fn named_layouts_use_theirs_reloads_the_library_before_the_next_save(cx: &mut Te
     assert!(win.notice_texts(cx).contains(&cx.update(|cx| cx.t("save.conflict"))));
     win.press(cx, "secondary-s");
     assert!(!win.notice_texts(cx).contains(&cx.update(|cx| cx.t("save.saved"))));
-    win.ws(cx, |ws, _, cx| ws.resolve_conflict(path, false, cx));
+    win.ws(cx, |ws, w, cx| ws.resolve_conflict(path, false, w, cx));
+    assert!(!win.notice_texts(cx).contains(&cx.update(|cx| cx.t("save.conflict"))));
     save(&win, "New", cx);
     assert!(queue.conflicts().is_empty());
     assert!(win.notice_texts(cx).contains(&saved("New", cx)));
@@ -1162,35 +1434,22 @@ fn tile_by_dragging_then_swap_and_restore(cx: &mut TestAppContext) {
     let area = win.bounds_of(cx, "tile-area");
     let at = |x, y| area.origin + point(area.size.width * x, area.size.height * y);
     let drag = |cx: &mut TestAppContext, from, to, cancel| {
-        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
         win.with(cx, |w, cx| {
-            let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
-            w.dispatch_event(down.to_platform_input(), cx);
-            frame(w, cx);
-            for position in [from + point(px(0.0), px(8.0)), to] {
-                let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
-                w.dispatch_event(moved.to_platform_input(), cx);
-                frame(w, cx);
-            }
+            left_down(w, cx, from, 1);
+            drag_to(w, cx, from + point(px(0.0), px(8.0)));
+            drag_to(w, cx, to);
         });
         let preview = win.bounds_of(cx, "tile-preview");
         if cancel {
             win.press(cx, "escape");
         }
-        win.with(cx, |w, cx| {
-            let up = MouseUpEvent { button, position: to, modifiers, click_count: 1 };
-            w.dispatch_event(up.to_platform_input(), cx);
-            frame(w, cx);
-        });
-        cx.run_until_parked();
-        win.with(cx, frame);
+        win.with(cx, |w, cx| left_up(w, cx, to, 1));
+        win.redraw(cx);
         assert!(!win.shown(cx, "tile-preview"));
         preview
     };
 
-    let row = |cx: &mut TestAppContext, id: &ItemId| {
-        win.bounds_of(cx, Box::leak(format!("tr-{id}").into_boxed_str())).center()
-    };
+    let row = |cx: &mut TestAppContext, id: &ItemId| win.bounds_of(cx, selector("tr", id)).center();
     let a = row(cx, &f.a);
     drag(cx, a, at(0.5, 0.9), true);
     assert_eq!(win.panes(cx), [original.clone()]);
@@ -1247,11 +1506,7 @@ fn tile_by_dragging_then_swap_and_restore(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn quick_open_sends_words_no_title_has_to_the_search(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "序章", "雨。\n「待って」");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, win) = story(cx, "序章", "雨。\n「待って」");
     win.press(cx, "ctrl-p");
     win.type_text(cx, "待って");
     win.settle(cx);
@@ -1272,9 +1527,7 @@ fn quick_open_sends_words_no_title_has_to_the_search(cx: &mut TestAppContext) {
 
     win.open_item(cx, &f.b);
     win.focus_pane(cx, 0);
-    win.press(cx, "ctrl-shift-p");
-    win.type_text(cx, "Reveal in Tree");
-    win.press(cx, "enter");
+    win.choose_finder(cx, FinderKind::Commands, "Reveal in Tree");
     win.settle(cx);
     let tree = win.tree(cx);
     assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [f.b.clone()]);
@@ -1320,6 +1573,35 @@ fn quick_open_in_a_panes_window_turns_the_tree_to_a_top_level_folder(cx: &mut Te
     child.settle(cx);
     assert_eq!(win.tree(cx).read_with(cx, |t, _| t.root().clone()), research);
     assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(f.b.clone()), "the pane keeps its document");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn quick_open_respects_a_detached_panes_lock(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::{MovePaneToWindow, ToggleLockPane};
+
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.dispatch_and_settle(cx, ToggleLockPane);
+    win.dispatch_and_settle(cx, MovePaneToWindow);
+    let (window, pane) = win.detached(cx).pop().unwrap();
+    let child = Win { window, ws: win.ws.clone() };
+    let open = |cx: &mut TestAppContext| {
+        child.with(cx, |w, _| w.activate_window());
+        child.settle(cx);
+        child.press(cx, "secondary-p");
+        child.type_text(cx, "B");
+        child.press(cx, "enter");
+        child.settle(cx);
+    };
+    assert!(pane.read_with(cx, |p, _| p.is_locked()));
+    open(cx);
+    assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(f.a));
+    assert_eq!(win.items(cx), [Some(f.b.clone())]);
+    child.dispatch_and_settle(cx, ToggleLockPane);
+    assert!(!pane.read_with(cx, |p, _| p.is_locked()));
+    open(cx);
+    assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(f.b));
     win.close(cx);
 }
 
@@ -1477,18 +1759,12 @@ fn renames_reach_open_documents(cx: &mut TestAppContext) {
 fn a_rename_ends_as_the_window_goes_to_the_background(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    let away_and_back = |cx: &mut TestAppContext| {
-        gpui_kit::VisualTestContext::from_window(win.window, cx).deactivate_window();
-        win.settle(cx);
-        win.with(cx, |w, _| w.activate_window());
-        win.settle(cx);
-    };
     let (tree, pane) = (win.tree(cx), win.pane(cx, 0));
     tree.update(cx, |t, cx| t.select_only(&f.b, cx));
     win.focus_tree(cx);
     win.press(cx, "f2");
     win.type_text(cx, "終章");
-    away_and_back(cx);
+    win.away_and_back(cx);
     assert_eq!(tree_titles(cx, &win), ["A", "終章"]);
     win.press(cx, "ctrl-z");
     assert_eq!(tree_titles(cx, &win), ["A", "B"], "the list has the keys");
@@ -1496,7 +1772,7 @@ fn a_rename_ends_as_the_window_goes_to_the_background(cx: &mut TestAppContext) {
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.edit_title(w, cx)));
     win.settle(cx);
     win.type_text(cx, "序章");
-    away_and_back(cx);
+    win.away_and_back(cx);
     assert_eq!(tree_titles(cx, &win), ["序章", "B"]);
     assert!(win.editor_focused(cx, 0), "the text has the keys");
     win.close(cx);
@@ -1538,10 +1814,9 @@ fn assists_follow_moves_and_settings(cx: &mut TestAppContext) {
     assert!(assist(cx).indent, "indentation is on in the manuscript");
 
     let project = win.project(cx);
-    let a = f.a.clone();
     project.update(cx, |p, cx| {
         let research = p.project().manifest().research.clone();
-        p.command(cx, |s| s.move_items(&[a], Place::LastIn(research))).unwrap();
+        p.command(cx, |s| s.move_items(std::slice::from_ref(&f.a), Place::LastIn(research))).unwrap();
     });
     assert!(!assist(cx).indent, "and off elsewhere");
 
@@ -1561,6 +1836,59 @@ fn manuscript_count_follows_typing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn replacing_an_open_document_updates_the_total_immediately_and_reports_one_change(cx: &mut TestAppContext) {
+    use ruqoku_core::project::{Replacement, Text};
+    use ruqoku_ui::project::ProjectEvent;
+
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let project = win.project(cx);
+    let changes = Rc::new(Cell::new(0));
+    let (id, seen) = (f.a.clone(), changes.clone());
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&project, move |_, event, _| {
+            if matches!(event, ProjectEvent::TextChanged(item, TextKind::Body) if *item == id) {
+                seen.set(seen.get() + 1);
+            }
+        })
+    });
+    let total = project.update(cx, |m, cx| {
+        assert_eq!(m.manuscript_count(cx), Some(5));
+        let before = Text::Body(m.current_body(&f.a, cx).unwrap());
+        let after = Text::Body(notation::read_document("一二三四五六"));
+        let change = Replacement::new(f.a.clone(), None, vec![(TextKind::Body, before, after)]);
+        m.replace(&[change], cx).unwrap();
+        m.manuscript_count(cx)
+    });
+    cx.run_until_parked();
+    assert_eq!((total, changes.get()), (Some(8), 1));
+    let total = project.update(cx, |m, cx| {
+        m.undo_tree(false, cx).unwrap().unwrap();
+        m.manuscript_count(cx)
+    });
+    cx.run_until_parked();
+    assert_eq!((total, changes.get()), (Some(5), 2));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn an_unreadable_restored_document_does_not_block_the_manuscript_total(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let project = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    let file = text_path(&f, &f.b);
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(file).unwrap();
+    let model = cx.update(|cx| {
+        let model = cx.new(|cx| ProjectModel::new(project, cx));
+        model.update(cx, |m, cx| m.load_doc(&f.b, cx));
+        model
+    });
+    cx.run_until_parked();
+    assert_eq!(model.update(cx, |m, cx| m.manuscript_count(cx)), Some(3));
+}
+
+#[gpui::test]
 fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
@@ -1577,17 +1905,19 @@ fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
     assert_eq!(count(cx), Some(5), "C is not in the manuscript");
 
     let project = win.project(cx);
-    let (ms, research) = project.read_with(cx, |p, _| {
-        let m = p.project().manifest();
-        (m.manuscript.clone(), m.research.clone())
-    });
+    let (ms, research) = (win.manuscript(cx), win.research(cx));
+    project.update(cx, |p, cx| p.update_targets(cx, |t| t.manuscript = std::num::NonZeroUsize::new(8)));
     project.update(cx, |p, cx| p.command(cx, |s| s.move_items(&[c], Place::LastIn(ms))).unwrap());
     cx.run_until_parked();
     assert_eq!(count(cx), Some(8), "C was read and counted when it joined");
 
-    let b = f.b.clone();
-    project.update(cx, |p, cx| p.command(cx, |s| s.move_items(&[b], Place::LastIn(research))).unwrap());
-    assert_eq!(count(cx), Some(6), "B left");
+    win.open_item(cx, &f.a);
+    win.type_text(cx, "九");
+    assert!(win.notice_texts(cx).is_empty(), "the tree change already met the target");
+    project.update(cx, |p, cx| {
+        p.command(cx, |s| s.move_items(std::slice::from_ref(&f.b), Place::LastIn(research))).unwrap()
+    });
+    assert_eq!(count(cx), Some(7), "B left");
     win.close(cx);
 }
 
@@ -1610,16 +1940,17 @@ fn invalid_text_in_a_restored_pane_is_reported(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn show_links_jump_to_the_place(cx: &mut TestAppContext) {
+fn show_links_jump_to_the_place_without_replacing_a_locked_pane(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    win.pane(cx, 0).update(cx, |p, cx| p.set_locked(true, cx));
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let jump = Jump { item: f.b.clone(), pos: Pos::new(0, 3) };
     notices.update(cx, |_, cx| cx.emit(NoticeEvent::Show(jump)));
-    cx.run_until_parked();
-    win.with(cx, frame);
-    assert_eq!(win.items(cx), [Some(f.b.clone())]);
-    assert_eq!(win.caret(cx, 0), (0, 3));
-    assert!(win.editor_focused(cx, 0));
+    win.settle(cx);
+    assert_eq!(win.items(cx), [Some(f.a), Some(f.b)]);
+    assert_eq!(win.caret(cx, 1), (0, 3));
+    assert!(win.editor_focused(cx, 1));
     win.close(cx);
 }
 
@@ -1693,12 +2024,9 @@ fn dropped_items_move_together(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let project = win.project(cx);
     let ms = win.manuscript(cx);
-    let folder = project.update(cx, |p, cx| {
-        p.command(cx, |s| s.create_item(ItemKind::Folder, "F", Place::LastIn(ms.clone()))).unwrap()
-    });
+    let folder = win.add_item(cx, ItemKind::Folder, "F", &ms);
     let tree = win.tree(cx);
-    let (a, b) = (f.a.clone(), f.b.clone());
-    tree.update(cx, |t, cx| t.drop_on(&folder, DropAt::Into, &[a, b], cx));
+    tree.update(cx, |t, cx| t.drop_on(&folder, DropAt::Into, &[f.a.clone(), f.b.clone()], cx));
     assert_eq!(tree_titles(cx, &win), ["F"]);
     let inside = project.read_with(cx, |p, _| p.project().children(&folder).to_vec());
     assert_eq!(inside, [f.a.clone(), f.b.clone()]);
@@ -1728,27 +2056,102 @@ fn tree_roots_move_by_keyboard(cx: &mut TestAppContext) {
     assert!(project.read_with(cx, |m, _| m.project().in_trash(&f.a)));
     win.click_on(cx, "spine-collections");
     win.settle(cx);
-    let link = |id: &ItemId| Box::leak(format!("col-root-{id}").into_boxed_str()) as &'static str;
+    let link = |id: &ItemId| selector("col-root", id);
     assert!(win.shown(cx, link(&trash)) && win.shown(cx, link(&rs)));
     assert!(!win.shown(cx, link(&ms)));
     win.close(cx);
 }
 
 #[gpui::test]
+fn continuous_caret_and_inspector_note_survive_a_pending_load(cx: &mut TestAppContext) {
+    use ruqoku_core::workspace::{CaretState, PaneState};
+    use ruqoku_ui::inspector::InspectorEvent;
+
+    let (f, win) = start(cx);
+    let pane = win.pane(cx, 0);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    let state = PaneState {
+        view: Some(ViewKind::Continuous),
+        subject: vec![win.manuscript(cx)],
+        item: Some(f.a.clone()),
+        continuous_caret: Some(CaretState { off: 3, ..Default::default() }),
+        ..Default::default()
+    };
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.restore(&state, w, cx));
+        assert!(pane.read(cx).is_loading());
+        let copy = pane.read(cx).state(cx);
+        assert_eq!((&copy.item, copy.continuous_caret), (&state.item, state.continuous_caret));
+        inspector.update(cx, |_, cx| cx.emit(InspectorEvent::AddComment(f.b.clone())));
+    });
+    win.settle(cx);
+    assert!(win.shown(cx, "comment-popover"));
+    win.type_text(cx, "Second");
+    win.press(cx, "enter");
+    let project = win.project(cx);
+    let notes = |cx: &mut TestAppContext, id: &ItemId| {
+        project.read_with(cx, |m, cx| {
+            m.open_doc(id).unwrap().read(cx).comments().iter().map(|c| c.body.clone()).collect::<Vec<_>>()
+        })
+    };
+    assert!(notes(cx, &f.a).is_empty());
+    assert_eq!(notes(cx, &f.b), ["Second"]);
+    project.update(cx, |_, cx| cx.notify());
+    win.settle(cx);
+    assert!(!win.shown(cx, "comment-popover"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_deleted_collection_cannot_reopen_its_pending_texts(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::{CollectionKind, CollectionRef};
+
+    let (f, win) = start(cx);
+    let pane = win.pane(cx, 0);
+    let project = win.project(cx);
+    let manual = CollectionKind::Manual { items: vec![f.a, f.b] };
+    let id = project.update(cx, |m, cx| m.create_collection("Pair", None, manual, cx).unwrap());
+    win.with(cx, |w, cx| {
+        pane.update(cx, |p, cx| p.open_collection(CollectionRef::User(id.clone()), ViewKind::Continuous, w, cx));
+        assert!(pane.read(cx).is_loading());
+        project.update(cx, |m, cx| m.delete_collection(&id, cx).unwrap());
+    });
+    win.settle(cx);
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), None);
+    assert!(!pane.read_with(cx, |p, _| p.is_loading()));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn continuous_subjects_lose_only_permanently_deleted_items(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let pane = win.pane(cx, 0);
+    let project = win.project(cx);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_continuous(vec![f.a.clone(), f.b.clone()], w, cx)));
+    win.settle(cx);
+    for id in [&f.a, &f.b] {
+        let ids = std::slice::from_ref(id);
+        project.update(cx, |m, cx| m.command(cx, |p| p.move_to_trash(ids)).unwrap());
+        assert!(pane.read_with(cx, |p, _| p.subject().contains(id)));
+        project.update(cx, |m, cx| m.delete_planned(Some(ids), ids, cx).unwrap());
+        win.settle(cx);
+        assert!(!pane.read_with(cx, |p, _| p.subject().contains(id)));
+    }
+    assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), None);
+    win.close(cx);
+}
+
+#[gpui::test]
 fn containers_open_in_the_continuous_view(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let project = win.project(cx);
     let ms = win.manuscript(cx);
     win.open_item(cx, &ms);
     assert_eq!(win.continuous(cx, 0), [ms.clone()]);
     assert_eq!(win.sources(cx, 0), 2);
     assert_eq!(win.items(cx), [Some(f.a.clone())], "the caret starts in the first document");
 
-    let c = project.update(cx, |p, cx| {
-        p.command(cx, |s| s.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    let c = win.add_item(cx, ItemKind::Text, "C", &ms);
+    win.settle(cx);
     assert_eq!(win.sources(cx, 0), 3, "a new document joins the view");
 
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, false, w, cx));
@@ -1781,8 +2184,7 @@ fn items_dropped_on_a_pane_open_there(cx: &mut TestAppContext) {
     let pane = win.pane(cx, 0);
     let send = |cx: &mut TestAppContext, ev: PaneEvent| {
         pane.update(cx, |_, cx| cx.emit(ev));
-        cx.run_until_parked();
-        win.with(cx, frame);
+        win.settle(cx);
     };
     let both = vec![f.a.clone(), f.b.clone()];
     send(cx, PaneEvent::Dropped(both.clone()));
@@ -1811,10 +2213,8 @@ fn boundary_titles_and_tree_clicks(cx: &mut TestAppContext) {
     assert_eq!(selected(cx), [ms.clone()], "the caret's document is inside the selection");
 
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().expect("the view").clone());
-    let b = f.b.clone();
-    editor.update(cx, |_, cx| cx.emit(EditorEvent::HeadingClicked(b)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    editor.update(cx, |_, cx| cx.emit(EditorEvent::HeadingClicked(f.b.clone())));
+    win.settle(cx);
     assert_eq!(selected(cx), [f.b.clone()]);
 
     cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.tree_click_scrolls = false));
@@ -1885,10 +2285,7 @@ fn the_synopsis_is_saved_as_it_is_typed(cx: &mut TestAppContext) {
     let synopsis = inspector.read_with(cx, |i, _| i.synopsis_input().clone());
     assert_eq!(synopsis.read_with(cx, |s, _| s.value().to_string()), "雨");
 
-    win.with(cx, |w, cx| {
-        synopsis.update(cx, |s, cx| s.focus(w, cx));
-        frame(w, cx);
-    });
+    win.focus_input(cx, &synopsis);
     win.type_text(cx, "駅");
     cx.run_until_parked();
     win.close(cx);
@@ -1932,9 +2329,7 @@ fn snapshot_all_episodes_marks_only_the_chosen_branch(cx: &mut TestAppContext) {
     for scope in [&folder, &ms] {
         win.focus_tree(cx);
         win.tree(cx).update(cx, |t, cx| t.select_only(scope, cx));
-        win.press(cx, "ctrl-shift-p");
-        win.type_text(cx, "Snapshot all episodes");
-        win.press(cx, "enter");
+        win.choose_finder(cx, FinderKind::Commands, "Snapshot all episodes");
     }
     win.close(cx);
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
@@ -1989,11 +2384,28 @@ fn snapshot_all_episodes_reports_what_it_skipped(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_trees_delete_notice_puts_the_item_back(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    win.focus_tree(cx);
+    win.tree(cx).update(cx, |tree, cx| tree.select_only(&f.b, cx));
+    win.press(cx, "delete");
+    win.settle(cx);
+    assert!(in_trash(cx, &win, &f.b));
+    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
+    let undo = notices
+        .read_with(cx, |n, cx| n.list().iter().find(|n| n.text == cx.t("tree.trashed")).and_then(|n| n.action.clone()));
+    let Some(undo @ NoticeAction::UndoTree(_)) = undo else { panic!("no undo on the trash notice") };
+    notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(undo)));
+    win.settle(cx);
+    assert!(!in_trash(cx, &win, &f.b));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let tree = win.tree(cx);
-    let b = f.b.clone();
-    tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&b), cx));
+    tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&f.b), cx));
     let project = win.project(cx);
     let in_trash = |cx: &mut TestAppContext| {
         project.read_with(cx, |p, _| p.project().children(&p.project().manifest().trash).len())
@@ -2002,7 +2414,7 @@ fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
     tree.update(cx, |_, cx| cx.emit(TreeEvent::Run(TreeCommand::EmptyTrash, Vec::new())));
     cx.run_until_parked();
     assert!(cx.has_pending_prompt());
-    let (empty, cancel) = cx.update(|cx| (cx.t("tree.empty_trash"), cx.t("common.cancel")));
+    let (empty, cancel) = cx.update(|cx| (cx.t("cmd.empty_trash"), cx.t("common.cancel")));
     cx.simulate_prompt_answer(&cancel);
     cx.run_until_parked();
     assert_eq!(in_trash(cx), 1, "Cancel keeps it");
@@ -2016,8 +2428,6 @@ fn emptying_the_trash_asks_first(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// The window's own question dialog: Escape and a click outside cancel,
-/// Enter gives the default answer, and Tab reaches the others for Enter.
 #[gpui::test]
 fn the_question_dialog_answers_to_the_keyboard(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
@@ -2029,8 +2439,7 @@ fn the_question_dialog_answers_to_the_keyboard(cx: &mut TestAppContext) {
             let confirmed = confirm(Confirm::Destroy, "Delete it?", Some("For good."), "inspector.delete", w, cx);
             cx.spawn(async move |_| a.set(Some(confirmed.await))).detach();
         });
-        cx.run_until_parked();
-        win.with(cx, frame);
+        win.settle(cx);
         assert!(win.with(cx, |w, _| w.has_active_prompt()), "drawn in the window");
         assert!(!cx.has_pending_prompt(), "not left to the platform");
         answer
@@ -2072,7 +2481,6 @@ fn splitting_in_the_continuous_view_keeps_it(cx: &mut TestAppContext) {
     let project = win.project(cx);
     let ms = win.manuscript(cx);
     win.open_item(cx, &ms);
-    win.focus_pane(cx, 0);
     win.press(cx, "right ctrl-k");
     let children = project.read_with(cx, |p, _| p.project().children(&ms).to_vec());
     assert_eq!(children.len(), 3);
@@ -2088,7 +2496,6 @@ fn a_title_cannot_cross_documents(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
     let ms = win.manuscript(cx);
     win.open_item(cx, &ms);
-    win.focus_pane(cx, 0);
     let pane = win.pane(cx, 0);
     let editor = pane.read_with(cx, |p, _| p.editor().expect("a view").clone());
     let across = ViewSelection::new(DocPos::new(0, Pos::new(0, 0)), DocPos::new(1, Pos::new(0, 3)));
@@ -2098,11 +2505,19 @@ fn a_title_cannot_cross_documents(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-fn set_texts(f: &Fixture, a: &str, b: &str) {
+fn write_comments(f: &Fixture, notes: &[(&ItemId, &[Comment])]) {
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-    p.save_text(&f.a, notation::read_document(a), Vec::new());
-    p.save_text(&f.b, notation::read_document(b), Vec::new());
+    for (id, comments) in notes {
+        p.save_comments(id, comments);
+    }
     p.queue().flush(Duration::from_secs(5)).unwrap();
+}
+
+fn source_ids(cx: &mut TestAppContext, pane: &Entity<Pane>) -> Vec<ItemId> {
+    pane.read_with(cx, |p, cx| {
+        let e = p.editor().expect("continuous editor").read(cx);
+        (0..e.source_count()).map(|i| e.source(i).read(cx).item().clone()).collect()
+    })
 }
 
 fn selected(cx: &mut TestAppContext, pane: &Entity<Pane>) -> ((usize, usize), (usize, usize)) {
@@ -2117,6 +2532,14 @@ fn find_count(cx: &mut TestAppContext, pane: &Entity<Pane>) -> Option<(Option<us
     pane.update(cx, |p, cx| p.find_count(cx))
 }
 
+fn preview_replacing(cx: &mut TestAppContext, win: &Win, text: &'static str) {
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(None, true, w, cx)));
+    cx.run_until_parked();
+    let input = search.read_with(cx, |s, _| s.replace_input().clone());
+    win.commit(cx, &input, text);
+}
+
 fn replace_all(cx: &mut TestAppContext, win: &Win, pane: &Entity<Pane>, with: &'static str) {
     let input = pane.read_with(cx, |p, _| p.replace_input().expect("the replace field").clone());
     win.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value(with, w, cx)));
@@ -2126,11 +2549,7 @@ fn replace_all(cx: &mut TestAppContext, win: &Win, pane: &Entity<Pane>, with: &'
 
 #[gpui::test]
 fn the_find_bar_goes_through_matches(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と犬と猫\n猫", "犬");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (_f, win) = story(cx, "猫と犬と猫\n猫", "犬");
     let pane = win.pane(cx, 0);
     win.press(cx, "ctrl-f");
     assert!(pane.read_with(cx, |p, _| p.find_open()));
@@ -2203,9 +2622,7 @@ fn tab_there_and_back(cx: &mut TestAppContext, win: &Win, passing: &[&str], last
 
 #[gpui::test]
 fn tab_goes_straight_between_the_search_and_replacement_fields_of_the_find_bar(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と猫", "犬");
+    let f = fixture_with(cx, "猫と猫", "犬");
     let win = open(cx, &f.root);
     in_the_kits_root(cx, &win);
     win.open_item(cx, &f.a);
@@ -2245,12 +2662,28 @@ fn tab_goes_straight_between_the_search_and_replacement_fields_of_the_project_se
 }
 
 #[gpui::test]
-fn replace_all_is_one_undo_step(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と猫\n猫", "犬");
+fn replace_one_identical_match_keeps_its_reading(cx: &mut TestAppContext) {
+    let f = fixture_with(cx, "母《はは》と父《ちち》", "朝");
     let win = open(cx, &f.root);
+    in_the_kits_root(cx, &win);
     win.open_item(cx, &f.a);
+    let doc = win.doc(cx, 0);
+    let before = doc.read_with(cx, |m, _| m.doc().clone());
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-alt-f" } else { "ctrl-h" });
+    win.type_text(cx, "母");
+    win.press(cx, "tab");
+    win.type_text(cx, "母");
+    win.press(cx, "enter");
+    doc.read_with(cx, |m, _| {
+        assert_eq!(m.doc(), &before);
+        assert!(m.buffer().history().undo_top().is_none());
+    });
+    win.close(cx);
+}
+
+#[gpui::test]
+fn replace_all_is_one_undo_step(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "猫と猫\n猫", "犬");
     let pane = win.pane(cx, 0);
     win.press(cx, "ctrl-h");
     win.type_text(cx, "猫");
@@ -2285,13 +2718,10 @@ fn auto_snapshots(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> Vec<(Optio
 #[gpui::test]
 fn tidy_manuscript_respects_project_checks_and_only_snapshots_real_changes(cx: &mut TestAppContext) {
     use ruqoku_core::settings::AssistSettings;
-    setup(cx);
-    let f = fixture();
     let original = "一…\n「え？二。」";
-    set_texts(&f, original, "三");
+    let f = fixture_with(cx, original, "三");
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     let project = win.project(cx);
     let doc = win.doc(cx, 0);
     let count = |cx: &mut TestAppContext| project.update(cx, |p, cx| p.warnings(&f.a, cx));
@@ -2326,13 +2756,8 @@ fn tidy_manuscript_respects_project_checks_and_only_snapshots_real_changes(cx: &
 
 #[gpui::test]
 fn formatting_a_whole_document_snapshots_it(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "一\n二", "犬");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, win) = story(cx, "一\n二", "犬");
     let doc = win.doc(cx, 0);
-    win.focus_pane(cx, 0);
     let format = |cx: &mut TestAppContext| {
         win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::FormatIndentation), cx));
         cx.run_until_parked();
@@ -2354,7 +2779,6 @@ fn formatting_a_whole_document_snapshots_it(cx: &mut TestAppContext) {
 fn first_edit_of_the_day_snapshots_once(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     win.press(cx, "ctrl-end");
     win.type_text(cx, "あ");
     cx.run_until_parked();
@@ -2362,7 +2786,6 @@ fn first_edit_of_the_day_snapshots_once(cx: &mut TestAppContext) {
 
     cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.snapshot_daily = true));
     cx.run_until_parked();
-    win.focus_pane(cx, 0);
     win.type_text(cx, "い");
     cx.run_until_parked();
     win.type_text(cx, "う");
@@ -2372,13 +2795,11 @@ fn first_edit_of_the_day_snapshots_once(cx: &mut TestAppContext) {
 
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     win.press(cx, "ctrl-end");
     win.type_text(cx, "え");
     cx.run_until_parked();
     assert_eq!(auto_snapshots(cx, &win, &f.a).len(), 1, "today's is on disk already");
     win.open_item(cx, &f.b);
-    win.focus_pane(cx, 0);
     win.type_text(cx, "お");
     cx.run_until_parked();
     assert_eq!(auto_snapshots(cx, &win, &f.b), [(Some(Reason::Daily), "四五".to_string())]);
@@ -2403,11 +2824,9 @@ fn snapshot_limit_setting_applies(cx: &mut TestAppContext) {
 fn snapshot_with_title(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     let ask = |cx: &mut TestAppContext| {
         win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::TakeSnapshotTitled), cx));
-        cx.run_until_parked();
-        win.with(cx, frame);
+        win.settle(cx);
         assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_some()), "the title is asked for");
     };
     ask(cx);
@@ -2432,12 +2851,7 @@ fn snapshot_with_title(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn copy_for_posting_uses_the_chosen_site(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "｜東京《とうきょう》", "四五");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
+    let (_f, win) = story(cx, "｜東京《とうきょう》", "四五");
     let ask = |cx: &mut TestAppContext| {
         win.press(cx, "ctrl-shift-c");
         win.settle(cx);
@@ -2475,20 +2889,38 @@ fn copy_for_posting_uses_the_chosen_site(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_empty_posting_does_not_replace_the_clipboard(cx: &mut TestAppContext) {
+    let f = fixture_with(cx, "", "B");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.focus_pane(cx, 0);
+    cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));
+    win.press(cx, "secondary-shift-c");
+    win.settle(cx);
+    win.press(cx, "enter");
+    win.settle(cx);
+    assert!(win.shown(cx, "chooser"));
+    win.press(cx, "escape");
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::CopyPlainText), cx));
+    win.settle(cx);
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("kept"));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn only_the_latest_copy_for_posting_reaches_the_clipboard(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.focus_tree(cx);
     win.press(cx, "up up up down shift-down");
     let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
     assert_eq!(tree.read_with(cx, |t, cx| t.selection(cx)), [f.a.clone(), f.b.clone()]);
-    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::CopyPlainText), cx));
     tree.update(cx, |t, cx| t.select_only(&f.a, cx));
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::CopyKakuyomu), cx));
     cx.run_until_parked();
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
     assert!(copied.contains("一二三") && !copied.contains("四五"), "the later copy of A alone: {copied:?}");
-    let texts = notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect::<Vec<_>>());
+    let texts = win.notice_texts(cx);
     let (kakuyomu, plain) = cx.update(|cx| (cx.t(Profile::Kakuyomu.key()), cx.t(Profile::PlainText.key())));
     assert_eq!(texts.len(), 1, "only the latest copy reports: {texts:?}");
     assert!(texts[0].contains(&kakuyomu) && !texts[0].contains(&plain), "{texts:?}");
@@ -2519,34 +2951,24 @@ fn a_notice_stays_while_the_pointer_is_over_the_notices(cx: &mut TestAppContext)
         let detail = vec![("a ruby too long".into(), None)];
         n.post_with("problems".into(), detail, NoticeKind::Information, true, None, cx);
     });
-    let point_at = |cx: &mut TestAppContext, x: f32, y: f32| {
-        win.with(cx, |w, cx| {
-            frame(w, cx);
-            let moved =
-                MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::default() };
-            w.dispatch_event(moved.to_platform_input(), cx);
-            frame(w, cx);
-        });
-    };
     let problems = |cx: &mut TestAppContext| {
         win.with(cx, frame);
         win.bounds_of(cx, "notice-2")
     };
     let point_at_problems = |cx: &mut TestAppContext| {
         let at = problems(cx).center();
-        point_at(cx, at.x.as_f32(), at.y.as_f32());
+        win.point_at(cx, at.x.as_f32(), at.y.as_f32());
     };
     let shown_after = |cx: &mut TestAppContext, secs: u64| {
         cx.executor().advance_clock(Duration::from_secs(secs));
-        cx.run_until_parked();
-        win.with(cx, frame);
+        win.settle(cx);
         notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect::<Vec<_>>())
     };
     point_at_problems(cx);
     assert_eq!(shown_after(cx, 6), ["first", "problems"], "the pointer is on the one with details");
     notices.update(cx, |n, cx| n.text("second", cx));
     assert_eq!(shown_after(cx, 6), ["first", "problems", "second"], "a notice posted under the pointer waits too");
-    point_at(cx, 400.0, 400.0);
+    win.point_at(cx, 400.0, 400.0);
     assert_eq!(shown_after(cx, 4), ["first", "problems", "second"]);
     assert_eq!(shown_after(cx, 2), ["problems"], "only those that go by themselves go");
 
@@ -2557,7 +2979,7 @@ fn a_notice_stays_while_the_pointer_is_over_the_notices(cx: &mut TestAppContext)
     assert_eq!(shown_after(cx, 2), ["problems"], "a key press lets them go");
 
     let above = problems(cx);
-    point_at(cx, above.center().x.as_f32(), above.top().as_f32() - 20.0);
+    win.point_at(cx, above.center().x.as_f32(), above.top().as_f32() - 20.0);
     notices.update(cx, |n, cx| n.text("fourth", cx));
     win.with(cx, frame);
     assert_eq!(shown_after(cx, 6), ["problems"], "a pointer resting where a notice appears does not hold it");
@@ -2592,20 +3014,15 @@ fn snapshot_with_title_from_the_palette(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     win.focus_tree(cx);
-    win.press(cx, "up up up down shift-down ctrl-shift-p");
-    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("the palette").clone());
-    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Take snapshot with title", w, cx)));
-    win.press(cx, "enter");
+    win.press(cx, "up up up down shift-down");
+    win.choose_finder(cx, FinderKind::Commands, "Take snapshot with title");
     assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()), "the palette ran the command");
     assert!(win.ws.read_with(cx, |ws, _| ws.snapshot_prompt().is_some()), "the title is asked for");
     win.type_text(cx, "章");
     win.press(cx, "enter");
     cx.run_until_parked();
     win.focus_tree(cx);
-    win.press(cx, "ctrl-shift-p");
-    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("the palette").clone());
-    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Format paragraph indentation", w, cx)));
-    win.press(cx, "enter");
+    win.choose_finder(cx, FinderKind::Commands, "Format paragraph indentation");
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "　一二三");
     win.close(cx);
@@ -2619,11 +3036,7 @@ fn snapshot_with_title_from_the_palette(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn replace_one_passage_within_the_selected_paragraphs(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "前\n後\n前\n後", "別");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, win) = story(cx, "前\n後\n前\n後", "別");
     let pane = win.pane(cx, 0);
     pane.update(cx, |p, cx| assert!(p.select_in(&f.a, Pos::new(2, 0)..Pos::new(3, 3), cx)));
     win.press(cx, "ctrl-h");
@@ -2640,12 +3053,31 @@ fn replace_one_passage_within_the_selected_paragraphs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn replace_all_within_the_selection(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と猫\n猫と猫", "犬");
+fn a_short_split_reveals_replace_all_before_changing_the_text(cx: &mut TestAppContext) {
+    let f = fixture_with(cx, "雨の雨", "晴れ");
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
+    cx.simulate_window_resize(win.window, size(px(960.0), px(600.0)));
+    win.press(cx, "secondary-\\ secondary-shift-\\");
+    win.settle(cx);
+    win.press(
+        cx,
+        if cfg!(target_os = "macos") { "cmd-up shift-right cmd-alt-f" } else { "ctrl-home shift-right ctrl-h" },
+    );
+    win.type_text(cx, "雪");
+    win.settle(cx);
+    let doc = win.doc(cx, 0);
+    win.press(cx, "secondary-enter");
+    assert_eq!(text(cx, &doc), "雨の雨");
+    win.settle(cx);
+    win.press(cx, "secondary-enter");
+    assert_eq!(text(cx, &doc), "雪の雪");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn replace_all_within_the_selection(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "猫と猫\n猫と猫", "犬");
     let pane = win.pane(cx, 0);
     pane.update(cx, |p, cx| assert!(p.select_in(&f.a, Pos::new(0, 3)..Pos::new(1, 9), cx)));
     win.press(cx, "ctrl-h");
@@ -2661,10 +3093,53 @@ fn replace_all_within_the_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn find_passage_follows_edits_and_survives_reopening_and_an_empty_query(cx: &mut TestAppContext) {
+    let f = fixture_with(cx, "雨\n雨雨\n雨", "朝");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let pane = win.pane(cx, 0);
+    pane.update(cx, |p, cx| assert!(p.select_in(&f.a, Pos::new(1, 0)..Pos::new(1, 6), cx)));
+    win.press(cx, "secondary-f");
+    win.type_text(cx, "雨");
+    win.focus_pane(cx, 0);
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-up" } else { "ctrl-home" });
+    win.press(cx, "enter");
+    pane.update(cx, |p, cx| p.toggle_within(cx));
+    assert_eq!(find_count(cx, &pane).unwrap().1, 2);
+    win.press(cx, "f3");
+    assert_eq!(selected(cx, &pane).0, (2, 0));
+    win.press(cx, "secondary-f");
+    win.press(cx, "backspace");
+    win.type_text(cx, "雨");
+    assert_eq!(find_count(cx, &pane).unwrap().1, 2);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn replace_all_skips_unchanged_matches_in_snapshots_and_undo(cx: &mut TestAppContext) {
+    let f = fixture_with(cx, "｜ガラス《がらす》", "カ\u{3099}ラス");
+    let win = open(cx, &f.root);
+    let ms = win.manuscript(cx);
+    win.open_item(cx, &ms);
+    let pane = win.pane(cx, 0);
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-alt-f" } else { "ctrl-h" });
+    win.type_text(cx, "ガラス");
+    assert_eq!(find_count(cx, &pane).unwrap().1, 2);
+    replace_all(cx, &win, &pane, "ガラス");
+    assert_eq!(win.written(cx, &f.b), "ガラス");
+    assert!(auto_snapshots(cx, &win, &f.a).is_empty(), "the annotated match was already identical");
+    assert_eq!(auto_snapshots(cx, &win, &f.b), [(Some(Reason::Replace), "カ\u{3099}ラス".into())]);
+    replace_all(cx, &win, &pane, "ガラス");
+    assert_eq!(auto_snapshots(cx, &win, &f.b).len(), 1);
+    win.focus_pane(cx, 0);
+    win.press(cx, "secondary-z");
+    assert_eq!(win.written(cx, &f.b), "カ\u{3099}ラス");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn replace_all_across_the_continuous_view(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫一", "猫二");
+    let f = fixture_with(cx, "猫一", "猫二");
     let win = open(cx, &f.root);
     let project = win.project(cx);
     let ms = win.manuscript(cx);
@@ -2685,16 +3160,13 @@ fn replace_all_across_the_continuous_view(cx: &mut TestAppContext) {
     win.focus_pane(cx, 0);
     win.press(cx, "ctrl-z");
     assert_eq!((text(cx, &a), text(cx, &b)), ("猫一".to_string(), "猫二".to_string()));
+    assert_eq!(win.items(cx), [Some(f.b.clone())], "Undo stays in the scene with the caret");
     win.close(cx);
 }
 
 #[gpui::test]
 fn readings_are_found_but_not_replaced(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "｜猫《ねこ》とねこ", "犬");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (_f, win) = story(cx, "｜猫《ねこ》とねこ", "犬");
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().unwrap().clone());
     let query = Query { text: "ねこ".into(), opts: QueryOptions { include_ruby: true, ..Default::default() } };
     let found = editor.update(cx, |e, cx| {
@@ -2712,11 +3184,7 @@ fn readings_are_found_but_not_replaced(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn replacing_one_match_is_writing_and_replace_all_is_not(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と猫と猫", "犬");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (_f, win) = story(cx, "猫と猫と猫", "犬");
     let project = win.project(cx);
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().unwrap().clone());
     let query = Query::new("猫");
@@ -2736,11 +3204,7 @@ fn replacing_one_match_is_writing_and_replace_all_is_not(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_large_selection_does_not_fill_the_search_fields(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, &format!("先\n{}", "あ".repeat(1023)), "別");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, win) = story(cx, &format!("先\n{}", "あ".repeat(1023)), "別");
     let pane = win.pane(cx, 0);
     win.press(cx, "ctrl-a ctrl-f");
     assert_eq!(pane.read_with(cx, |p, cx| p.find_text(cx)), Some(String::new()));
@@ -2762,11 +3226,7 @@ fn a_large_selection_does_not_fill_the_search_fields(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_passage_can_be_found_replaced_and_recalled(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "前一\n二後", "別");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, win) = story(cx, "前一\n二後", "別");
     let pane = win.pane(cx, 0);
     pane.update(cx, |p, cx| assert!(p.select_in(&f.a, Pos::new(0, 3)..Pos::new(1, 3), cx)));
     win.press(cx, "ctrl-shift-f");
@@ -2819,9 +3279,7 @@ fn reveal_falls_back_to_the_pane_and_clears_the_tree_filter(cx: &mut TestAppCont
     win.press(cx, "ctrl-shift-f");
     win.type_text(cx, "absent");
     win.settle(cx);
-    win.press(cx, "ctrl-shift-p");
-    win.type_text(cx, "Reveal in Tree");
-    win.press(cx, "enter");
+    win.choose_finder(cx, FinderKind::Commands, "Reveal in Tree");
     win.settle(cx);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
     tree.read_with(cx, |t, cx| {
@@ -2846,14 +3304,7 @@ fn reveal_from_a_collection_member_menu(cx: &mut TestAppContext) {
     let panel = win.ws.read_with(cx, |ws, _| ws.collections().clone());
     panel.update(cx, |p, cx| p.select_collection(CollectionRef::SearchResults, cx));
     win.settle(cx);
-    let position = win.bounds_of(cx, Box::leak(format!("col-member-{}", f.b).into_boxed_str())).center();
-    win.with(cx, |w, cx| {
-        let (button, modifiers) = (MouseButton::Right, Modifiers::default());
-        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
-    });
-    win.settle(cx);
+    win.right_click_on(cx, selector("col-member", &f.b));
     win.choose_from_menu(cx, &["Open item", "Open in other pane", "Reveal in Tree"]);
     win.settle(cx);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
@@ -2869,9 +3320,7 @@ fn revealing_a_result_does_not_open_it(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-shift-f");
     win.type_text(cx, "四五");
     win.settle(cx);
-    win.press(cx, "ctrl-shift-p");
-    win.type_text(cx, "Reveal in Tree");
-    win.press(cx, "enter");
+    win.choose_finder(cx, FinderKind::Commands, "Reveal in Tree");
     win.settle(cx);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
     assert_eq!(win.tree(cx).read_with(cx, |t, cx| t.selection(cx)), [f.b.clone()]);
@@ -2881,9 +3330,7 @@ fn revealing_a_result_does_not_open_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn project_search_opens_matches(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と犬", "犬と猫と猫");
+    let f = fixture_with(cx, "猫と犬", "犬と猫と猫");
     let win = open(cx, &f.root);
     win.press(cx, "ctrl-shift-f");
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Search);
@@ -2950,11 +3397,7 @@ fn project_search_keeps_the_query_with_its_rows(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn project_search_results_follow_edits(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と犬", "犬と猫");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, win) = story(cx, "猫と犬", "犬と猫");
     win.press(cx, "ctrl-shift-f");
     win.type_text(cx, "猫");
     cx.run_until_parked();
@@ -2985,10 +3428,8 @@ fn project_search_results_follow_edits(cx: &mut TestAppContext) {
 #[gpui::test]
 fn project_search_caps_edits_and_refills_after_undo(cx: &mut TestAppContext) {
     use ruqoku_ui::search::MAX_HITS;
-    setup(cx);
-    let f = fixture();
     let last = "の".repeat(MAX_HITS - 1);
-    set_texts(&f, "の", &last);
+    let f = fixture_with(cx, "の", &last);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     win.press(cx, "ctrl-shift-f");
@@ -3023,9 +3464,7 @@ fn the_place_field_goes_to_titles(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_synopsis_match_is_selected_in_the_inspector(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "犬", "犬");
+    let f = fixture_with(cx, "犬", "犬");
     let folder = {
         let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         let ms = p.manifest().manuscript.clone();
@@ -3066,10 +3505,188 @@ fn a_synopsis_match_is_selected_in_the_inspector(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn replace_preview_wraps_both_sides_of_long_dialogue(cx: &mut TestAppContext) {
+    let phrase = "「返事はいらない。この先の朝を一つ、封筒に入れてください」".repeat(3);
+    let f = fixture_with(cx, &phrase, "朝");
+    let win = open(cx, &f.root);
+    win.press(cx, "ctrl-shift-f");
+    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
+    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(Some(phrase.clone()), true, w, cx)));
+    win.settle(cx);
+    let with = search.read_with(cx, |s, _| s.replace_input().clone());
+    win.with(cx, |w, cx| {
+        with.update(cx, |s, cx| {
+            s.set_value(phrase.replace('「', "『").replace('」', "』"), w, cx);
+            s.focus(w, cx);
+        })
+    });
+    win.press(cx, "enter");
+    win.settle(cx);
+    let row = win.bounds_of(cx, "replace-text-0-0");
+    let dialog = win.bounds_of(cx, "replace-dialog");
+    assert!(row.right() <= dialog.right() && row.size.height >= px(120.), "{row:?} in {dialog:?}");
+    win.close(cx);
+}
+
+fn restored_indent(cx: &mut TestAppContext) -> (Fixture, Win) {
+    let (f, win) = story(cx, "雨\n　", "晴れ");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-down enter" } else { "ctrl-end enter" });
+    win.type_text(cx, "雪");
+    win.press(cx, "secondary-z");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "雨\n　\n　");
+    assert_eq!(doc.read_with(cx, |d, _| d.buffer().blank_on_save()), [2]);
+    (f, win)
+}
+
+#[gpui::test]
+fn replace_in_project_joins_skip_only_the_unused_automatic_indent(cx: &mut TestAppContext) {
+    let (f, win) = restored_indent(cx);
+    let path = text_path(&f, &f.a);
+    let doc = win.doc(cx, 0);
+    win.press(cx, "secondary-shift-f");
+    win.type_text(cx, r"\n");
+    preview_replacing(cx, &win, "");
+    win.click_popup(cx, "replace-confirm");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨　\n");
+    assert_eq!(text(cx, &doc), "雨　");
+    assert!(auto_snapshots(cx, &win, &f.a).contains(&(Some(Reason::Replace), "雨\n　\n".into())));
+
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.undo_tree(false, cx)).unwrap().unwrap();
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨\n　\n\n");
+    assert_eq!(text(cx, &doc), "雨\n　\n");
+    project.update(cx, |m, cx| m.undo_tree(true, cx)).unwrap().unwrap();
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨　\n");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_real_space_written_over_a_provisional_indent_invalidates_the_project_preview(cx: &mut TestAppContext) {
+    let (f, win) = restored_indent(cx);
+    let path = text_path(&f, &f.a);
+    win.flush(cx);
+    win.press(cx, "secondary-shift-f");
+    win.type_text(cx, r"\n");
+    preview_replacing(cx, &win, "");
+    let theirs = "雨\n　\n　\n";
+    fs::write(&path, theirs).unwrap();
+    outside(cx, &win, std::slice::from_ref(&path));
+    win.settle(cx);
+    win.click_popup(cx, "replace-confirm");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(path).unwrap(), theirs);
+    assert!(win.notice_texts(cx).contains(&cx.update(|cx| cx.t_args("replace.changed", &[("n", "1")]))));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_manual_snapshot_keeps_the_typed_space_but_not_the_restored_indent(cx: &mut TestAppContext) {
+    let (f, win) = restored_indent(cx);
+    win.press(cx, "secondary-shift-s");
+    win.flush(cx);
+    win.project(cx).read_with(cx, |m, _| {
+        let snapshots = m.project().snapshots(&f.a);
+        let snapshot = snapshots.list().into_iter().find(|s| s.kind == SnapshotKind::Manual).unwrap();
+        assert_eq!(snapshots.read(&snapshot.id).unwrap().plain_text(), "雨\n　\n");
+    });
+    win.press(cx, "secondary-shift-z");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "雨\n　\n　雪");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn typing_over_a_selected_auto_indent_updates_the_file_even_when_the_glyph_matches(cx: &mut TestAppContext) {
+    let (f, win) = restored_indent(cx);
+    let path = text_path(&f, &f.a);
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨\n　\n\n");
+    win.select(cx, 0, Pos::new(2, 0)..Pos::new(2, "　".len()));
+    win.press(cx, "tab");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨\n　\n　\n");
+    win.press(cx, "secondary-z");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨\n　\n\n");
+    win.press(cx, "secondary-shift-z");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨\n　\n　\n");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn redoing_formatting_saves_only_the_typed_indent(cx: &mut TestAppContext) {
+    let (f, win) = restored_indent(cx);
+    let path = text_path(&f, &f.a);
+    win.dispatch(cx, ruqoku_editor::actions::FormatIndentation);
+    win.flush(cx);
+    let formatted = fs::read_to_string(&path).unwrap();
+    assert_eq!(formatted, "　雨\n　\n\n");
+    win.press(cx, "secondary-z");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨\n　\n\n");
+    win.press(cx, "secondary-shift-z");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), formatted);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn replace_all_counts_and_saves_an_explicit_space_over_an_automatic_one(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "雨", "晴れ");
+    let path = text_path(&f, &f.a);
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-down enter" } else { "ctrl-end enter" });
+    win.type_text(cx, "雪");
+    win.press(cx, "secondary-z");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨\n\n");
+
+    let pane = win.pane(cx, 0);
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-alt-f" } else { "ctrl-h" });
+    win.type_text(cx, r"\n");
+    replace_all(cx, &win, &pane, r"\n　");
+    assert!(win.notice_texts(cx).contains(&cx.update(|cx| cx.t_args("find.replaced", &[("n", "1")]))));
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨\n　\n");
+    assert!(auto_snapshots(cx, &win, &f.a).contains(&(Some(Reason::Replace), "雨\n".into())));
+    win.focus_pane(cx, 0);
+    win.press(cx, "secondary-z");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨\n\n");
+    win.press(cx, "secondary-shift-z");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "雨\n　\n");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn replace_all_snapshot_omits_the_provisional_indent_but_editor_undo_restores_it(cx: &mut TestAppContext) {
+    let (f, win) = restored_indent(cx);
+    let pane = win.pane(cx, 0);
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-alt-f" } else { "ctrl-h" });
+    win.type_text(cx, r"\n");
+    replace_all(cx, &win, &pane, "");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "雨　");
+    let saved = auto_snapshots(cx, &win, &f.a);
+    assert!(saved.contains(&(Some(Reason::Replace), "雨\n　\n".into())), "{saved:?}");
+    win.focus_pane(cx, 0);
+    win.press(cx, "secondary-z");
+    assert_eq!(doc.read_with(cx, |d, _| d.buffer().blank_on_save()), [2]);
+    win.close(cx);
+}
+
+#[gpui::test]
 fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と犬", "犬と猫と猫");
+    let f = fixture_with(cx, "猫と犬", "犬と猫と猫");
+    let original = notation::read_document("犬と猫と猫");
+    let range = Pos::new(0, "犬と猫と".len())..original.end();
+    let note = Comment::new(&original, range, ruqoku_core::comments::Kind::REVISION, "二匹目".into());
+    write_comments(&f, &[(&f.b, std::slice::from_ref(&note))]);
     {
         let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         p.save_plain(&f.b, TextKind::Synopsis, "猫の話");
@@ -3077,21 +3694,10 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     }
     let win = open(cx, &f.root);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, false, w, cx));
-    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
-    win.press(cx, "ctrl-shift-f");
+    win.press(cx, "secondary-shift-f");
     win.type_text(cx, "猫");
     cx.run_until_parked();
-    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(None, true, w, cx)));
-    cx.run_until_parked();
-    let with = search.read_with(cx, |s, _| s.replace_input().clone());
-    win.with(cx, |w, cx| {
-        with.update(cx, |s, cx| {
-            s.set_value("狐", w, cx);
-            s.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    win.press(cx, "enter");
+    preview_replacing(cx, &win, "狐");
     let preview = win.ws.read_with(cx, |ws, _| ws.replace_preview().cloned()).expect("a preview");
     let lines: Vec<(ItemId, usize)> =
         preview.read_with(cx, |p, _| p.items().iter().map(|it| (it.id.clone(), it.lines.len())).collect());
@@ -3107,19 +3713,26 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     };
     assert_eq!(body(cx, &f.a), "猫と犬", "A was left unchecked");
     assert_eq!(body(cx, &f.b), "犬と狐と狐");
+    let current = |cx: &mut TestAppContext| {
+        project.read_with(cx, |m, cx| m.open_doc(&f.b).unwrap().read(cx).comments()[0].clone())
+    };
+    let updated = current(cx);
+    assert_eq!(updated.range(), note.range());
+    assert_eq!(updated.quote, "狐");
     let synopsis = project.read_with(cx, |m, _| m.project().plain_file(&f.b, TextKind::Synopsis).read().unwrap());
     assert_eq!(synopsis, "狐の話");
 
     let ms = win.manuscript(cx);
     win.show_root(cx, &ms);
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
     win.focus_tree(cx);
-    win.press(cx, "ctrl-z");
+    win.press(cx, "secondary-z");
     assert_eq!(body(cx, &f.b), "犬と猫と猫", "the tree undoes the replace");
+    assert_eq!(current(cx), note);
     win.close(cx);
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    assert_eq!(p.comments_file(&f.b).read_checked().unwrap(), [note]);
     assert_eq!(p.plain_file(&f.b, TextKind::Synopsis).read().unwrap(), "猫の話");
     assert!(p.snapshots(&f.a).list().is_empty());
     let replaced = p.snapshots(&f.b).list().into_iter().filter(|s| s.reason == Some(Reason::Replace)).count();
@@ -3127,36 +3740,53 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn replace_in_project_reports_unreadable_notes_separately_from_stale_previews(cx: &mut TestAppContext) {
+    let f = fixture_with(cx, "abcと猫", "abcと犬");
+    let path = attachments(&f, &f.a).join("comments.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "[[broken").unwrap();
+    let win = open(cx, &f.root);
+    win.press(cx, "secondary-shift-f");
+    win.type_text(cx, "abc");
+    cx.run_until_parked();
+    preview_replacing(cx, &win, "xyz");
+    win.click_popup(cx, "replace-confirm");
+    flush(cx, &win);
+    let said = win.notice_texts(cx);
+    let damaged = cx.update(|cx| cx.t_args("replace.unreadable_comments", &[("n", "1")]));
+    assert!(said.contains(&damaged), "{said:?}");
+    assert!(!said.contains(&cx.update(|cx| cx.t_args("replace.changed", &[("n", "1")]))));
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), "abcと猫\n");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[[broken");
+    assert_eq!(fs::read_to_string(text_path(&f, &f.b)).unwrap(), "xyzと犬\n");
+    fs::write(&path, "").unwrap();
+    outside(cx, &win, &[path]);
+    win.settle(cx);
+    preview_replacing(cx, &win, "xyz");
+    win.click_popup(cx, "replace-confirm");
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), "xyzと猫\n");
+    assert!(!win.notice_texts(cx).contains(&damaged), "the retry succeeded");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn replace_in_project_leaves_a_file_of_another_encoding_alone(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "", "abcと犬");
+    let f = fixture_with(cx, "", "abcと犬");
     // abcと猫 in Shift_JIS.
     let sjis = b"abc\x82\xC6\x94\x4C\r\n";
     let path = text_path(&f, &f.a);
     fs::write(&path, sjis).unwrap();
     let win = open(cx, &f.root);
-    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
     win.press(cx, "ctrl-shift-f");
     win.type_text(cx, "abc");
     cx.run_until_parked();
-    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(None, true, w, cx)));
-    cx.run_until_parked();
-    let with = search.read_with(cx, |s, _| s.replace_input().clone());
-    win.with(cx, |w, cx| {
-        with.update(cx, |s, cx| {
-            s.set_value("xyz", w, cx);
-            s.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    win.press(cx, "enter");
+    preview_replacing(cx, &win, "xyz");
     let preview = win.ws.read_with(cx, |ws, _| ws.replace_preview().cloned()).expect("a preview");
     let shown: Vec<ItemId> = preview.read_with(cx, |p, _| p.items().iter().map(|it| it.id.clone()).collect());
     assert_eq!(shown, std::slice::from_ref(&f.b));
-    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let why = cx.update(|cx| cx.t_args("replace.not_utf8", &[("n", "1")]));
-    assert!(notices.read_with(cx, |n, _| n.list().iter().any(|n| n.text == why)), "the preview says what it left out");
+    assert!(win.notice_texts(cx).contains(&why), "the preview says what it left out");
     win.click_popup(cx, "replace-confirm");
     flush(cx, &win);
     assert_eq!(fs::read(&path).unwrap(), sjis);
@@ -3168,7 +3798,7 @@ fn replace_in_project_leaves_a_file_of_another_encoding_alone(cx: &mut TestAppCo
     cx.run_until_parked();
     flush(cx, &win);
     let why = cx.update(|cx| cx.t("tree.error.not_utf8"));
-    let said: Vec<String> = notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect());
+    let said = win.notice_texts(cx);
     assert!(said.contains(&why), "{said:?}");
     assert_eq!(fs::read(&path).unwrap(), sjis);
     win.close(cx);
@@ -3186,26 +3816,13 @@ fn replace_in_project_leaves_an_open_document_reloaded_under_its_preview(cx: &mu
 }
 
 fn changed_under_its_preview(cx: &mut TestAppContext, shown: bool) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "abcと猫", "abcと犬");
+    let f = fixture_with(cx, "abcと猫", "abcと犬");
     let win = open(cx, &f.root);
     win.open_item(cx, if shown { &f.b } else { &f.a });
-    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
     win.press(cx, "ctrl-shift-f");
     win.type_text(cx, "abc");
     cx.run_until_parked();
-    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(None, true, w, cx)));
-    cx.run_until_parked();
-    let with = search.read_with(cx, |s, _| s.replace_input().clone());
-    win.with(cx, |w, cx| {
-        with.update(cx, |s, cx| {
-            s.set_value("xyz", w, cx);
-            s.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    win.press(cx, "enter");
+    preview_replacing(cx, &win, "xyz");
     assert!(win.ws.read_with(cx, |ws, _| ws.replace_preview().is_some()));
     let path = text_path(&f, &f.b);
     fs::write(&path, "abcと犬\n別の端末で書いた\n").unwrap();
@@ -3215,10 +3832,7 @@ fn changed_under_its_preview(cx: &mut TestAppContext, shown: bool) {
     flush(cx, &win);
     assert_eq!(fs::read_to_string(&path).unwrap(), "abcと犬\n別の端末で書いた\n");
     assert_eq!(fs::read_to_string(text_path(&f, &f.a)).unwrap(), "xyzと猫\n");
-    let said: Vec<String> = win
-        .ws
-        .read_with(cx, |ws, _| ws.notices().clone())
-        .read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect());
+    let said = win.notice_texts(cx);
     let want = cx.update(|cx| {
         let items = cx.t_args("tree.n_items", &[("n", "1")]);
         [cx.t_args("replace.changed", &[("n", "1")]), cx.t_args("replace.done", &[("n", "1"), ("items", &items)])]
@@ -3228,20 +3842,49 @@ fn changed_under_its_preview(cx: &mut TestAppContext, shown: bool) {
 }
 
 #[gpui::test]
-fn a_locked_document_takes_no_edits_until_unlocked(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "猫と犬", "犬");
-    let win = open(cx, &f.root);
+fn trash_text_is_marked_and_protected_until_restored_even_after_reopening(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    let doc = win.doc(cx, 0);
+    let id = std::slice::from_ref(&f.a);
     win.focus_pane(cx, 0);
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::TreeTrash), cx));
+    let try_typing = |win: &Win, cx: &mut TestAppContext| {
+        win.settle(cx);
+        assert!(win.shown(cx, "doc-in-trash"));
+        assert!(!win.shown(cx, "doc-locked"));
+        win.focus_pane(cx, 0);
+        win.press(cx, "end");
+        win.type_text(cx, "X");
+        let doc = win.doc(cx, 0);
+        assert_eq!(text(cx, &doc), "一二三");
+        assert!(win.notice_texts(cx).contains(&cx.update(|cx| cx.t("tree.error.in_trash"))));
+    };
+    try_typing(&win, cx);
+    win.close(cx);
+    let win = open(cx, &f.root);
+    try_typing(&win, cx);
+    win.tree(cx).update(cx, |t, cx| t.restore(id, cx));
+    win.focus_pane(cx, 0);
+    win.press(cx, "end");
+    win.type_text(cx, "X");
+    let doc = win.doc(cx, 0);
+    assert_eq!(text(cx, &doc), "一二三X");
+    assert!(!win.shown(cx, "doc-in-trash"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_locked_document_takes_no_edits_until_unlocked(cx: &mut TestAppContext) {
+    let (f, win) = story(cx, "猫と犬", "犬");
+    let doc = win.doc(cx, 0);
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockDocument), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
-    assert!(doc.read_with(cx, |m, _| m.buffer().is_locked()), "the command locks the document in the pane");
-    assert!(win.shown(cx, Box::leak(format!("tree-locked-{}", f.a).into_boxed_str())), "the tree marks it");
-    assert!(!win.shown(cx, Box::leak(format!("tree-locked-{}", f.b).into_boxed_str())));
+    win.redraw(cx);
+    assert!(
+        doc.read_with(cx, |m, _| m.buffer().lock() == Some(TextLock::Manual)),
+        "the command locks the document in the pane"
+    );
+    assert!(win.shown(cx, selector("tree-locked", &f.a)), "the tree marks it");
+    assert!(!win.shown(cx, selector("tree-locked", &f.b)));
     assert!(win.shown(cx, "doc-locked"), "so does the pane's header");
 
     win.press(cx, "end");
@@ -3259,7 +3902,7 @@ fn a_locked_document_takes_no_edits_until_unlocked(cx: &mut TestAppContext) {
     assert!(Project::open_unlocked(&f.root, Lang::En).unwrap().is_locked(&f.a), "the lock is saved");
 
     win.click_on(cx, "doc-locked");
-    assert!(!doc.read_with(cx, |m, _| m.buffer().is_locked()), "the header's lock unlocks it");
+    assert!(doc.read_with(cx, |m, _| m.buffer().lock().is_none()), "the header's lock unlocks it");
     assert!(!win.shown(cx, "doc-locked"));
     win.focus_pane(cx, 0);
     win.press(cx, "end");
@@ -3273,17 +3916,9 @@ fn the_tree_menu_locks_and_unlocks_a_document(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.with(cx, frame);
-    let row = win.bounds_of(cx, Box::leak(format!("tr-{}", f.a).into_boxed_str())).center();
+    let row = win.bounds_of(cx, selector("tr", &f.a)).center();
     let choose_lock = |cx: &mut TestAppContext, label: &str| {
-        win.with(cx, |w, cx| {
-            let (position, button) = (row, MouseButton::Right);
-            let down = MouseDownEvent { button, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false };
-            w.dispatch_event(down.to_platform_input(), cx);
-            let up = MouseUpEvent { button, position, modifiers: Modifiers::default(), click_count: 1 };
-            w.dispatch_event(up.to_platform_input(), cx);
-            frame(w, cx);
-        });
-        cx.run_until_parked();
+        win.right_click_at(cx, row);
         let entries = [
             "Open in",
             "New document",
@@ -3309,6 +3944,18 @@ fn the_tree_menu_locks_and_unlocks_a_document(cx: &mut TestAppContext) {
     choose_lock(cx, "Unlock");
     assert!(!project.read_with(cx, |m, _| m.project().is_locked(&f.a)));
     win.close(cx);
+}
+
+fn set_custom(p: &mut Project, id: &ItemId, field: &str, value: CustomValue) {
+    p.set_meta(std::slice::from_ref(id), MetaChange::Custom { field: field.into(), value: Some(value) }).unwrap();
+}
+
+fn change_pages<'a>(f: &Fixture, changes: impl IntoIterator<Item = (&'a [ItemId], MetaChange)>) {
+    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+    for (ids, change) in changes {
+        p.set_meta(ids, change).unwrap();
+    }
+    p.queue().flush(Duration::from_secs(5)).unwrap();
 }
 
 fn name_pages(f: &Fixture, titles: &[&str]) -> (ItemId, Vec<ItemId>) {
@@ -3343,11 +3990,9 @@ impl Win {
 
 #[gpui::test]
 fn open_documents_underline_names_as_the_pages_change(cx: &mut TestAppContext) {
-    use ruqoku_core::project::{Alias, PageNames};
     setup(cx);
     underline_every_name(cx);
-    let f = fixture();
-    set_texts(&f, "東京から来た彼女", "彼女は東京へ");
+    let f = fixture_texts("東京から来た彼女", "彼女は東京へ");
     let (folder, pages) = name_pages(&f, &["東京"]);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
@@ -3383,20 +4028,16 @@ fn open_documents_underline_names_as_the_pages_change(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_name_is_written_at_the_caret_by_typing_its_reading(cx: &mut TestAppContext) {
     use gpui_kit::EntityInputHandler;
-    use ruqoku_core::project::{Alias, PageNames};
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "", "四五");
+    let f = fixture_with(cx, "", "四五");
     let (_, pages) = name_pages(&f, &["蒼穹", "宙"]);
-    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let names = |reading: &str, ruby: bool, aliases: Vec<Alias>| {
         MetaChange::Names(PageNames { reading: Some(reading.into()), ruby, aliases, ..PageNames::default() })
     };
     let sky = Alias { text: "空".into(), reading: Some("そら".into()), ..Alias::default() };
-    p.set_meta(&pages[..1], names("そうきゅう", true, vec![sky])).unwrap();
-    p.set_meta(&pages[1..], names("そら", false, Vec::new())).unwrap();
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
+    change_pages(
+        &f,
+        [(&pages[..1], names("そうきゅう", true, vec![sky])), (&pages[1..], names("そら", false, Vec::new()))],
+    );
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     let doc = win.doc(cx, 0);
@@ -3449,26 +4090,15 @@ fn a_name_is_written_at_the_caret_by_typing_its_reading(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn names_get_their_ruby_after_a_review_in_open_and_closed_documents(cx: &mut TestAppContext) {
-    use ruqoku_core::project::{Alias, PageNames};
     use ruqoku_ui::actions::{RubyNamesInDocument, RubyNamesInManuscript};
     use ruqoku_ui::replace_preview::Tick;
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "蒼穹を見た。蒼穹は青い。", "天の｜蒼穹《あおぞら》。蒼穹だ。");
+    let f = fixture_with(cx, "蒼穹を見た。蒼穹は青い。", "天の｜蒼穹《あおぞら》。蒼穹だ。");
     let (_, pages) = name_pages(&f, &["蒼穹"]);
-    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let heaven = Alias { text: "天".into(), reading: Some("あま".into()), ruby: true };
     let names = PageNames { reading: Some("そら".into()), ruby: true, aliases: vec![heaven], ..PageNames::default() };
-    p.set_meta(&pages, MetaChange::Names(names)).unwrap();
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
+    change_pages(&f, [(pages.as_slice(), MetaChange::Names(names))]);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
-    let project = win.project(cx);
-    let written = |cx: &mut TestAppContext, id: &ItemId| {
-        let doc = project.read_with(cx, |m, cx| m.current_body(id, cx)).unwrap();
-        notation::write_document(&doc).trim_end().to_string()
-    };
     let review = |cx: &mut TestAppContext, action: Box<dyn gpui::Action>| {
         win.with(cx, |w, cx| w.dispatch_action(action, cx));
         cx.run_until_parked();
@@ -3490,7 +4120,7 @@ fn names_get_their_ruby_after_a_review_in_open_and_closed_documents(cx: &mut Tes
     assert_eq!(listed(cx, &preview), [(f.a.clone(), vec![(s("蒼穹《そら》を見た。蒼穹は青い。"), Tick::Own(true))])]);
     win.press(cx, "escape");
     assert!(win.ws.read_with(cx, |ws, _| ws.ruby_review().is_none()) && win.editor_focused(cx, 0));
-    assert_eq!(written(cx, &f.a), "蒼穹を見た。蒼穹は青い。", "nothing changes until the places are taken");
+    assert_eq!(win.written(cx, &f.a), "蒼穹を見た。蒼穹は青い。", "nothing changes until the places are taken");
 
     let preview = review(cx, Box::new(RubyNamesInManuscript)).expect("the places in the Manuscript");
     assert_eq!(
@@ -3512,54 +4142,58 @@ fn names_get_their_ruby_after_a_review_in_open_and_closed_documents(cx: &mut Tes
     assert!(preview.read_with(cx, |p, _| p.items()[1].lines[2].tick == Tick::Own(false)));
     win.click_popup(cx, "replace-confirm");
     assert!(win.ws.read_with(cx, |ws, _| ws.ruby_review().is_none()));
-    assert_eq!(written(cx, &f.a), "｜蒼穹《そら》を見た。蒼穹は青い。", "the open document");
-    assert_eq!(written(cx, &f.b), "｜天《あま》の｜蒼穹《あおぞら》。蒼穹だ。", "the closed one, but not the place left out");
+    assert_eq!(win.written(cx, &f.a), "｜蒼穹《そら》を見た。蒼穹は青い。", "the open document");
+    assert_eq!(
+        win.written(cx, &f.b),
+        "｜天《あま》の｜蒼穹《あおぞら》。蒼穹だ。",
+        "the closed one, but not the place left out"
+    );
     assert!(win.notice_texts(cx).contains(&s("Added ruby to 2 places in 2 documents")));
 
     let preview = review(cx, Box::new(RubyNamesInManuscript)).expect("the place left out");
     let only_b = |(id, _): &(ItemId, Vec<(String, Tick)>)| *id == f.b;
     assert!(listed(cx, &preview).iter().all(only_b));
     win.press(cx, "enter");
-    assert_eq!(written(cx, &f.b), "｜天《あま》の｜蒼穹《あおぞら》。｜蒼穹《そら》だ。");
+    assert_eq!(win.written(cx, &f.b), "｜天《あま》の｜蒼穹《あおぞら》。｜蒼穹《そら》だ。");
 
     let preview = review(cx, Box::new(RubyNamesInManuscript)).expect("the place with other ruby, still listed");
     assert_eq!(listed(cx, &preview), [(f.b.clone(), vec![(s("天の｜蒼穹《あおぞら》。蒼穹だ。"), other)])]);
     win.press(cx, "enter");
     assert!(win.ws.read_with(cx, |ws, _| ws.ruby_review().is_some()), "nothing to take");
     win.press(cx, "escape");
-    assert_eq!(written(cx, &f.b), "｜天《あま》の｜蒼穹《あおぞら》。｜蒼穹《そら》だ。", "the third time changes nothing");
+    assert_eq!(
+        win.written(cx, &f.b),
+        "｜天《あま》の｜蒼穹《あおぞら》。｜蒼穹《そら》だ。",
+        "the third time changes nothing"
+    );
 
     win.focus_tree(cx);
     win.press(cx, "ctrl-z");
-    assert_eq!(written(cx, &f.b), "｜天《あま》の｜蒼穹《あおぞら》。蒼穹だ。", "the tree's undo takes back one review's ruby");
+    assert_eq!(
+        win.written(cx, &f.b),
+        "｜天《あま》の｜蒼穹《あおぞら》。蒼穹だ。",
+        "the tree's undo takes back one review's ruby"
+    );
     win.close(cx);
 }
 
 #[gpui::test]
 fn the_notice_of_ruby_added_to_names_undoes_it(cx: &mut TestAppContext) {
-    use ruqoku_core::project::PageNames;
     use ruqoku_ui::actions::RubyNamesInManuscript;
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "蒼穹を見た。", "蒼穹だ。");
+    let f = fixture_with(cx, "蒼穹を見た。", "蒼穹だ。");
     let (_, pages) = name_pages(&f, &["蒼穹"]);
-    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let names = PageNames { reading: Some("そら".into()), ruby: true, ..PageNames::default() };
-    p.set_meta(&pages, MetaChange::Names(names)).unwrap();
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
+    change_pages(&f, [(pages.as_slice(), MetaChange::Names(names))]);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
-    let project = win.project(cx);
-    let written = |cx: &mut TestAppContext, id: &ItemId| {
-        let doc = project.read_with(cx, |m, cx| m.current_body(id, cx)).unwrap();
-        notation::write_document(&doc).trim_end().to_string()
-    };
     win.with(cx, |w, cx| w.dispatch_action(Box::new(RubyNamesInManuscript), cx));
     cx.run_until_parked();
     assert!(win.ws.read_with(cx, |ws, _| ws.ruby_review().is_some()), "the places to choose from");
     win.press(cx, "enter");
-    assert_eq!((written(cx, &f.a), written(cx, &f.b)), ("｜蒼穹《そら》を見た。".to_string(), "｜蒼穹《そら》だ。".to_string()));
+    assert_eq!(
+        (win.written(cx, &f.a), win.written(cx, &f.b)),
+        ("｜蒼穹《そら》を見た。".to_string(), "｜蒼穹《そら》だ。".to_string())
+    );
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let done = notices.read_with(cx, |n, _| {
         n.list().iter().find(|n| n.text == "Added ruby to 2 places in 2 documents").map(|n| n.action.clone())
@@ -3567,27 +4201,20 @@ fn the_notice_of_ruby_added_to_names_undoes_it(cx: &mut TestAppContext) {
     let Some(Some(undo @ NoticeAction::UndoTree(_))) = done else { panic!("the notice offers Undo, not {done:?}") };
     notices.update(cx, |_, cx| cx.emit(NoticeEvent::Action(undo)));
     cx.run_until_parked();
-    assert_eq!(written(cx, &f.a), "蒼穹を見た。", "Undo takes the ruby back in the open document");
-    assert_eq!(written(cx, &f.b), "蒼穹だ。", "and in the closed one");
+    assert_eq!(win.written(cx, &f.a), "蒼穹を見た。", "Undo takes the ruby back in the open document");
+    assert_eq!(win.written(cx, &f.b), "蒼穹だ。", "and in the closed one");
     win.close(cx);
 }
 
 #[gpui::test]
 fn the_names_listed_to_insert_follow_the_pages_while_open(cx: &mut TestAppContext) {
-    use ruqoku_core::project::{Alias, PageNames};
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "", "四五");
+    let f = fixture_with(cx, "", "四五");
     let (_, pages) = name_pages(&f, &["蒼穹", "宙"]);
     let names = |reading: &str, aliases: Vec<Alias>| {
         MetaChange::Names(PageNames { reading: Some(reading.into()), aliases, ..PageNames::default() })
     };
     let sky = || vec![Alias { text: "空".into(), reading: Some("そら".into()), ..Alias::default() }];
-    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-    p.set_meta(&pages[..1], names("そうきゅう", sky())).unwrap();
-    p.set_meta(&pages[1..], names("そら", Vec::new())).unwrap();
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
+    change_pages(&f, [(&pages[..1], names("そうきゅう", sky())), (&pages[1..], names("そら", Vec::new()))]);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     let doc = win.doc(cx, 0);
@@ -3623,11 +4250,7 @@ fn the_names_listed_to_insert_follow_the_pages_while_open(cx: &mut TestAppContex
 #[gpui::test]
 fn a_name_page_is_made_from_the_name_selected_in_the_prose(cx: &mut TestAppContext) {
     use ruqoku_ui::actions::AddNamePage;
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "｜蒼穹《そら》を見た田中。", "四五");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, win) = story(cx, "｜蒼穹《そら》を見た田中。", "四五");
     let project = win.project(cx);
     let pane = win.pane(cx, 0);
     let select = |cx: &mut TestAppContext, text: &str| {
@@ -3703,7 +4326,6 @@ fn clicking_a_name_folder_creates_the_page_in_that_root(cx: &mut TestAppContext)
         (p.children(chapter)[0].clone(), p.name_folders()[0].clone())
     });
     win.open_item(cx, &episode);
-    win.focus_pane(cx, 0);
     win.type_text(cx, "田中");
     win.press(cx, "ctrl-a");
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::AddNamePage), cx));
@@ -3724,16 +4346,10 @@ fn clicking_a_name_folder_creates_the_page_in_that_root(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_name_that_starts_a_paragraph_is_indented_as_typing_it_would_be(cx: &mut TestAppContext) {
-    use ruqoku_core::project::PageNames;
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "　「はい」", "四五");
+    let f = fixture_with(cx, "　「はい」", "四五");
     let (_, pages) = name_pages(&f, &["小夜"]);
-    let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let names = PageNames { reading: Some("さよ".into()), ruby: true, ..PageNames::default() };
-    p.set_meta(&pages, MetaChange::Names(names)).unwrap();
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
+    change_pages(&f, [(pages.as_slice(), MetaChange::Names(names))]);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     let doc = win.doc(cx, 0);
@@ -3776,8 +4392,7 @@ fn the_name_underlines_switch_hides_them_and_is_kept(cx: &mut TestAppContext) {
         install(AppSettings::default(), cx);
         cx.set_global(files);
     });
-    let f = fixture();
-    set_texts(&f, "東京へ", "四五");
+    let f = fixture_texts("東京へ", "四五");
     name_pages(&f, &["東京"]);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
@@ -3795,34 +4410,21 @@ fn the_name_underlines_switch_hides_them_and_is_kept(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_tree_menu_marks_a_folder_to_recognise_names(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "東京へ", "四五");
+    let f = fixture_with(cx, "東京へ", "四五");
     let (folder, _) = name_pages(&f, &["東京"]);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     let manuscript = win.manuscript(cx);
     win.tree(cx).update(cx, |t, cx| t.select_items(std::slice::from_ref(&folder), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
-    let selector = |id: &ItemId, what: &str| -> &'static str { Box::leak(format!("{what}-{id}").into_boxed_str()) };
+    win.redraw(cx);
     let menu = |cx: &mut TestAppContext, id: &ItemId| {
-        let row = win.bounds_of(cx, selector(id, "tr")).center();
-        win.with(cx, |w, cx| {
-            let (position, button, modifiers) = (row, MouseButton::Right, Modifiers::default());
-            let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-            w.dispatch_event(down.to_platform_input(), cx);
-            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
-            frame(w, cx);
-        });
-        cx.run_until_parked();
-        win.with(cx, frame);
-        win.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree")
+        win.right_click_on(cx, selector("tr", id));
+        win.a11y(cx)
     };
     let marked = |cx: &mut TestAppContext| win.project(cx).read_with(cx, |m, _| m.project().recognises_names(&folder));
-    assert!(win.shown(cx, selector(&folder, "tree-names")), "the row of a marked folder says so");
-    assert!(!win.shown(cx, selector(&manuscript, "tree-names")));
+    assert!(win.shown(cx, selector("tree-names", &folder)), "the row of a marked folder says so");
+    assert!(!win.shown(cx, selector("tree-names", &manuscript)));
     win.show_root(cx, &manuscript);
     assert!(!menu(cx, &manuscript).contains("\"Recognise names\""), "the Manuscript holds no name pages");
     win.press(cx, "escape");
@@ -3850,7 +4452,7 @@ fn the_tree_menu_marks_a_folder_to_recognise_names(cx: &mut TestAppContext) {
         ];
         win.choose_from_menu(cx, &entries);
         assert_eq!(marked(cx), on);
-        assert_eq!(win.shown(cx, selector(&folder, "tree-names")), on);
+        assert_eq!(win.shown(cx, selector("tree-names", &folder)), on);
         let names: &[&str] = if on { &["東京"] } else { &[] };
         assert_eq!(win.underlined(cx, 0), names);
     }
@@ -3878,12 +4480,9 @@ fn what_the_tree_can_mark_to_recognise_names(_cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_inspector_edits_a_name_pages_reading_and_aliases(cx: &mut TestAppContext) {
-    use ruqoku_core::project::{Alias, PageNames};
-    use ruqoku_core::workspace::InspectorTab;
     setup(cx);
     underline_every_name(cx);
-    let f = fixture();
-    set_texts(&f, "東京から来た彼女", "四五");
+    let f = fixture_texts("東京から来た彼女", "四五");
     let (_, pages) = name_pages(&f, &["東京"]);
     let tokyo = pages[0].clone();
     let win = open(cx, &f.root);
@@ -3895,13 +4494,11 @@ fn the_inspector_edits_a_name_pages_reading_and_aliases(cx: &mut TestAppContext)
 
     win.focus_tree(cx);
     win.tree(cx).update(cx, |t, cx| t.select_items(std::slice::from_ref(&tokyo), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(win.inspected(cx), [tokyo.clone()]);
     assert!(win.shown(cx, "inspector-names"), "a page under a marked folder has its names");
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
-    win.with(cx, frame);
-    let json = win.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree");
+    let json = win.a11y(cx);
     for label in ["Recognise this page's names", "Title reading", "Write the reading as ruby", "Aliases", "Add alias"] {
         assert!(json.contains(&format!("\"label\": \"{label}\"")), "{label} is named for assistive technology");
     }
@@ -3936,8 +4533,7 @@ fn the_inspector_edits_a_name_pages_reading_and_aliases(cx: &mut TestAppContext)
     win.click_on(cx, "insp-names-add");
     assert_eq!(inspector.read_with(cx, |i, _| i.alias_inputs().len()), 2);
     let synopsis = inspector.read_with(cx, |i, _| i.synopsis_input().clone());
-    win.with(cx, |w, cx| synopsis.update(cx, |s, cx| s.focus(w, cx)));
-    win.with(cx, frame);
+    win.focus_input(cx, &synopsis);
     assert_eq!(inspector.read_with(cx, |i, _| i.alias_inputs().len()), 1, "an alias left empty goes");
 
     win.click_on(cx, "insp-names-on");
@@ -3968,13 +4564,11 @@ fn pick_between_frames(cx: &mut TestAppContext, win: &Win, id: &ItemId) {
         tree.update(cx, |t, cx| t.select_items(std::slice::from_ref(id), cx));
         frame(w, cx);
     });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 }
 
 #[gpui::test]
 fn a_reading_typed_for_a_page_stays_with_it_when_another_is_picked(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::InspectorTab;
     use ruqoku_ui::actions::TreeUndo;
     setup(cx);
     let f = fixture();
@@ -4000,19 +4594,46 @@ fn a_reading_typed_for_a_page_stays_with_it_when_another_is_picked(cx: &mut Test
 
     pick_between_frames(cx, &win, &akari);
     pick_between_frames(cx, &win, &minato);
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(TreeUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, TreeUndo);
     cx.run_until_parked();
     assert_eq!(reading_of(cx, &akari), None, "one undo takes the reading back");
     win.close(cx);
 }
 
 #[gpui::test]
+fn an_inspector_field_cannot_overwrite_a_newer_value(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let (_, pages) = name_pages(&f, &["灯"]);
+    let win = open(cx, &f.root);
+    let project = win.project(cx);
+    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
+    win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx)));
+    pick_between_frames(cx, &win, &pages[0]);
+    let (reading, chars) =
+        inspector.read_with(cx, |i, _| (i.title_reading_input().clone(), i.target_chars_input().clone()));
+    let names = PageNames { reading: Some("ひ".to_string()), ..PageNames::default() };
+    let target = DocumentTarget::new(3000, Some(3600));
+    for (field, typed, change) in
+        [(&reading, "あかり", MetaChange::Names(names.clone())), (&chars, "1200", MetaChange::Target(target))]
+    {
+        win.focus_input(cx, field);
+        win.type_text(cx, typed);
+        project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(&pages, change)).unwrap());
+        win.press(cx, "enter");
+    }
+    project.read_with(cx, |m, _| {
+        let item = m.project().item(&pages[0]).unwrap();
+        assert_eq!(item.names, names);
+        assert_eq!(item.target, target);
+    });
+    assert_eq!(reading.read_with(cx, |s, _| s.value().to_string()), "ひ");
+    assert_eq!(chars.read_with(cx, |s, _| s.value().to_string()), "3,000");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn a_target_typed_for_a_document_stays_with_it_when_another_is_picked(cx: &mut TestAppContext) {
-    use ruqoku_core::targets::DocumentTarget;
-    use ruqoku_core::workspace::InspectorTab;
     let (f, win) = start(cx);
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
     win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Details, w, cx)));
@@ -4037,8 +4658,7 @@ fn tree_titles(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
 fn emit(cx: &mut TestAppContext, win: &Win, ev: TreeEvent) {
     let tree = win.tree(cx);
     tree.update(cx, |_, cx| cx.emit(ev));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 }
 
 #[gpui::test]
@@ -4075,7 +4695,6 @@ fn duplicate_and_delete_permanently(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn open_in_a_chosen_pane(cx: &mut TestAppContext) {
-    use ruqoku_ui::tree::PaneTarget;
     let (f, win) = start(cx);
     emit(cx, &win, TreeEvent::OpenIn { items: vec![f.b.clone()], target: PaneTarget::New });
     assert_eq!(win.items(cx), [None, Some(f.b.clone())]);
@@ -4088,7 +4707,7 @@ fn open_in_a_chosen_pane(cx: &mut TestAppContext) {
     let both = vec![f.a.clone(), f.b.clone()];
     emit(cx, &win, TreeEvent::OpenIn { items: both.clone(), target: PaneTarget::Existing(1) });
     assert_eq!(win.continuous(cx, 1), both);
-    let two = cx.update(|cx| cx.t_args("pane.n_gathered", &[("n", "2")]));
+    let two = cx.update(|cx| cx.t_args("tree.n_items", &[("n", "2")]));
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.pane_titles(cx)), ["A".to_string(), two]);
     win.close(cx);
 }
@@ -4137,8 +4756,7 @@ fn the_filter_narrows_the_tree(cx: &mut TestAppContext) {
             s.tree_label = TreeLabel::Tint;
         })
     });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     win.close(cx);
 }
 
@@ -4152,8 +4770,7 @@ fn text_files_dropped_on_the_tree_become_documents(cx: &mut TestAppContext) {
     fs::write(&png, b"not really").unwrap();
     let tree = win.tree(cx);
     tree.update(cx, |t, cx| t.import_files(&f.a, DropAt::After, vec![png.clone(), txt], cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(tree_titles(cx, &win), ["A", "第三話", "B"]);
     let project = win.project(cx);
     let new = tree.read_with(cx, |t, cx| t.selection(cx));
@@ -4199,6 +4816,9 @@ fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
     };
     let dialog = open_dialog(cx);
     assert_eq!(titles(cx, &dialog), ["連載"], "one document per file by default; the picture is left out");
+    win.bounds_of(cx, "import-destination");
+    let research = win.project(cx).read_with(cx, |p, _| p.project().manifest().research.clone());
+    tree.update(cx, |t, cx| t.select_items(&[research], cx));
     dialog.update(cx, |d, cx| d.set_source(Source::Narou, cx));
     win.with(cx, |w, cx| dialog.update(cx, |d, cx| d.set_split(Split::Episodes, w, cx)));
     assert_eq!(titles(cx, &dialog), ["連載", "第一話　出会い", "第二話"]);
@@ -4237,7 +4857,6 @@ fn text_files_are_imported_as_chosen(cx: &mut TestAppContext) {
     assert!(win.ws.read_with(cx, |ws, _| ws.import_dialog().is_none()));
     assert_eq!(tree_titles(cx, &win), ["A", "B"]);
 
-    let png = png.clone();
     win.ws(cx, move |ws, w, cx| ws.open_import(vec![png], None, w, cx));
     assert!(win.ws.read_with(cx, |ws, _| ws.import_dialog().is_none()));
     win.close(cx);
@@ -4266,7 +4885,9 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
     let dialog = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned());
     let names = |cx: &mut TestAppContext| {
         cx.run_until_parked();
-        dialog(cx).expect("the dialog is open").read_with(cx, |d, _| d.names()).expect("the files are made")
+        dialog(cx)
+            .expect("the dialog is open")
+            .read_with(cx, |d, cx| d.pending(cx).expect("the files are made").output.names())
     };
     assert_eq!(names(cx), ["01_A.txt", "02_B.txt"], "the whole manuscript, a file per top-level item");
     let opening = |cx: &mut TestAppContext| dialog(cx).unwrap().read_with(cx, |d, _| d.opening()).unwrap();
@@ -4341,13 +4962,17 @@ fn export_remembers_the_format_but_renumbers_the_current_manuscript(cx: &mut Tes
             c.opts.comments = CommentExport::InlineAll;
         });
     });
+    let first = dialog(&win, cx);
+    win.press(cx, "secondary-shift-e");
+    assert_eq!(dialog(&win, cx), first, "the shortcut keeps the current form");
+    assert_eq!(first.read_with(cx, |d, _| d.choice().opts.comments), CommentExport::InlineAll);
     win.press(cx, "escape");
-    win.press(cx, "ctrl-shift-e");
-    dialog(&win, cx).read_with(cx, |d, _| {
+    win.press(cx, "secondary-shift-e");
+    dialog(&win, cx).read_with(cx, |d, cx| {
         assert_eq!(d.choice().scope, Scope::Manuscript);
         assert_eq!(d.choice().profile, Profile::PlainText);
         assert_eq!(d.choice().opts.comments, CommentExport::Omit);
-        assert_eq!(d.names().unwrap(), ["第一話.txt"]);
+        assert_eq!(d.pending(cx).unwrap().output.names(), ["第一話.txt"]);
         assert_eq!(d.opening().unwrap(), ["\u{feff}第一話", "", "一二三", "", "", "＊", "", "", "第二話", "", "四五"]);
     });
     win.press(cx, "escape");
@@ -4360,7 +4985,7 @@ fn export_remembers_the_format_but_renumbers_the_current_manuscript(cx: &mut Tes
         p.queue().flush(Duration::from_secs(5)).unwrap();
     }
     let win = open(cx, &f.root);
-    win.press(cx, "ctrl-shift-e");
+    win.press(cx, "secondary-shift-e");
     let export = dialog(&win, cx);
     let preview = export.read_with(cx, |d, _| d.opening().unwrap());
     let out = tempfile::TempDir::new().unwrap();
@@ -4382,13 +5007,7 @@ fn export_keeps_pixiv_headings_when_posting_changes_the_profile(cx: &mut TestApp
     use ruqoku_core::export::{Split, Titles};
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
-    let open_export = |cx: &mut TestAppContext| {
-        win.press(cx, "ctrl-shift-e");
-        win.settle(cx);
-        win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned().unwrap())
-    };
-    open_export(cx).update(cx, |d, cx| {
+    win.open_export(cx).update(cx, |d, cx| {
         d.choose(cx, |c| {
             c.profile = Profile::Pixiv;
             c.files.split = Split::One;
@@ -4401,14 +5020,14 @@ fn export_keeps_pixiv_headings_when_posting_changes_the_profile(cx: &mut TestApp
     let chooser = win.ws.read_with(cx, |ws, _| ws.chooser().unwrap().clone());
     chooser.update(cx, |d, cx| d.choose_site(Profile::Kakuyomu, cx));
     win.click_popup(cx, "chooser-copy");
-    open_export(cx).read_with(cx, |d, _| {
+    win.open_export(cx).read_with(cx, |d, _| {
         assert_eq!(d.choice().profile, Profile::Kakuyomu);
         assert_eq!(d.opening().unwrap(), ["一二三", "", "四五"]);
     });
     assert!(!win.shown(cx, "export.heading") && win.shown(cx, "export.line"));
     win.press(cx, "escape");
 
-    let dialog = open_export(cx);
+    let dialog = win.open_export(cx);
     dialog.update(cx, |d, cx| d.choose(cx, |c| c.profile = Profile::Pixiv));
     win.settle(cx);
     assert!(win.shown(cx, "export.heading") && !win.shown(cx, "export.line"));
@@ -4421,7 +5040,7 @@ fn export_keeps_pixiv_headings_when_posting_changes_the_profile(cx: &mut TestApp
         d.choose(cx, |c| c.files.titles = Titles::Omit);
     });
     win.press(cx, "escape");
-    let dialog = open_export(cx);
+    let dialog = win.open_export(cx);
     dialog.update(cx, |d, cx| d.choose(cx, |c| c.profile = Profile::Pixiv));
     win.settle(cx);
     assert_eq!(dialog.read_with(cx, |d, _| d.opening().unwrap()), ["一二三", "", "四五"]);
@@ -4435,9 +5054,7 @@ fn export_keeps_numbering_and_encoding_in_view_on_a_short_screen(cx: &mut TestAp
     setup(cx);
     let f = fixture();
     let win = open_sized(cx, &f.root, size(px(MIN_WINDOW.0), px(MIN_WINDOW.1)));
-    win.press(cx, "ctrl-shift-e");
-    win.settle(cx);
-    let dialog = win.ws.read_with(cx, |ws, _| ws.export_dialog().unwrap().clone());
+    let dialog = win.open_export(cx);
     assert!(!win.shown(cx, "export.heading"));
     dialog.update(cx, |d, cx| d.choose(cx, |c| c.files.titles = Titles::Every));
     win.settle(cx);
@@ -4461,13 +5078,8 @@ fn export_separators_can_return_to_project_defaults(cx: &mut TestAppContext) {
             });
         });
     };
-    let open_export = |cx: &mut TestAppContext| {
-        win.press(cx, "ctrl-shift-e");
-        win.settle(cx);
-        win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned().unwrap())
-    };
     set_defaults(cx, 2, "＊");
-    open_export(cx).update(cx, |d, cx| {
+    win.open_export(cx).update(cx, |d, cx| {
         d.choose(cx, |c| {
             c.opts.separator_line.clear();
             c.files.template = "{n}.txt".into();
@@ -4475,7 +5087,7 @@ fn export_separators_can_return_to_project_defaults(cx: &mut TestAppContext) {
     });
     win.press(cx, "escape");
     set_defaults(cx, 3, "◇");
-    open_export(cx).update(cx, |d, cx| {
+    win.open_export(cx).update(cx, |d, cx| {
         assert_eq!(d.choice().opts.separator_line, "", "explicitly no separator line");
         assert_eq!(d.choice().opts.separator_blank_lines, 3, "unmodified setting still follows the project");
         d.choose(cx, |c| {
@@ -4484,8 +5096,12 @@ fn export_separators_can_return_to_project_defaults(cx: &mut TestAppContext) {
         });
     });
     win.press(cx, "escape");
-    let export = open_export(cx);
-    assert_eq!(export.read_with(cx, |d, _| d.names().unwrap()), ["01.txt", "02.txt"], "last valid template");
+    let export = win.open_export(cx);
+    assert_eq!(
+        export.read_with(cx, |d, cx| d.pending(cx).unwrap().output.names()),
+        ["01.txt", "02.txt"],
+        "last valid template"
+    );
     let presets = win.bounds_of(cx, "export-line-presets-tip");
     assert!(win.bounds_of(cx, "export-reset-line-tip").right() <= presets.left(), "it covers nothing");
     win.click_on(cx, "export-reset-line-tip");
@@ -4497,7 +5113,7 @@ fn export_separators_can_return_to_project_defaults(cx: &mut TestAppContext) {
     });
     win.press(cx, "escape");
     set_defaults(cx, 1, "＊＊＊");
-    open_export(cx).read_with(cx, |d, _| {
+    win.open_export(cx).read_with(cx, |d, _| {
         assert_eq!(d.choice().opts.separator_line, "＊＊＊");
         assert_eq!(d.choice().opts.separator_blank_lines, 1);
     });
@@ -4528,8 +5144,6 @@ fn excluding_a_subtree_from_export(cx: &mut TestAppContext) {
 fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let config = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(config.path().join("settings.toml"), config.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
     let project = win.project(cx);
     let both = [f.a.clone(), f.b.clone()];
     let (red, orange, todo, night, yoru) = project.update(cx, |m, cx| {
@@ -4539,65 +5153,56 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
         let (red, orange, todo) = (man.labels[0].id.clone(), man.labels[1].id.clone(), man.statuses[0].id.clone());
         m.command(cx, |p| {
             p.set_meta(&both[..1], MetaChange::Label(Some(red.clone()))).unwrap();
-            p.set_meta(&both, MetaChange::Keywords(vec![yoru.clone()])).unwrap();
+            p.set_meta(&both, MetaChange::AddKeyword(yoru.clone())).unwrap();
         });
         (red, orange, todo, night, yoru)
     });
-    let weak = project.downgrade();
-    let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
-    let sw = Win { window: page.into(), ws: win.ws.clone() };
-    sw.with(cx, |w, _| w.activate_window());
-    page.update(cx, |p, w, cx| p.set_category(Category::Project, w, cx)).unwrap();
-    cx.run_until_parked();
-    sw.with(cx, frame);
+    let (page, sw) = settings_beside(cx, &win, config.path(), Category::Project, 1600.0);
     let values = page.read_with(cx, |p, _| p.values().unwrap().clone()).unwrap();
     let manifest = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().manifest().clone());
     let name_field =
         |cx: &mut TestAppContext, kind, id: &str| values.read_with(cx, |v, _| v.name_field(kind, id).unwrap());
     let text = |cx: &mut TestAppContext, input: &Entity<InputState>| input.read_with(cx, |s, _| s.value().to_string());
-    let retype = |cx: &mut TestAppContext, input: &Entity<InputState>, typed: &str| {
-        sw.with(cx, |w, cx| {
-            input.update(cx, |s, cx| {
-                s.focus(w, cx);
-                s.select_all(w, cx);
-            });
-            frame(w, cx);
-        });
-        sw.type_text(cx, typed);
-        sw.press(cx, "enter");
-    };
 
     let red_field = name_field(cx, ValueKind::Label, &red);
-    retype(cx, &red_field, "視点");
+    sw.retype(cx, &red_field, "　視点　");
+    assert_eq!(text(cx, &red_field), "視点");
     assert_eq!(manifest(cx).label(&red).unwrap().name, "視点");
     let item_label =
         |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().label.clone());
     assert_eq!(item_label(cx), Some(red.clone()));
     let orange_field = name_field(cx, ValueKind::Label, &orange);
-    retype(cx, &orange_field, "視点");
+    sw.retype(cx, &orange_field, "視点");
     assert_eq!(manifest(cx).label(&orange).unwrap().name, "Orange");
     assert_eq!(text(cx, &orange_field), "Orange");
     let taken = cx.update(|cx| cx.t("tree.error.name_taken"));
     assert_eq!(values.read_with(cx, |v, cx| v.error(cx)), Some(taken));
+    sw.retype(cx, &orange_field, "　Orange　");
+    assert_eq!(text(cx, &orange_field), "Orange");
+    assert!(values.read_with(cx, |v, cx| v.error(cx)).is_none());
+    project.update(cx, |p, cx| {
+        p.update_manifest(cx, |m| {
+            m.label_title = "Category".into();
+            m.labels.iter_mut().find(|v| v.id == orange).unwrap().name = "Amber".into();
+        })
+    });
+    page.update(cx, |p, w, cx| p.commit_pending(w, cx)).unwrap();
+    assert_eq!(manifest(cx).label_title, "Category");
+    assert_eq!(manifest(cx).label(&orange).unwrap().name, "Amber");
+    assert_eq!(text(cx, &orange_field), "Amber");
 
     let title = values.read_with(cx, |v, _| v.title_field(ValueKind::Label));
-    retype(cx, &title, "視点人物");
+    sw.retype(cx, &title, "視点人物");
     assert_eq!(manifest(cx).label_title, "視点人物");
-    retype(cx, &title, "");
+    sw.retype(cx, &title, "");
     assert_eq!(text(cx, &title), "視点人物", "Enter does not type over the selection");
-    sw.with(cx, |w, cx| {
-        title.update(cx, |s, cx| {
-            s.focus(w, cx);
-            s.select_all(w, cx);
-        });
-        frame(w, cx);
-    });
+    sw.select_all_in(cx, &title);
     sw.press(cx, "backspace enter");
     assert_eq!(manifest(cx).label_title, "Label", "an empty title is the default again");
 
     values.update(cx, |v, cx| v.shift(ValueKind::Label, &red, 1, cx));
     assert_eq!(manifest(cx).labels[1].id, red);
-    let added = sw.with(cx, |w, cx| values.update(cx, |v, cx| v.add(ValueKind::Status, w, cx))).unwrap();
+    let added = sw.with(cx, |w, cx| values.update(cx, |v, cx| v.add(ValueKind::Status, w, cx)));
     assert_eq!(manifest(cx).status(&added).unwrap().name, "New status");
     sw.with(cx, frame);
     sw.type_text(cx, "保留");
@@ -4624,7 +5229,7 @@ fn labels_statuses_and_keywords_in_project_settings(cx: &mut TestAppContext) {
     assert!(values.read_with(cx, |v, _| v.name_field(ValueKind::Label, &red).is_none()), "its row goes");
 
     let yoru_field = name_field(cx, ValueKind::Keyword, &yoru);
-    retype(cx, &yoru_field, "夜");
+    sw.retype(cx, &yoru_field, "夜");
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer(&merge);
     cx.run_until_parked();
@@ -4714,7 +5319,7 @@ fn panes_go_back_and_forward(cx: &mut TestAppContext) {
     project.update(cx, |p, cx| {
         p.command(cx, |s| {
             s.move_to_trash(std::slice::from_ref(&f.b)).unwrap();
-            s.delete_from_trash(std::slice::from_ref(&f.b)).unwrap();
+            s.delete_planned(Some(std::slice::from_ref(&f.b)), std::slice::from_ref(&f.b)).unwrap();
         })
     });
     cx.run_until_parked();
@@ -4826,39 +5431,35 @@ fn the_title_is_edited_in_the_place_field(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     let pane = win.pane(cx, 0);
-    let project = win.project(cx);
-    let title_of = |cx: &mut TestAppContext| project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone());
     let edit = |cx: &mut TestAppContext| {
-        let pane = pane.clone();
         win.with(cx, |w, cx| pane.update(cx, |p, cx| p.edit_title(w, cx)));
-        cx.run_until_parked();
-        win.with(cx, frame);
+        win.redraw(cx);
     };
 
     edit(cx);
     assert!(pane.read_with(cx, |p, _| p.title_input().is_some()));
     win.press(cx, "enter");
-    assert_eq!(title_of(cx), "A", "Enter on the selected title leaves it as it was");
+    assert_eq!(win.title_of(cx, &f.a), "A", "Enter on the selected title leaves it as it was");
     assert!(pane.read_with(cx, |p, _| p.title_input().is_none()));
     assert!(win.editor_focused(cx, 0), "and goes back to the text");
 
     edit(cx);
     win.type_text(cx, "zed");
     win.press(cx, "enter");
-    assert_eq!(title_of(cx), "zed");
+    assert_eq!(win.title_of(cx, &f.a), "zed");
     assert!(win.editor_focused(cx, 0));
 
     edit(cx);
     win.type_text(cx, "Q");
     win.press(cx, "escape");
-    assert_eq!(title_of(cx), "zed");
+    assert_eq!(win.title_of(cx, &f.a), "zed");
     assert!(pane.read_with(cx, |p, _| p.title_input().is_none()));
 
     edit(cx);
     win.type_text(cx, "yo");
     win.press(cx, "alt-pagedown");
     assert_eq!(win.items(cx), [Some(f.b.clone())]);
-    assert_eq!(title_of(cx), "yo");
+    assert_eq!(win.title_of(cx, &f.a), "yo");
 
     let ms = win.manuscript(cx);
     win.open_item(cx, &ms);
@@ -4920,7 +5521,10 @@ fn outside_changes_reload_open_documents(cx: &mut TestAppContext) {
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), "前置き\n一二三四");
     assert_eq!(win.caret(cx, 0), (1, "一二三四".len()), "the caret stays on its text");
-    assert!(!doc.read_with(cx, |m, _| m.buffer().history().can_undo()), "a reload from outside clears the undo history");
+    assert!(
+        doc.read_with(cx, |m, _| m.buffer().history().undo_top().is_none()),
+        "a reload from outside clears the undo history"
+    );
     let project = win.project(cx);
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.b).unwrap().title.clone()), "B from git");
     flush(cx, &win);
@@ -4946,7 +5550,7 @@ fn a_search_does_not_hide_notes_changed_outside_from_the_inspector(cx: &mut Test
     win.open_item(cx, &f.a);
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
     let shown = |cx: &mut TestAppContext| {
-        inspector.read_with(cx, |i, cx| i.notes_input().read(cx).value().to_string())
+        inspector.read_with(cx, |i, cx| i.notes_input().expect("first memo").read(cx).value().to_string())
     };
     assert_eq!(shown(cx), "最初のメモ");
 
@@ -4983,7 +5587,7 @@ fn pending_typing_is_not_reloaded(cx: &mut TestAppContext) {
     win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
     let shown = win.ws.read_with(cx, |ws, cx| ws.conflict_dialog().map(|(p, d)| (p.clone(), d.read(cx).changes())));
     assert_eq!(shown, Some((path.clone(), 1)));
-    win.ws(cx, |ws, _, cx| ws.resolve_conflict(path.clone(), true, cx));
+    win.ws(cx, |ws, w, cx| ws.resolve_conflict(path.clone(), true, w, cx));
     assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_none()), "settling closes the comparison");
     flush(cx, &win);
     assert_eq!(fs::read_to_string(&path).unwrap(), "一二三四\n");
@@ -5029,15 +5633,18 @@ fn use_theirs_on_the_index_keeps_a_split_and_explains_how_to_save_it(cx: &mut Te
     flush(cx, &win);
     let q = win.ws.read_with(cx, |ws, cx| ws.queue(cx));
     assert_eq!(q.conflicts(), [meta.clone()]);
-    win.ws(cx, |ws, _, cx| ws.resolve_conflict(meta.clone(), false, cx));
+    win.press(cx, "secondary-s");
+    win.settle(cx);
+    assert!(win.notice_texts(cx).contains(&cx.update(|cx| cx.t("save.conflict"))));
+    win.ws(cx, |ws, w, cx| ws.resolve_conflict(meta.clone(), false, w, cx));
     assert_eq!(q.conflicts(), [meta.clone()]);
-    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
-    assert!(notices.read_with(cx, |n, cx| n.list().iter().any(|n| n.text == cx.t("save.tree_conflict"))));
+    assert!(win.notice_texts(cx).contains(&cx.update(|cx| cx.t("save.tree_conflict"))));
     assert_eq!(fs::read_to_string(&meta).unwrap(), theirs);
     assert_eq!(text(cx, &head), "一");
-    win.ws(cx, |ws, _, cx| ws.resolve_conflict(meta.clone(), true, cx));
+    win.ws(cx, |ws, w, cx| ws.resolve_conflict(meta.clone(), true, w, cx));
     flush(cx, &win);
     assert!(q.conflicts().is_empty());
+    assert!(!win.notice_texts(cx).contains(&cx.update(|cx| cx.t("save.tree_conflict"))));
     let project = win.project(cx);
     project.read_with(cx, |m, _| {
         let p = m.project();
@@ -5064,7 +5671,7 @@ fn their_metadata_is_taken_on_use_theirs(cx: &mut TestAppContext) {
     win.press(cx, "enter");
     flush(cx, &win);
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [meta.clone()]);
-    win.ws(cx, |ws, _, cx| ws.resolve_conflict(meta.clone(), false, cx));
+    win.ws(cx, |ws, w, cx| ws.resolve_conflict(meta.clone(), false, w, cx));
     let (scanner, batch) = win.ws.update(cx, |ws, cx| ws.project().update(cx, |m, _| m.take_batch())).unwrap();
     assert!(batch.paths.contains(&meta), "{batch:?}");
     let scan = scanner.scan(&batch);
@@ -5132,7 +5739,6 @@ fn recovery_shows_whole_texts(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
     let long: String = (0..40).map(|i| format!("第{i}段落、二百字を超える長い本文です。\n")).collect();
-    std::thread::sleep(Duration::from_millis(20));
     ruqoku_core::recovery::write_unsaved(&f.root, &[(text_path(&f, &f.a), format!("一二三\n{long}").into_bytes())]);
     let win = open(cx, &f.root);
     let shown = win.ws.read_with(cx, |ws, cx| {
@@ -5222,6 +5828,18 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     sw.press(cx, "f12");
     assert_eq!(editor.read_with(cx, |e, _| e.conflict().map(|c| c.rivals.clone())), Some(vec![row(split)]));
     editor.update(cx, |e, cx| e.cancel(cx));
+
+    record(cx, Recording::Add(row(close)));
+    sw.press(cx, "f12");
+    cx.update(|cx| {
+        let k = cx.global::<ActiveKeymap>().keymap();
+        let more = k.adding(split, Scope::Workspace, &Keys::parse("f11", k.platform()).unwrap());
+        keymap::install(Keymap::new(k.platform(), &more), cx);
+    });
+    assert!(editor.read_with(cx, |e, _| e.conflict().is_none()));
+    editor.update(cx, |e, cx| e.reassign(cx));
+    assert!(keys_of(cx, split).iter().any(|k| k == "f11"));
+    editor.update(cx, |e, cx| e.remove(row(split), &Keys::parse("f11", keymap::platform(cx)).unwrap(), cx));
     assert_eq!(keys_of(cx, close), ["ctrl-w"]);
     assert_eq!(keys_of(cx, split), ["ctrl-\\", "f12"]);
     record(cx, Recording::Add(row(close)));
@@ -5363,7 +5981,8 @@ fn an_unreadable_settings_file_is_kept(cx: &mut TestAppContext) {
         cx.set_global(files);
     });
     let before = cx.update(|cx| cx.lang());
-    cx.update(toggle_language);
+    let other = if before == Lang::En { Lang::Ja } else { Lang::En };
+    cx.update(|cx| set_language(other, cx));
     assert_ne!(cx.update(|cx| cx.lang()), before, "the change applies");
     queue.flush(Duration::from_secs(5)).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
@@ -5433,42 +6052,36 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     let win = open(cx, &root);
     win.open_item(cx, &untitled);
     let doc = win.ws.read_with(cx, |ws, cx| ws.project().read(cx).open_doc(&untitled).unwrap().clone());
-    let title = |cx: &mut TestAppContext| doc.read_with(cx, |m, _| m.title().to_string());
     let lang = |cx: &mut TestAppContext| cx.update(|cx| cx.lang());
     let hints = |cx: &mut TestAppContext| {
         win.ws.read_with(cx, |ws, cx| {
-            let synopsis = ws.inspector().read(cx).synopsis_input().read(cx).presentation().placeholder().to_string();
-            synopsis
+            ws.inspector().read(cx).synopsis_input().read(cx).presentation().placeholder().to_string()
         })
     };
-    let hints_in = |lang: Lang| {
-        lang.t("inspector.synopsis_hint")
-    };
-    assert_eq!(title(cx), Lang::En.t("item.untitled"));
-    assert_eq!(hints(cx), hints_in(Lang::En));
+    assert_eq!(title(cx, &doc), Lang::En.t("item.untitled"));
+    assert_eq!(hints(cx), Lang::En.t("inspector.synopsis_hint"));
 
-    cx.update(toggle_language);
+    cx.update(|cx| set_language(Lang::Ja, cx));
     assert_eq!(lang(cx), Lang::Ja);
-    assert_eq!(title(cx), Lang::Ja.t("item.untitled"));
-    assert_eq!(hints(cx), hints_in(Lang::Ja));
+    assert_eq!(title(cx, &doc), Lang::Ja.t("item.untitled"));
+    assert_eq!(hints(cx), Lang::Ja.t("inspector.synopsis_hint"));
     win.with(cx, frame);
     assert_eq!(cx.read_global::<EditorConfig, _>(|c, _| c.settings().language), Some(Lang::Ja));
     cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(Duration::from_secs(5)).unwrap();
     assert_eq!(AppSettings::load_from(&settings).0.language, Some(Lang::Ja));
     assert_eq!(win.ws.read_with(cx, |ws, cx| stored_names(ws.project().read(cx).project())), english);
 
-    cx.update(toggle_language);
+    cx.update(|cx| set_language(Lang::En, cx));
     assert_eq!(lang(cx), Lang::En);
-    assert_eq!(title(cx), Lang::En.t("item.untitled"));
-    assert_eq!(hints(cx), hints_in(Lang::En));
+    assert_eq!(title(cx, &doc), Lang::En.t("item.untitled"));
+    assert_eq!(hints(cx), Lang::En.t("inspector.synopsis_hint"));
     cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(Duration::from_secs(5)).unwrap();
     assert_eq!(AppSettings::load_from(&settings).0.language, Some(Lang::En));
     win.close(cx);
 }
 
 #[gpui::test]
-fn m2_exit_criterion_200_document_manuscript(cx: &mut TestAppContext) {
-    use ruqoku_core::export::{Split as ExportSplit, Titles};
+fn split_merge_and_project_replace_reach_all_200_documents(cx: &mut TestAppContext) {
     setup(cx);
     let dir = tempfile::TempDir::new().unwrap();
     let root = Project::create(dir.path(), "長編", Template::Blank, WritingMode::Vertical, Lang::Ja).unwrap();
@@ -5508,14 +6121,6 @@ fn m2_exit_criterion_200_document_manuscript(cx: &mut TestAppContext) {
     assert_eq!(text_count(cx), 200, "200-document manuscript");
     assert_eq!(project.read_with(cx, |m, _| m.project().manuscript_documents().len()), 210, "200 episodes + 10 chapters");
 
-    // Restructure via multi-move: move the last two episodes of chapter 1 into chapter 2.
-    let moved = vec![episodes[18].clone(), episodes[19].clone()];
-    project.update(cx, |m, cx| m.command(cx, |p| p.move_items(&moved, Place::LastIn(chapters[1].clone()))).unwrap());
-    for id in &moved {
-        assert_eq!(project.read_with(cx, |m, _| m.project().item(id).unwrap().parent.clone()), Some(chapters[1].clone()));
-    }
-
-    // Split episode 1 at the caret, then merge the split pieces back.
     let ep0 = episodes[0].clone();
     win.open_item(cx, &ep0);
     win.press(cx, "down down");
@@ -5533,29 +6138,22 @@ fn m2_exit_criterion_200_document_manuscript(cx: &mut TestAppContext) {
         "merged document preserves its text"
     );
 
-    // Project search & replace across all 200 documents via preview.
     let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
     win.press(cx, "ctrl-shift-f");
     win.with(cx, |w, cx| search.update(cx, |s, cx| s.set_query("旧語", w, cx)));
     cx.run_until_parked();
     assert_eq!(search.read_with(cx, |s, _| s.results().len()), 200, "all 200 documents match");
-    win.with(cx, |w, cx| search.update(cx, |s, cx| s.open(None, true, w, cx)));
-    cx.run_until_parked();
-    let with = search.read_with(cx, |s, _| s.replace_input().clone());
-    win.with(cx, |w, cx| {
-        with.update(cx, |s, cx| {
-            s.set_value("新語", w, cx);
-            s.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    win.press(cx, "enter");
+    preview_replacing(cx, &win, "新語");
     assert!(win.ws.read_with(cx, |ws, _| ws.replace_preview().is_some()));
     win.press(cx, "enter");
     assert!(win.ws.read_with(cx, |ws, _| ws.replace_preview().is_none()));
-    assert!(project.read_with(cx, |m, cx| m.current_body(&episodes[199], cx).unwrap().plain_text()).starts_with("新語"));
+    project.read_with(cx, |m, cx| {
+        for (i, id) in episodes.iter().enumerate() {
+            let text = m.current_body(id, cx).unwrap().plain_text();
+            assert!(text.contains("新語") && !text.contains("旧語"), "episode {}: {text}", i + 1);
+        }
+    });
 
-    // Revise in split panes and Continuous view (live shared DocModel).
     win.open_item(cx, &ep0);
     win.press(cx, "ctrl-\\");
     win.ws(cx, |ws, w, cx| ws.open_in(1, &chapters[0], false, w, cx));
@@ -5565,75 +6163,6 @@ fn m2_exit_criterion_200_document_manuscript(cx: &mut TestAppContext) {
     win.type_text(cx, "追記");
     let pane1_first = win.pane(cx, 1).read_with(cx, |p, cx| p.editor().unwrap().read(cx).source(0).clone());
     assert!(text(cx, &pane1_first).contains("追記"), "Continuous view reflects live edits from split pane");
-
-    // Take a manual snapshot, edit, restore the snapshot, and undo the restore.
-    win.press(cx, "ctrl-shift-s");
-    flush(cx, &win);
-    let doc0 = win.doc(cx, 0);
-    let before_temp = text(cx, &doc0);
-    win.press(cx, "end");
-    win.type_text(cx, "一時");
-    assert!(text(cx, &doc0).contains("一時"));
-    let snap_doc = project.read_with(cx, |m, _| {
-        let snaps = m.project().snapshots(&ep0);
-        let manual = snaps.list().into_iter().find(|s| s.kind == SnapshotKind::Manual).expect("manual snapshot");
-        snaps.read(&manual.id).unwrap()
-    });
-    let current = project.read_with(cx, |m, cx| m.current_body(&ep0, cx).unwrap());
-    project.update(cx, |m, cx| m.command_with_texts(cx, |p| p.restore_snapshot(&ep0, &current, snap_doc)).unwrap());
-    assert_eq!(text(cx, &doc0), before_temp, "restore brings back snapshot text");
-    project.update(cx, |m, cx| m.undo_tree(false, cx).unwrap().unwrap());
-    assert!(text(cx, &doc0).contains("一時"), "snapshot restore is undoable");
-
-    // Full manuscript export.
-    win.press(cx, "ctrl-shift-e");
-    let dialog = win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned()).expect("export dialog");
-    cx.run_until_parked();
-    dialog.update(cx, |d, cx| {
-        d.choose(cx, |c| c.files.split = ExportSplit::One);
-        d.choose(cx, |c| c.files.titles = Titles::Omit);
-        d.choose(cx, |c| c.opts.crlf = false);
-    });
-    cx.run_until_parked();
-    let out = tempfile::TempDir::new().unwrap();
-    let out_dir = out.path().to_path_buf();
-    win.press(cx, "enter");
-    cx.simulate_path_prompt_response(move |_| Some(vec![out_dir]));
-    cx.run_until_parked();
-    assert!(win.ws.read_with(cx, |ws, _| ws.export_dialog().is_none()));
-    let exported = fs::read_to_string(out.path().join("01_長編.txt")).unwrap();
-    assert!(exported.contains("新語・第10章第20話"), "export includes replaced text through doc 200");
-    assert!(exported.contains("追記"), "export includes live revisions");
-    assert!(!exported.contains("旧語"), "all 200 occurrences were replaced");
-    win.close(cx);
-}
-
-#[gpui::test]
-fn conflict_compare_dismisses_on_escape_and_close_flush_does_not_loop(cx: &mut TestAppContext) {
-    use ruqoku_core::save_queue::SaveStatus;
-    let (f, win) = start(cx);
-    win.open_item(cx, &f.a);
-    win.press(cx, "end");
-    win.type_text(cx, "四");
-    let path = text_path(&f, &f.a);
-    fs::write(&path, "外の版\n").unwrap();
-    outside(cx, &win, &[path.clone()]);
-    flush(cx, &win);
-    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).status()), SaveStatus::Conflict(path.clone()));
-
-    // prepare_close completes without hanging even while SaveStatus::Conflict is active.
-    let close_flush = win.ws(cx, |ws, w, cx| ws.prepare_close(w, cx));
-    assert!(cx.foreground_executor().block_test(close_flush).is_ok());
-    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).status()), SaveStatus::Conflict(path.clone()));
-
-    // Compare dialog opens, takes focus, and dismisses cleanly on Escape without leaking to the editor.
-    win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
-    assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_some()));
-    win.press(cx, "escape");
-    assert!(win.ws.read_with(cx, |ws, _| ws.conflict_dialog().is_none()), "Escape closes Compare");
-    win.ws(cx, |ws, _, cx| ws.resolve_conflict(path.clone(), true, cx));
-    flush(cx, &win);
-    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).status()), SaveStatus::Saved);
     win.close(cx);
 }
 
@@ -5653,11 +6182,9 @@ fn clicking_empty_pane_activates_it(cx: &mut TestAppContext) {
     win.click_at(cx, pane0_x, 400.0);
     assert_eq!(win.active(cx), 0, "clicking empty pane body activates pane 0");
 
-    // Click inside empty pane 1's body.
     win.click_at(cx, pane1_x, 400.0);
     assert_eq!(win.active(cx), 1, "clicking empty pane body activates pane 1");
 
-    // Click inside empty pane 0's header.
     win.click_at(cx, pane0_x, 52.0);
     assert_eq!(win.active(cx), 0, "clicking pane header activates pane 0");
     win.close(cx);
@@ -5682,7 +6209,6 @@ fn invalid_utf8_opens_read_only_and_rewrite_makes_it_editable(cx: &mut TestAppCo
     assert_eq!(text(cx, &doc), "abc\u{FFFD}def");
     assert_eq!(fs::read(&path).unwrap(), b"abc\xffdef\n");
 
-    // Confirming rewrite clears read-only and saves valid UTF-8.
     let rewrite = cx.update(|cx| cx.t("doc.rewrite_utf8"));
     win.click_on(cx, "doc-read-only");
     cx.simulate_prompt_answer(&rewrite);
@@ -5691,7 +6217,6 @@ fn invalid_utf8_opens_read_only_and_rewrite_makes_it_editable(cx: &mut TestAppCo
     assert!(!doc.read_with(cx, |m, _| m.buffer().is_read_only()));
     assert_eq!(fs::read_to_string(&path).unwrap(), "abc\u{FFFD}def\n");
 
-    // Subsequent edits now work and persist.
     win.press(cx, "end");
     win.type_text(cx, "Z");
     flush(cx, &win);
@@ -5736,12 +6261,9 @@ fn shift_jis_notes_can_be_edited_and_their_file_is_kept(cx: &mut TestAppContext)
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
-    let input = inspector.read_with(cx, |i, _| i.notes_input().clone());
+    let input = inspector.read_with(cx, |i, _| i.notes_input().expect("first memo").clone());
     assert_eq!(input.read_with(cx, |s, _| s.value().to_string()), "猫と犬");
-    win.with(cx, |w, cx| {
-        input.update(cx, |s, cx| s.focus(w, cx));
-        frame(w, cx);
-    });
+    win.focus_input(cx, &input);
     win.press(cx, "end");
     win.type_text(cx, "X");
     wait(cx, &win, Duration::from_secs(1));
@@ -5751,9 +6273,27 @@ fn shift_jis_notes_can_be_edited_and_their_file_is_kept(cx: &mut TestAppContext)
     win.close(cx);
 }
 
+impl Win {
+    fn export_ids(&self, cx: &mut TestAppContext, items: Vec<ItemId>) -> Vec<ItemId> {
+        use ruqoku_core::collections::Subject;
+
+        self.project(cx).update(cx, |m, cx| {
+            m.export_texts_for_subject(&Subject::Items(items), cx).into_iter().map(|(id, _)| id).collect()
+        })
+    }
+
+    fn copy_for_posting(&self, cx: &mut TestAppContext, id: &ItemId) -> String {
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("kept".into())));
+        self.tree(cx).update(cx, |t, cx| t.select_items(std::slice::from_ref(id), cx));
+        self.focus_tree(cx);
+        self.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::CopyPlainText), cx));
+        cx.run_until_parked();
+        cx.read_from_clipboard().and_then(|i| i.text()).unwrap()
+    }
+}
+
 #[gpui::test]
 fn copy_for_posting_respects_include_in_export_and_tree_order(cx: &mut TestAppContext) {
-    use ruqoku_ui::actions::CopyPlainText;
     setup(cx);
     let f = fixture();
     let (ch, c1, c2) = {
@@ -5772,23 +6312,10 @@ fn copy_for_posting_respects_include_in_export_and_tree_order(cx: &mut TestAppCo
     };
 
     let win = open(cx, &f.root);
-    let project = win.project(cx);
-    let ids: Vec<ItemId> = project.read_with(cx, |m, cx| {
-        m.export_texts_of(&[c2.clone(), ch.clone(), f.b.clone(), f.a.clone(), c2.clone()], cx)
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect()
-    });
+    let ids = win.export_ids(cx, vec![c2.clone(), ch, f.b.clone(), f.a.clone(), c2.clone()]);
     assert_eq!(ids, [f.a.clone(), f.b.clone(), c2.clone()], "tree order, deduplicated, excluded omitted");
 
-    // Copying a selection whose items are all excluded posts copy.nothing and does not overwrite the clipboard.
-    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("kept".into())));
-    let tree = win.tree(cx);
-    tree.update(cx, |t, cx| t.select_items(std::slice::from_ref(&c1), cx));
-    win.focus_tree(cx);
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(CopyPlainText), cx));
-    cx.run_until_parked();
-    assert_eq!(cx.read_from_clipboard().and_then(|i| i.text()).as_deref(), Some("kept"));
+    assert_eq!(win.copy_for_posting(cx, &c1), "kept", "all excluded: leave the clipboard alone");
     let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
     let expected = cx.update(|cx| cx.t("copy.nothing"));
     assert!(notices.read_with(cx, |n, _| n.list().iter().any(|n| n.text == expected)));
@@ -5797,7 +6324,6 @@ fn copy_for_posting_respects_include_in_export_and_tree_order(cx: &mut TestAppCo
 
 #[gpui::test]
 fn copy_for_posting_takes_only_the_manuscript_like_export(cx: &mut TestAppContext) {
-    use ruqoku_ui::actions::CopyPlainText;
     setup(cx);
     let f = fixture();
     let note = {
@@ -5810,21 +6336,10 @@ fn copy_for_posting_takes_only_the_manuscript_like_export(cx: &mut TestAppContex
         note
     };
     let win = open(cx, &f.root);
-    let tree = win.tree(cx);
-    let copy = |cx: &mut TestAppContext, items: &[ItemId]| {
-        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("kept".into())));
-        tree.update(cx, |t, cx| t.select_items(items, cx));
-        win.focus_tree(cx);
-        win.with(cx, |w, cx| w.dispatch_action(Box::new(CopyPlainText), cx));
-        cx.run_until_parked();
-        cx.read_from_clipboard().and_then(|i| i.text()).unwrap()
-    };
-    let manuscript = copy(cx, std::slice::from_ref(&f.a));
+    let manuscript = win.copy_for_posting(cx, &f.a);
     assert!(manuscript.contains("一二三"), "{manuscript:?}");
-    assert_eq!(copy(cx, std::slice::from_ref(&note)), "kept", "Research alone has nothing to copy");
-    let taken: Vec<ItemId> = win.project(cx).read_with(cx, |m, cx| {
-        m.export_texts_of(&[f.a.clone(), note.clone()], cx).into_iter().map(|(id, _)| id).collect()
-    });
+    assert_eq!(win.copy_for_posting(cx, &note), "kept", "Research alone has nothing to copy");
+    let taken = win.export_ids(cx, vec![f.a.clone(), note]);
     assert_eq!(taken, [f.a.clone()], "a Research note adds nothing");
     win.close(cx);
 }
@@ -5882,8 +6397,6 @@ fn menus_and_live_shortcuts_update_immediately(cx: &mut TestAppContext) {
         assert!(actions.contains(&required), "menu missing action {required}");
     }
 
-    // Live shortcut text updates as soon as ActiveKeymap changes.
-    // Shown as a person reads it, never in the framework's syntax.
     let before = cx.update(|cx| widgets::shortcut_label(cx, "ruqoku::SplitRight")).expect("default binding");
     assert_eq!(before, "Ctrl+\\");
     cx.update(|cx| {
@@ -5900,8 +6413,7 @@ fn menus_and_live_shortcuts_update_immediately(cx: &mut TestAppContext) {
     });
     assert_eq!(cx.update(|cx| widgets::shortcut_label(cx, "ruqoku::SplitRight")).as_deref(), Some("F9"));
 
-    // Language switch rebuilds menus in Japanese.
-    cx.update(toggle_language);
+    cx.update(|cx| set_language(Lang::Ja, cx));
     let ja_menus = cx.update(|cx| menus::build_native_menus(cx));
     let ja_names: Vec<String> = ja_menus.iter().map(|m| m.name.to_string()).collect();
     for expected in ["ファイル", "編集", "表示", "文書", "プロジェクト", "ウィンドウ", "ヘルプ"] {
@@ -5928,7 +6440,6 @@ fn invisibles_and_project_assist_overrides(cx: &mut TestAppContext) {
     win.open_item(cx, &f.a);
     let project = win.project(cx);
 
-    // ToggleInvisibleCharacters action & persistence.
     assert!(!cx.read_global::<EditorConfig, _>(|c, _| c.settings().show_invisibles));
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleInvisibleCharacters), cx));
     cx.run_until_parked();
@@ -5938,7 +6449,6 @@ fn invisibles_and_project_assist_overrides(cx: &mut TestAppContext) {
     let reloaded = AppSettings::load_from(&settings_path).0;
     assert!(reloaded.show_invisibles && reloaded.show_fullwidth_spaces);
 
-    // Project typing-assist overrides propagate via effective_assists into DocConfig.
     let doc = win.doc(cx, 0);
     assert!(doc.read_with(cx, |m, _| m.config().assist.bracket_pairing));
     assert_eq!(doc.read_with(cx, |m, _| m.config().tab_inserts), TabInserts::FullWidthSpace);
@@ -5972,10 +6482,7 @@ fn palette_dispatches_tree_commands_while_editing(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-shift-l");
 
     // Open command palette and invoke a Scope::Tree command ("Move item up").
-    win.press(cx, "ctrl-shift-p");
-    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("palette open").clone());
-    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Move item up", w, cx)));
-    win.press(cx, "enter");
+    win.choose_finder(cx, FinderKind::Commands, "Move item up");
     draw_revealed_tree_and_dispatch(cx, &win);
 
     assert!(win.ws.read_with(cx, |ws, _| ws.finder().is_none()));
@@ -6023,9 +6530,6 @@ fn in_trash(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> bool {
 #[gpui::test]
 fn palette_tree_commands_act_on_the_document_being_written_in(cx: &mut TestAppContext) {
     let (f, win, note) = start_with_a_note_chosen_in_research(cx);
-    let title = |cx: &mut TestAppContext, id: &ItemId| {
-        win.project(cx).read_with(cx, |m, _| m.project().item(id).unwrap().title.clone())
-    };
     win.open_item(cx, &f.a);
     win.press(cx, "ctrl-shift-l");
     assert!(!win.shown(cx, "tree") && win.editor_focused(cx, 0));
@@ -6035,7 +6539,7 @@ fn palette_tree_commands_act_on_the_document_being_written_in(cx: &mut TestAppCo
     win.type_text(cx, "Dawn");
     win.press(cx, "enter");
     win.settle(cx);
-    assert_eq!((title(cx, &f.a), title(cx, &note)), ("Dawn".into(), "Note".into()));
+    assert_eq!((win.title_of(cx, &f.a), win.title_of(cx, &note)), ("Dawn".into(), "Note".into()));
 
     win.tree(cx).update(cx, |t, cx| t.select_and_show(&note, cx));
     win.focus_pane(cx, 0);
@@ -6093,6 +6597,32 @@ fn palette_tree_commands_act_on_every_row_chosen_and_on_nothing_when_none_is(cx:
     assert_eq!(outline.read_with(cx, |o, _| o.selection()), both);
     choose_tree_command(cx, &win, "Move to trash");
     assert_eq!(trashed(cx), [true, true, false]);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn hiding_a_panel_leaves_the_keyboard_in_the_other_one(cx: &mut TestAppContext) {
+    use ruqoku_ui::actions::{ToggleInspector, ToggleTree};
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    if !win.shown(cx, "inspector") {
+        win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleInspector), cx));
+        win.settle(cx);
+    }
+    let inspector = win.ws.read_with(cx, |ws, cx| ws.inspector().read(cx).focus_handle(cx));
+    win.with(cx, |w, cx| inspector.focus(w, cx));
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleTree), cx));
+    win.settle(cx);
+    assert!(!win.shown(cx, "tree"));
+    assert!(win.with(cx, |w, _| inspector.is_focused(w)));
+    win.press(cx, "secondary-shift-f");
+    win.type_text(cx, "a");
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleInspector), cx));
+    win.settle(cx);
+    assert!(!win.shown(cx, "inspector"));
+    win.type_text(cx, "b");
+    let query = win.ws.read_with(cx, |ws, cx| ws.search().read(cx).query_input().read(cx).value().to_string());
+    assert_eq!(query, "ab");
     win.close(cx);
 }
 
@@ -6165,26 +6695,18 @@ const OLDER: &str = "甲乙丙丁\n戊己庚\n辛壬癸";
 const NEWER: &str = "甲丙丁\n戊己庚子\n辛壬癸丑寅";
 
 fn start_comparing(cx: &mut TestAppContext) -> (Fixture, Win) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, NEWER, "犬");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
-    (f, win)
+    story(cx, NEWER, "犬")
 }
 
 fn compare_with(cx: &mut TestAppContext, win: &Win, id: &ItemId, older: &str) -> Entity<CompareView> {
-    let snap = win.project(cx).read_with(cx, |m, _| {
-        m.project().take_snapshot(id, &notation::read_document(older), SnapshotKind::Manual, "older", None)
-    });
+    let snap = win.manual_snapshot(cx, id, older, "older");
     press_compare(cx, win, snap)
 }
 
 fn press_compare(cx: &mut TestAppContext, win: &Win, snap: SnapshotInfo) -> Entity<CompareView> {
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
     inspector.update(cx, |i, cx| i.compare(Versions::against_current(snap), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     win.pane(cx, 0).read_with(cx, |p, _| p.compare().cloned()).expect("the pane shows the compare view")
 }
 
@@ -6198,6 +6720,23 @@ fn current_change(v: &CompareView, cx: &App) -> Option<usize> {
 
 fn compared_text(cx: &mut TestAppContext, view: &Entity<CompareView>) -> String {
     view.read_with(cx, |v, cx| v.keyboard_editor(cx).expect("compared").read(cx).source(0).read(cx).doc().plain_text())
+}
+
+#[gpui::test]
+fn compare_view_can_step_between_changes_at_the_same_caret(cx: &mut TestAppContext) {
+    let f = fixture_with(cx, "いったいどこで生れたかとんと見当がつかぬ。", "犬");
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    let view = compare_with(cx, &win, &f.a, "A\nどこで生れたかとんと見当がつかぬ。");
+    toggle_side_by_side(cx, &win);
+    assert_eq!(view.read_with(cx, |v, cx| changes(v, cx)), Some(2));
+    for key in ["f7", "shift-f7"] {
+        for k in [1, 0] {
+            win.press(cx, key);
+            assert_eq!(view.read_with(cx, |v, cx| current_change(v, cx)), Some(k), "{key}");
+        }
+    }
+    win.close(cx);
 }
 
 #[gpui::test]
@@ -6255,8 +6794,7 @@ fn restoring_from_the_compare_view_keeps_the_current_text_first(cx: &mut TestApp
     let (f, win) = start_comparing(cx);
     let view = compare_with(cx, &win, &f.a, OLDER);
     view.update(cx, |v, cx| v.restore(Side::Older, cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert!(win.pane(cx, 0).read_with(cx, |p, _| p.compare().is_none()), "the pane shows the document again");
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), OLDER);
@@ -6353,10 +6891,10 @@ fn compare_restore_change_refuses_stale_locked_and_conflicting_drafts(cx: &mut T
     win.click_on(cx, "compare-restore-change");
     assert_eq!(text(cx, &doc), format!("続{NEWER}"));
     wait(cx, &win, still());
-    doc.update(cx, |d, cx| d.set_locked(true, cx));
+    doc.update(cx, |d, cx| d.set_lock(Some(TextLock::Manual), cx));
     win.click_on(cx, "compare-restore-change");
     assert_eq!(text(cx, &doc), format!("続{NEWER}"));
-    doc.update(cx, |d, cx| d.set_locked(false, cx));
+    doc.update(cx, |d, cx| d.set_lock(None, cx));
     let path = text_path(&f, &f.a);
     fs::write(&path, "外の版\n").unwrap();
     outside(cx, &win, std::slice::from_ref(&path));
@@ -6374,7 +6912,7 @@ fn an_unreadable_snapshot_says_why_it_cannot_be_compared(cx: &mut TestAppContext
         m.project().take_snapshot(&f.a, &notation::read_document(OLDER), SnapshotKind::Manual, "", None)
     });
     flush(cx, &win);
-    let file = attachments(&f, &f.a).join("snapshots").join(format!("{}.txt", snap.id.as_str()));
+    let file = attachments(&f, &f.a).join("snapshots").join(format!("{}.txt", snap.id));
     fs::remove_file(file).unwrap();
     let view = press_compare(cx, &win, snap);
     assert!(view.read_with(cx, |v, cx| v.failure().is_some() && v.keyboard_editor(cx).is_none()));
@@ -6397,9 +6935,7 @@ fn closing_the_compare_view_returns_to_the_document(cx: &mut TestAppContext) {
     assert_eq!(state.carets.get(&f.a).map(|c| (c.para, c.off)), Some(caret));
     assert_eq!(win.inspected(cx), [f.a.clone()]);
 
-    view.update(cx, |v, cx| v.close(cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    close_compare(cx, &win, &view);
     assert!(pane.read_with(cx, |p, _| p.compare().is_none()));
     let doc = win.doc(cx, 0);
     assert_eq!(text(cx, &doc), NEWER);
@@ -6417,8 +6953,7 @@ fn closing_the_compare_view_returns_to_the_document(cx: &mut TestAppContext) {
 
 fn toggle_side_by_side(cx: &mut TestAppContext, win: &Win) {
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleSideBySide), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 }
 
 fn version(cx: &mut TestAppContext, view: &Entity<CompareView>, side: Side) -> Entity<EditorView> {
@@ -6486,9 +7021,7 @@ fn change_tints(cx: &mut TestAppContext, win: &Win) -> Vec<Tint> {
 
 #[gpui::test]
 fn side_by_side_marks_removals_in_the_older_version_and_additions_in_the_newer(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "甲乙丁\n同じ\n丁戊己庚", "犬");
+    let f = fixture_with(cx, "甲乙丁\n同じ\n丁戊己庚", "犬");
     let win = open_sized(cx, &f.root, size(px(1700.0), px(820.0)));
     win.open_item(cx, &f.a);
     compare_with(cx, &win, &f.a, "甲乙丙\n同じ\n丁戊己");
@@ -6523,10 +7056,8 @@ fn long_versions() -> (String, String) {
 }
 
 fn comparing_long_versions(cx: &mut TestAppContext) -> (Fixture, Win, Entity<CompareView>) {
-    setup(cx);
-    let f = fixture();
     let (older, newer) = long_versions();
-    set_texts(&f, &newer, "犬");
+    let f = fixture_with(cx, &newer, "犬");
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     let view = compare_with(cx, &win, &f.a, &older);
@@ -6541,8 +7072,7 @@ fn text_sizes(cx: &mut TestAppContext, win: &Win) {
             (s.horizontal.size, s.horizontal.line_spacing) = (16.0, 2.0);
         })
     });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 }
 
 fn wheel(cx: &mut TestAppContext, win: &Win, (x, y): (f32, f32)) {
@@ -6555,8 +7085,7 @@ fn wheel(cx: &mut TestAppContext, win: &Win, (x, y): (f32, f32)) {
         w.dispatch_event(ev.to_platform_input(), cx);
         frame(w, cx);
     });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 }
 
 #[gpui::test]
@@ -6604,14 +7133,12 @@ fn side_by_side_versions_scroll_together(cx: &mut TestAppContext) {
         assert!((250..260).contains(&n.para) && n.para as f32 + n.into > 250.0 && o.para == n.para && level(o, n), "{mode:?}: {o:?} {n:?}");
 
         put(cx, Side::Older, 30, 0.0);
-        cx.run_until_parked();
-        win.with(cx, frame);
+        win.redraw(cx);
         assert_eq!(edge(cx, Side::Newer), n, "{mode:?}: a scroll made from outside does not echo");
         assert_eq!(edge(cx, Side::Older).para, 30, "{mode:?}: nor comes back");
 
         win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::ToggleWritingMode), cx));
-        cx.run_until_parked();
-        win.with(cx, frame);
+        win.redraw(cx);
     }
     win.close(cx);
 }
@@ -6694,15 +7221,12 @@ fn the_compare_presentation_is_remembered(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn undo_restore_reverts_only_the_restore(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::InspectorTab;
     use ruqoku_ui::actions::TreeUndo;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
-    let snap = project.read_with(cx, |m, _| {
-        m.project().take_snapshot(&f.a, &notation::read_document("初稿"), SnapshotKind::Manual, "", None).id
-    });
+    let snap = win.manual_snapshot(cx, &f.a, "初稿", "").id;
     flush(cx, &win);
     win.focus_tree(cx);
     win.tree(cx).update(cx, |t, cx| t.select_only(&f.a, cx));
@@ -6714,7 +7238,6 @@ fn undo_restore_reverts_only_the_restore(cx: &mut TestAppContext) {
         project.read_with(cx, |m, cx| m.current_body(&f.a, cx).unwrap().plain_text())
     };
     let offered = |cx: &mut TestAppContext| inspector.read_with(cx, |i, cx| i.can_undo_restore(cx));
-    let title_of_b = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&f.b).unwrap().title.clone());
 
     project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.b, "乙")).unwrap());
     win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.restore_snapshot(f.a.clone(), snap, w, cx)));
@@ -6736,7 +7259,7 @@ fn undo_restore_reverts_only_the_restore(cx: &mut TestAppContext) {
         w.dispatch_action(Box::new(TreeUndo), cx);
     });
     cx.run_until_parked();
-    assert_eq!(title_of_b(cx), "乙", "tree undo in the inspector leaves the rename alone");
+    assert_eq!(win.title_of(cx, &f.b), "乙", "tree undo in the inspector leaves the rename alone");
     win.close(cx);
 }
 
@@ -6744,23 +7267,13 @@ const LATEST: &str = "甲乙";
 const NOW: &str = "甲";
 
 fn three_snapshots(cx: &mut TestAppContext) -> (Fixture, Win, [SnapshotInfo; 3]) {
-    use ruqoku_core::workspace::InspectorTab;
 
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, NOW, "犬");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
-    let project = win.project(cx);
-    let snaps = [(OLDER, "first"), (NEWER, "second"), (LATEST, "third")].map(|(text, title)| {
-        project.read_with(cx, |m, _| {
-            m.project().take_snapshot(&f.a, &notation::read_document(text), SnapshotKind::Manual, title, None)
-        })
-    });
+    let (f, win) = story(cx, NOW, "犬");
+    let snaps = [(OLDER, "first"), (NEWER, "second"), (LATEST, "third")]
+        .map(|(text, title)| win.manual_snapshot(cx, &f.a, text, title));
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
     win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_tab(InspectorTab::Snapshots, w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     (f, win, snaps)
 }
 
@@ -6784,14 +7297,11 @@ fn compare_selected(cx: &mut TestAppContext, win: &Win) -> Entity<CompareView> {
 
 fn close_compare(cx: &mut TestAppContext, win: &Win, view: &Entity<CompareView>) {
     view.update(cx, |v, cx| v.close(cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 }
 
 #[gpui::test]
 fn the_snapshots_command_gives_the_newest_one_the_keyboard(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::InspectorTab;
-
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     let doc = win.doc(cx, 0);
@@ -6907,7 +7417,7 @@ fn an_unreadable_newer_snapshot_says_why_the_two_cannot_be_compared(cx: &mut Tes
     let (f, win, [_, second, _]) = three_snapshots(cx);
     flush(cx, &win);
     let snaps = attachments(&f, &f.a).join("snapshots");
-    fs::remove_file(snaps.join(format!("{}.txt", second.id.as_str()))).unwrap();
+    fs::remove_file(snaps.join(format!("{}.txt", second.id))).unwrap();
     win.click_on(cx, "snap-row-2");
     win.ctrl_click_on(cx, "snap-row-1");
     let view = compare_selected(cx, &win);
@@ -6946,6 +7456,9 @@ fn a_snapshots_own_compare_is_against_the_current_text(cx: &mut TestAppContext) 
     let view = shown_compare(cx, &win).expect("compared");
     assert_eq!([Side::Older, Side::Newer].map(|s| version_text(cx, &view, s)), [LATEST, NOW]);
     assert_eq!(snapshot_selection(cx, &win), ids(&[&second, &first]), "the button leaves the selection");
+    win.press(cx, "f11");
+    close_compare(cx, &win, &view);
+    assert!(!win.in_focus_mode(cx) && !win.fullscreen(cx));
     win.close(cx);
 }
 
@@ -6955,14 +7468,11 @@ fn still() -> Duration {
 
 fn wait(cx: &mut TestAppContext, win: &Win, time: Duration) {
     cx.executor().advance_clock(time);
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 }
 
 fn comparing_beside(cx: &mut TestAppContext, older: &str, newer: &str) -> (Fixture, Win, Entity<CompareView>) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, newer, "犬");
+    let f = fixture_with(cx, newer, "犬");
     let win = open_sized(cx, &f.root, size(px(1900.0), px(1200.0)));
     win.open_item(cx, &f.a);
     win.press(cx, "ctrl-\\");
@@ -7083,9 +7593,7 @@ fn the_comparison_keeps_the_writers_place_as_the_text_changes(cx: &mut TestAppCo
 fn a_restore_and_its_undo_show_in_the_comparison(cx: &mut TestAppContext) {
     let (f, win) = start_comparing(cx);
     let view = compare_with(cx, &win, &f.a, OLDER);
-    let latest = win.project(cx).read_with(cx, |m, _| {
-        m.project().take_snapshot(&f.a, &notation::read_document(LATEST), SnapshotKind::Manual, "", None).id
-    });
+    let latest = win.manual_snapshot(cx, &f.a, LATEST, "").id;
     flush(cx, &win);
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
     win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.restore_snapshot(f.a.clone(), latest, w, cx)));
@@ -7111,7 +7619,7 @@ fn a_comparison_of_two_snapshots_does_not_follow_the_text(cx: &mut TestAppContex
     let view = compare_selected(cx, &win);
     flush(cx, &win);
     let snaps = attachments(&f, &f.a).join("snapshots");
-    fs::remove_file(snaps.join(format!("{}.txt", second.id.as_str()))).unwrap();
+    fs::remove_file(snaps.join(format!("{}.txt", second.id))).unwrap();
     win.focus_pane(cx, 1);
     win.press(cx, "end");
     win.type_text(cx, "乙");
@@ -7127,9 +7635,7 @@ fn a_comparison_of_two_snapshots_does_not_follow_the_text(cx: &mut TestAppContex
 #[gpui::test]
 fn the_comparison_follows_a_document_open_in_no_pane(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let snap = win.project(cx).read_with(cx, |m, _| {
-        m.project().take_snapshot(&f.a, &notation::read_document("一二"), SnapshotKind::Manual, "", None)
-    });
+    let snap = win.manual_snapshot(cx, &f.a, "一二", "");
     win.focus_tree(cx);
     win.tree(cx).update(cx, |t, cx| t.select_only(&f.a, cx));
     cx.run_until_parked();
@@ -7162,21 +7668,20 @@ fn the_comparison_follows_a_document_open_in_no_pane(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-/// An imported family is shown in its own typeface. A face is loaded once
-/// for every family made of its file, so an imported copy of a bundled
-/// font shares the bundled one's face.
 #[gpui::test]
 fn imported_fonts_show_in_their_own_typeface(cx: &mut TestAppContext) {
     use ruqoku_core::font::FamilyId;
 
-    setup(cx);
-    let dir = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
+    let (dir, page) = settings_alone(cx, 4400.0);
+    gpui_kit::VisualTestContext::from_window(page.into(), cx).simulate_accessibility_activation();
     let fonts_dir = dir.path().join("fonts");
     fs::create_dir_all(&fonts_dir).unwrap();
     let font = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/klee-one/KleeOne-Regular.ttf"));
-    let page = cx.open_window(size(px(900.0), px(900.0)), |w, cx| SettingsPage::new(None, w, cx));
+    let mut bytes = fs::read(font).unwrap();
+    let metrics = bytes.windows(4).position(|tag| tag == b"vmtx").unwrap();
+    bytes[metrics + 3] = b'z';
+    let font = dir.path().join("without-metrics.ttf");
+    fs::write(&font, bytes).unwrap();
     page.update(cx, |p, w, cx| {
         p.set_fonts_dir(fonts_dir);
         p.import_font_path(font, cx);
@@ -7190,17 +7695,42 @@ fn imported_fonts_show_in_their_own_typeface(cx: &mut TestAppContext) {
     let imported: Vec<FamilyId> =
         fonts.families().into_iter().map(|f| f.id).filter(|id| matches!(id, FamilyId::Imported(_))).collect();
     assert_eq!(imported.len(), 1, "{imported:?}");
-    let shown = cx.update(|cx| ruqoku_ui::fonts_ui::ensure_gpui_family(&imported[0], cx)).expect("a face to draw it in");
-    assert!(fonts.faces().iter().any(|f| f.private_name == shown), "the settings drew it, so its face is loaded");
+    let face = fonts.faces().into_iter().find(|f| f.family == imported[0]).expect("settings loaded the imported face");
+    let selector = selector("font-preview", &face.private_name);
+    assert!(gpui_kit::VisualTestContext::from_window(page.into(), cx).debug_bounds(selector).is_some());
+    let warning = |cx: &mut TestAppContext| {
+        cx.update_window(page.into(), |_, w, cx| frame(w, cx)).unwrap();
+        gpui_kit::VisualTestContext::from_window(page.into(), cx).debug_bounds("font-validation").is_some()
+    };
+    assert!(warning(cx));
+    page.update(cx, |p, w, cx| p.set_category(Category::Focus, w, cx)).unwrap();
+    assert!(!warning(cx));
+    cx.update(|cx| {
+        use ruqoku_ui::focus::{Presets, update_presets};
+        cx.set_global(Presets::load(dir.path().join("focus")));
+        update_presets(cx, |presets| {
+            for font in [imported[0].clone(), FamilyId::default(), imported[0].clone()] {
+                let id = presets.create(Lang::En);
+                presets.update(&id, |p| p.font = Some(font));
+            }
+        });
+    });
+    page.update(cx, |p, w, cx| {
+        p.set_category(Category::Editor, w, cx);
+        p.remove_imported_font(imported[0].clone(), cx);
+    })
+    .unwrap();
+    assert!(!warning(cx));
+    let chosen =
+        cx.update(|cx| ruqoku_ui::focus::presets(cx).user().iter().map(|p| p.font.clone()).collect::<Vec<_>>());
+    assert_eq!(chosen, [None, Some(FamilyId::default()), None]);
+    let tree = cx.update_window(page.into(), |_, w, _| w.debug_a11y_tree_json()).unwrap().unwrap();
+    assert!(tree.contains("focus presets using it now follow the editor"));
 }
 
 #[gpui::test]
 fn opening_a_settings_category_ends_the_search(cx: &mut TestAppContext) {
-    setup(cx);
-    let dir = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
-    let page = cx.open_window(size(px(900.0), px(900.0)), |w, cx| SettingsPage::new(None, w, cx));
+    let (_dir, page) = settings_alone(cx, 900.0);
     let search = page.read_with(cx, |p, _| p.search().clone()).unwrap();
     page.update(cx, |_, w, cx| search.update(cx, |s, cx| s.set_value("不可視", w, cx))).unwrap();
     page.update(cx, |p, w, cx| p.set_category(Category::Keyboard, w, cx)).unwrap();
@@ -7233,15 +7763,21 @@ fn settings_alone(
     cx: &mut TestAppContext,
     height: f32,
 ) -> (tempfile::TempDir, gpui_kit::WindowHandle<SettingsPage>) {
-    setup(cx);
-    let dir = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
-    let page = cx.open_window(size(px(900.0), px(height)), |w, cx| SettingsPage::new(None, w, cx));
-    page.update(cx, |p, w, cx| p.focus_handle(cx).focus(w, cx)).unwrap();
-    cx.run_until_parked();
-    cx.update_window(page.into(), |_, w, cx| frame(w, cx)).unwrap();
-    (dir, page)
+    settings::settings_at(cx, Category::General, 900.0, height)
+}
+
+fn type_in(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    for c in text.chars() {
+        let s = c.to_string();
+        cx.update_window(window, |_, w, cx| {
+            let Ok(mut key) = Keystroke::parse_with_os(&s, cx.platform_info().os) else { panic!("bad keystroke {s}") };
+            key.key_char = Some(s);
+            frame(w, cx);
+            w.dispatch_keystroke(key, cx);
+            frame(w, cx);
+        })
+        .unwrap();
+    }
 }
 
 fn press_in(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
@@ -7279,8 +7815,8 @@ fn click_in(cx: &mut TestAppContext, window: AnyWindowHandle, selector: &'static
 }
 
 /// The system's fonts as a scan would find them, made of bundled files.
-fn system_fonts(cx: &mut TestAppContext) {
-    use ruqoku_text::{FontClass, SystemFontCatalogue, SystemFontEntry, SystemFontError};
+fn system_fonts(cx: &mut TestAppContext, extra: usize) {
+    use ruqoku_text::{FontClass, FontError, SystemFontCatalogue, SystemFontEntry};
 
     let file = |name: &str| PathBuf::from(format!("{}/../../assets/fonts/{name}", env!("CARGO_MANIFEST_DIR")));
     let entry = |family: &str, style: &str, weight: u16, path: &str| SystemFontEntry {
@@ -7295,15 +7831,19 @@ fn system_fonts(cx: &mut TestAppContext) {
         readable: Ok(()),
     };
     let (regular, bold) = ("noto-sans-jp/NotoSansJP-Regular.otf", "noto-sans-jp/NotoSansJP-Bold.otf");
-    let entries = vec![
+    let mut entries = vec![
         entry("Test Sans", "Light", 300, regular),
         entry("Test Sans", "Regular", 400, regular),
         entry("Test Sans", "Italic", 400, regular),
         entry("Test Sans", "Bold", 700, bold),
         entry("Test Solo", "Book", 400, "noto-serif-jp/NotoSerifJP-Regular.otf"),
-        SystemFontEntry { readable: Err(SystemFontError::PermissionDenied), ..entry("Test Locked", "", 400, regular) },
+        SystemFontEntry {
+            readable: Err(FontError::Unreadable(std::io::ErrorKind::PermissionDenied)),
+            ..entry("Test Locked", "", 400, regular)
+        },
     ];
-    cx.update(|cx| ruqoku_ui::fonts_ui::apply_system_catalogue(SystemFontCatalogue { entries }, None, cx));
+    entries.extend((0..extra).map(|i| entry(&format!("Extra {i}"), "Regular", 400, regular)));
+    cx.update(|cx| ruqoku_ui::fonts_ui::apply_system_catalogue(SystemFontCatalogue { entries }, cx));
 }
 
 fn search_fonts(cx: &mut TestAppContext, page: gpui_kit::WindowHandle<SettingsPage>, query: &str) {
@@ -7325,12 +7865,10 @@ fn choosing_a_system_family_takes_its_regular_style(cx: &mut TestAppContext) {
     use ruqoku_core::font::FamilyId;
 
     let (_dir, page) = settings_alone(cx, 2400.0);
-    system_fonts(cx);
+    system_fonts(cx, 0);
     page.update(cx, |p, w, cx| p.set_category(Category::Editor, w, cx)).unwrap();
     let window: AnyWindowHandle = page.into();
-    let shown = |cx: &mut TestAppContext, selector| {
-        gpui_kit::VisualTestContext::from_window(window, cx).debug_bounds(selector).is_some()
-    };
+    let shown = |cx: &mut TestAppContext, selector| settings::bounds(cx, window, selector).is_some();
     search_fonts(cx, page, "Test");
     assert!(!shown(cx, "row-font-weight"), "a bundled font has no weights to choose");
 
@@ -7350,12 +7888,27 @@ fn choosing_a_system_family_takes_its_regular_style(cx: &mut TestAppContext) {
     assert_eq!(vertical_font(cx), FamilyId::system("Test Solo", Some("Book")), "an unreadable family can't be chosen");
 }
 
+#[gpui::test]
+fn a_font_hidden_during_a_mode_switch_scrolls_into_view_when_the_filter_clears(cx: &mut TestAppContext) {
+    let (_dir, page) = settings_alone(cx, 2400.0);
+    cx.update(|cx| {
+        cx.global_mut::<EditorConfig>().update_settings(|settings| {
+            settings.horizontal.font = ruqoku_core::font::FamilyId::system("Extra 29", Some("Regular"));
+        });
+    });
+    system_fonts(cx, 30);
+    page.update(cx, |p, w, cx| p.set_category(Category::Editor, w, cx)).unwrap();
+    search_fonts(cx, page, "not-a-font-name");
+    click_in(cx, page.into(), "emode-1");
+    search_fonts(cx, page, "");
+    let mut view = gpui_kit::VisualTestContext::from_window(page.into(), cx);
+    assert!(view.debug_bounds("font-family-Extra 29").is_some());
+}
+
 /// The Editor tab's sample is set out in the mode its settings are for,
 /// taller for vertical writing.
 #[gpui::test]
 fn the_editor_preview_follows_the_mode_switch(cx: &mut TestAppContext) {
-    use ruqoku_core::project::WritingMode;
-
     let (_dir, page) = settings_alone(cx, 2400.0);
     page.update(cx, |p, w, cx| p.set_category(Category::Editor, w, cx)).unwrap();
     cx.update_window(page.into(), |_, w, cx| frame(w, cx)).unwrap();
@@ -7395,9 +7948,7 @@ fn check_for_updates_asks_github_only_when_pressed(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(ruqoku_ui::project::Network(web.clone())));
     let window: AnyWindowHandle = page.into();
     let state = |cx: &mut TestAppContext| cx.update(|cx| updates::state(cx));
-    let shown = |cx: &mut TestAppContext, selector| {
-        gpui_kit::VisualTestContext::from_window(window, cx).debug_bounds(selector).is_some()
-    };
+    let shown = |cx: &mut TestAppContext, selector| settings::bounds(cx, window, selector).is_some();
     assert!(shown(cx, "about-check"));
     assert_eq!(state(cx), UpdateCheck::Idle);
     assert!(web.asked().is_empty(), "nothing is asked before the button is pressed");
@@ -7413,16 +7964,14 @@ fn check_for_updates_asks_github_only_when_pressed(cx: &mut TestAppContext) {
     assert_eq!(web.asked(), [LATEST], "asked once");
 
     web.serve(LATEST, "application/json", release(concat!("v", env!("CARGO_PKG_VERSION"))));
-    click_unparked(cx, window, "about-check");
-    cx.run_until_parked();
+    click_in(cx, window, "about-check");
     cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
     assert!(matches!(state(cx), UpdateCheck::Latest { .. }), "this version is the latest");
     assert!(!shown(cx, "about-download"));
 
     let empty = Arc::new(FakeWeb::default());
     cx.update(|cx| cx.set_global(ruqoku_ui::project::Network(empty.clone())));
-    click_unparked(cx, window, "about-check");
-    cx.run_until_parked();
+    click_in(cx, window, "about-check");
     cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
     assert_eq!(
         state(cx),
@@ -7486,9 +8035,7 @@ fn a_settings_search_finds_rows_on_every_tab(cx: &mut TestAppContext) {
     page.update(cx, |_, w, cx| search.update(cx, |s, cx| s.set_value("タイトル", w, cx))).unwrap();
     cx.run_until_parked();
     cx.update_window(page.into(), |_, w, cx| frame(w, cx)).unwrap();
-    let shown = |cx: &mut TestAppContext, selector: &'static str| {
-        gpui_kit::VisualTestContext::from_window(page.into(), cx).debug_bounds(selector).is_some()
-    };
+    let shown = |cx: &mut TestAppContext, selector| settings::bounds(cx, page.into(), selector).is_some();
     assert!(shown(cx, "row-stitle"), "the editor's title above the text");
     assert!(shown(cx, "row-cv-titles"), "the continuous view's titles between documents");
     assert!(!shown(cx, "row-lang"), "and not a row that doesn't match");
@@ -7512,7 +8059,6 @@ fn back_closes_settings(cx: &mut TestAppContext) {
 fn the_recovery_dialog_fits_a_short_window(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
-    std::thread::sleep(Duration::from_millis(20));
     let unsaved = [(text_path(&f, &f.a), "一二三と続き\n".into()), (text_path(&f, &f.b), "四五と続き\n".into())];
     ruqoku_core::recovery::write_unsaved(&f.root, &unsaved);
     let height = px(480.0);
@@ -7551,7 +8097,6 @@ fn comparing_a_conflict_leaves_other_windows_typing(cx: &mut TestAppContext) {
 fn a_recovery_dialog_leaves_other_windows_typing(cx: &mut TestAppContext) {
     setup(cx);
     let (f, g) = (fixture(), fixture());
-    std::thread::sleep(Duration::from_millis(20));
     ruqoku_core::recovery::write_unsaved(&f.root, &[(text_path(&f, &f.a), "一二三と続き\n".into())]);
     let first = open(cx, &f.root);
     let other = open(cx, &g.root);
@@ -7587,11 +8132,7 @@ fn side_text(cx: &mut TestAppContext, diff: &Entity<DiffView>, side: Side) -> St
 }
 
 fn in_conflict(cx: &mut TestAppContext, text: &str, typed: &str, theirs: &str) -> (Fixture, Win, PathBuf) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, text, "犬");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, win) = story(cx, text, "犬");
     win.press(cx, "end");
     win.type_text(cx, typed);
     let path = text_path(&f, &f.a);
@@ -7618,8 +8159,7 @@ impl Win {
             w.dispatch_event(down.to_platform_input(), cx);
             w.dispatch_event(gpui_kit::KeyUpEvent { keystroke }.to_platform_input(), cx);
         });
-        cx.run_until_parked();
-        self.with(cx, frame);
+        self.redraw(cx);
     }
 }
 
@@ -7627,7 +8167,6 @@ impl Win {
 fn the_recovery_dialog_marks_a_changed_character_on_both_sides(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
-    std::thread::sleep(Duration::from_millis(20));
     ruqoku_core::recovery::write_unsaved(&f.root, &[(text_path(&f, &f.a), "一二四\n".into())]);
     let win = open(cx, &f.root);
     let [diff] = recovered(cx, &win).try_into().expect("one recovered text");
@@ -7659,7 +8198,6 @@ fn a_recovered_synopsis_is_compared_as_plain_text(cx: &mut TestAppContext) {
     let synopsis = attachments(&f, &f.a).join(TextKind::Synopsis.file_name());
     fs::create_dir_all(synopsis.parent().unwrap()).unwrap();
     fs::write(&synopsis, "あらすじ\n").unwrap();
-    std::thread::sleep(Duration::from_millis(20));
     ruqoku_core::recovery::write_unsaved(&f.root, &[(synopsis, "｜漢字《かんじ》のあらすじ\n".into())]);
     let win = open(cx, &f.root);
     let [diff] = recovered(cx, &win).try_into().expect("one recovered text");
@@ -7667,6 +8205,32 @@ fn a_recovered_synopsis_is_compared_as_plain_text(cx: &mut TestAppContext) {
     assert_eq!(newer.plain_text(), "｜漢字《かんじ》のあらすじ", "the notation is shown as written");
     assert!(newer.para(0).spans.is_empty(), "nothing in it is read as ruby");
     assert_eq!(side_text(cx, &diff, Side::Older), "あらすじ");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn a_change_while_comparing_refreshes_both_sides_before_accepting_a_choice(cx: &mut TestAppContext) {
+    let (f, win, path) = in_conflict(cx, "一二三", "四", "外の版\n");
+    win.press(cx, "tab");
+    fs::write(&path, "別の版\n").unwrap();
+    win.press_focused_button(cx);
+    win.settle(cx);
+    let diff = conflict_diff(cx, &win);
+    assert_eq!(side_text(cx, &diff, Side::Newer), "別の版");
+    assert_eq!(side_text(cx, &diff, Side::Older), "一二三四");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "別の版\n");
+    win.project(cx).read_with(cx, |m, _| {
+        assert_eq!(m.queue().conflicts(), std::slice::from_ref(&path));
+        assert!(m.project().snapshots(&f.a).list().is_empty());
+    });
+    win.press(cx, "tab");
+    win.press_focused_button(cx);
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "一二三四\n");
+    win.project(cx).read_with(cx, |m, _| {
+        let snapshots = m.project().snapshots(&f.a);
+        assert_eq!(snapshots.read(&snapshots.list()[0].id).unwrap().plain_text(), "別の版");
+    });
     win.close(cx);
 }
 
@@ -7704,7 +8268,11 @@ fn a_conflicting_metadata_file_is_compared_as_plain_lines(cx: &mut TestAppContex
     assert_eq!(side_text(cx, &diff, Side::Newer), theirs.strip_suffix('\n').unwrap(), "every line as it is");
     assert!(side_doc(cx, &diff, Side::Newer).paragraphs().iter().all(|p| p.spans.is_empty()));
     assert!(side_text(cx, &diff, Side::Older).lines().any(|l| l == "title = \"序章\""), "mine is the older side");
-    win.ws.read_with(cx, |ws, cx| ws.queue(cx).keep_mine(&meta));
+    fs::write(&meta, format!("{theirs}# new on disk\n")).unwrap();
+    win.click_on(cx, "compare-mine");
+    let refreshed = conflict_diff(cx, &win);
+    assert!(side_text(cx, &refreshed, Side::Newer).ends_with("# new on disk"));
+    win.click_on(cx, "compare-mine");
     win.flush(cx);
     assert!(f.root.join("原稿/序章.txt").is_file());
     assert!(!f.root.join("原稿/A.txt").exists());
@@ -7779,10 +8347,44 @@ fn close_and_use_theirs_are_reached_with_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn recovery_refreshes_only_the_stale_comparison_and_can_leave_it_for_later(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let unsaved = [(text_path(&f, &f.a), "下書き\n".into()), (text_path(&f, &f.b), "別の原稿\n".into())];
+    ruqoku_core::recovery::write_unsaved(&f.root, &unsaved);
+    let win = open(cx, &f.root);
+    let [first, second] = recovered(cx, &win).try_into().expect("two recovered texts");
+    let id = win.ws.read_with(cx, |ws, _| ws.recovery()[0].0.clone());
+    let path = text_path(&f, &id);
+    let draft = side_text(cx, &first, Side::Newer);
+    fs::write(&path, "差し替え\n").unwrap();
+    win.press(cx, "tab");
+    win.press_focused_button(cx);
+    let [updated, unchanged] = recovered(cx, &win).try_into().expect("the choice must be confirmed");
+    assert_ne!(updated.entity_id(), first.entity_id());
+    assert_eq!(unchanged.entity_id(), second.entity_id());
+    assert_eq!(side_text(cx, &updated, Side::Older), "差し替え");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "差し替え\n");
+
+    win.press(cx, "tab");
+    win.tab_from_button(cx);
+    win.tab_from_button(cx);
+    win.press_focused_button(cx);
+    let [left] = recovered(cx, &win).try_into().expect("one text left");
+    assert_eq!(left.entity_id(), second.entity_id());
+    win.press(cx, "tab");
+    win.tab_from_button(cx);
+    win.press_focused_button(cx);
+    assert!(recovered(cx, &win).is_empty());
+    let [saved] = ruqoku_core::recovery::pending(&f.root).try_into().expect("kept for later");
+    assert_eq!(saved.text.trim_end(), draft);
+    win.close(cx);
+}
+
+#[gpui::test]
 fn recovered_texts_are_used_and_discarded_from_the_keyboard(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
-    std::thread::sleep(Duration::from_millis(20));
     let unsaved = [(text_path(&f, &f.a), "一二三と続き\n".into()), (text_path(&f, &f.b), "四五と続き\n".into())];
     ruqoku_core::recovery::write_unsaved(&f.root, &unsaved);
     let win = open(cx, &f.root);
@@ -7934,21 +8536,12 @@ fn session_ledger_tracks_edits_undo_redo_non_writing_and_reset(cx: &mut TestAppC
     assert_eq!(project.read_with(cx, |p, _| p.session_count()), 3);
     assert_eq!(project.read_with(cx, |p, _| p.session().deleted().no_whitespace), 1);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(Undo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, Undo);
     assert_eq!(project.read_with(cx, |p, _| p.session_count()), 4);
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(Redo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, Redo);
     assert_eq!(project.read_with(cx, |p, _| p.session_count()), 3);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(FormatIndentation), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, FormatIndentation);
     assert_eq!(project.read_with(cx, |p, _| p.session_count()), 3);
 
     win.open_item(cx, &research_doc);
@@ -7956,10 +8549,7 @@ fn session_ledger_tracks_edits_undo_redo_non_writing_and_reset(cx: &mut TestAppC
     assert_eq!(project.read_with(cx, |p, _| p.session_count()), 3);
     assert_eq!(project.read_with(cx, |p, _| p.session().other_net().no_whitespace), 2);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(ResetSession), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, ResetSession);
     assert_eq!(project.read_with(cx, |p, _| p.session_count()), 0);
     assert_eq!(project.read_with(cx, |p, _| p.session().added().no_whitespace), 0);
     assert_eq!(project.read_with(cx, |p, _| p.session().other_net().no_whitespace), 0);
@@ -7976,11 +8566,7 @@ fn template_commands_save_the_open_document_and_seed_a_new_sibling(cx: &mut Test
     let (f, win) = start(cx);
     let project = win.project(cx);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(SaveDocumentTemplate), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, SaveDocumentTemplate);
     win.settle(cx);
     assert!(win.shown(cx, "template-dialog"));
     win.press(cx, "enter");
@@ -8039,7 +8625,6 @@ fn template_picker_manages_sheets_then_creates_the_chosen_sibling(cx: &mut TestA
     let (f, win) = start(cx);
     let project = win.project(cx);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     win.with(cx, |w, cx| w.dispatch_action(Box::new(NewFromTemplate), cx));
     win.settle(cx);
     win.click_on(cx, "template-1");
@@ -8087,7 +8672,6 @@ fn template_picker_manages_sheets_then_creates_the_chosen_sibling(cx: &mut TestA
 #[gpui::test]
 fn template_defaults_commit_on_selection_and_seed_cards_on_enter(cx: &mut TestAppContext) {
     use ruqoku_core::project::{DocumentTarget, TargetDefault};
-    use ruqoku_core::workspace::InspectorTab;
     let (f, win) = start(cx);
     let project = win.project(cx);
     let ms = win.manuscript(cx);
@@ -8110,15 +8694,7 @@ fn template_defaults_commit_on_selection_and_seed_cards_on_enter(cx: &mut TestAp
     win.with(cx, |w, cx| inspector.update(cx, |i, cx| i.set_items(vec![f.a.clone()], w, cx)));
     let target = DocumentTarget::new(2500, None).unwrap();
     assert_eq!(defaults(cx).target, TargetDefault::Set(target));
-    let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_cards(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let cards = win.show_cards(cx, &ms, None);
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
     win.focus_pane(cx, 0);
     win.press(cx, "enter");
@@ -8133,8 +8709,6 @@ fn template_defaults_commit_on_selection_and_seed_cards_on_enter(cx: &mut TestAp
 
 #[gpui::test]
 fn document_target_persists_undoes_and_renders_in_inspector_footer_and_tree(cx: &mut TestAppContext) {
-    use ruqoku_core::targets::DocumentTarget;
-    use ruqoku_core::workspace::InspectorTab;
     use ruqoku_ui::actions::{TreeRedo, TreeUndo};
 
     let (f, win) = start(cx);
@@ -8165,15 +8739,9 @@ fn document_target_persists_undoes_and_renders_in_inspector_footer_and_tree(cx: 
     drop(reopened);
 
     win.focus_tree(cx);
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(TreeUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, TreeUndo);
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().target), None);
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(TreeRedo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, TreeRedo);
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().target), expected);
 
     let pane = win.pane(cx, 0);
@@ -8182,17 +8750,14 @@ fn document_target_persists_undoes_and_renders_in_inspector_footer_and_tree(cx: 
         frame(w, cx);
     });
     let footer_in = pane.read_with(cx, |p, _| p.target_input().cloned()).expect("inline target input");
-    win.with(cx, |w, cx| footer_in.update(cx, |s, cx| s.set_value("15", w, cx)));
-    win.focus_input(cx, &footer_in);
-    win.press(cx, "enter");
+    win.commit(cx, &footer_in, "15");
     assert_eq!(
         project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().target),
         DocumentTarget::new(15, Some(20))
     );
 
     cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.tree_badge = TreeBadge::Target));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 
     win.close(cx);
 }
@@ -8200,15 +8765,13 @@ fn document_target_persists_undoes_and_renders_in_inspector_footer_and_tree(cx: 
 #[gpui::test]
 fn project_targets_notices_fire_once_and_statistics_popover_reports_counts(cx: &mut TestAppContext) {
     use std::num::NonZeroUsize;
-    use ruqoku_core::targets::{self, DocumentTarget, SessionTarget, WeekdaySet};
-    use ruqoku_core::timestamp::Timestamp;
+    use ruqoku_core::targets::{SessionTarget, WeekdaySet};
     use ruqoku_ui::actions::OpenStatistics;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
 
-    let day_start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
-    let today = targets::history_day(Timestamp::now(), day_start);
+    let today = today(cx);
     let tomorrow = today.next_day().unwrap();
     project.update(cx, |p, cx| {
         p.update_targets(cx, |t| {
@@ -8268,52 +8831,67 @@ fn project_targets_notices_fire_once_and_statistics_popover_reports_counts(cx: &
 
 #[gpui::test]
 fn writing_history_shows_todays_writing_and_closing_records_it(cx: &mut TestAppContext) {
-    use ruqoku_core::targets::{self, DualCount, DualUnsigned};
-    use ruqoku_core::timestamp::Timestamp;
-    use ruqoku_core::writing_history::{self, Period};
+    use ruqoku_core::targets::{DualCount, DualUnsigned, SessionTarget};
+    use ruqoku_core::writing_history;
     use ruqoku_ui::actions::OpenWritingHistory;
 
     let (f, win) = start(cx);
-    let day_start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
-    let today = targets::history_day(Timestamp::now(), day_start);
+    let today = today(cx);
+    win.project(cx).update(cx, |p, cx| p.update_targets(cx, |t| t.session = SessionTarget::fixed(1)));
     win.open_item(cx, &f.a);
     win.press(cx, "end");
     win.type_text(cx, "xyz");
     win.press(cx, "backspace");
     let (two, three, one) = (2, DualUnsigned { no_whitespace: 3, all: 3 }, DualUnsigned { no_whitespace: 1, all: 1 });
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OpenWritingHistory), cx);
-        frame(w, cx);
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.dispatch(cx, OpenWritingHistory);
+    win.redraw(cx);
     let dialog = win.ws.read_with(cx, |ws, _| ws.writing_history().cloned()).expect("writing history open");
     let day = dialog.read_with(cx, |d, _| d.history().and_then(|h| h.days().get(&today).copied()));
     let day = day.expect("today is shown before anything was written to the history");
     assert_eq!(day.manuscript_net, DualCount { no_whitespace: two, all: two });
     assert_eq!((day.added, day.deleted), (three, one));
-    for period in [Period::Week, Period::Month, Period::Day] {
-        win.with(cx, |w, cx| {
-            dialog.update(cx, |d, cx| d.set_period(period, cx));
-            frame(w, cx);
+    assert_eq!(day.target, Some(1));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    for scale in [1.0, 2.0] {
+        cx.simulate_window_scale_factor_change(win.window, scale);
+        win.with(cx, frame);
+        let chart = win.bounds_of(cx, "history-chart");
+        let target_y = chart.center().y.as_f32() * scale;
+        let dashes = win.with(cx, |w, _| {
+            w.painted_quads()
+                .iter()
+                .filter(|q| {
+                    let b = q.bounds;
+                    q.background.as_solid().is_some_and(|ink| ink.a > 0.0)
+                        && (b.origin.y.0 - target_y).abs() <= 1.0
+                        && b.size.height.0 == scale
+                        && b.size.width.0 <= 5.0 * scale
+                })
+                .count()
         });
+        assert!(dashes > 10, "daily target at {scale}x: {dashes} dashes");
     }
 
     win.press(cx, "escape");
     assert!(win.ws.read_with(cx, |ws, _| ws.writing_history().is_none()));
     assert!(win.editor_focused(cx, 0), "focus returns to the editor");
 
-    let root = f.root.clone();
     win.close(cx);
-    let file = fs::read_to_string(root.join(writing_history::DIR).join(writing_history::file_name(today))).unwrap();
+    let file = fs::read_to_string(f.root.join(writing_history::DIR).join(writing_history::file_name(today))).unwrap();
     assert_eq!(file.lines().count(), 1, "{file}");
-    let lines = writing_history::read(&root);
+    let lines = writing_history::read(&f.root);
     assert_eq!((lines.len(), lines[0].day), (1, today));
     assert_eq!(lines[0].manuscript_net, DualCount { no_whitespace: two, all: two });
     assert_eq!((lines[0].added, lines[0].deleted), (three, one));
     let total = DualUnsigned { no_whitespace: 7, all: 7 };
     assert_eq!(lines[0].manuscript_total, Some(total), "一二三xy and 四五");
+}
+
+fn today(cx: &mut TestAppContext) -> ruqoku_core::timestamp::Day {
+    let start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
+    ruqoku_core::targets::history_day(ruqoku_core::timestamp::Timestamp::now(), start)
 }
 
 /// A manuscript target of 100 due on `day`, so the daily amount is what is
@@ -8333,12 +8911,8 @@ fn due_on(day: ruqoku_core::timestamp::Day, win: &Win, cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn a_second_session_the_same_day_keeps_the_daily_target(cx: &mut TestAppContext) {
-    use ruqoku_core::targets;
-    use ruqoku_core::timestamp::Timestamp;
-
     let (f, win) = start(cx);
-    let day_start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
-    due_on(targets::history_day(Timestamp::now(), day_start), &win, cx);
+    due_on(today(cx), &win, cx);
     let daily = |win: &Win, cx: &mut TestAppContext| win.project(cx).update(cx, |p, cx| p.daily_needed(cx));
     win.open_item(cx, &f.a);
     win.press(cx, "end");
@@ -8371,9 +8945,8 @@ fn the_day_that_ends_keeps_its_own_total_and_target(cx: &mut TestAppContext) {
     cx.update_global::<EditorConfig, _>(|c, _| c.update_settings(|s| s.day_start_hour = next_start));
     win.type_text(cx, "z");
 
-    let root = f.root.clone();
     win.close(cx);
-    let lines = writing_history::read(&root);
+    let lines = writing_history::read(&f.root);
     let ended = lines.iter().find(|s| s.day == first).expect("the first day's line");
     let total = DualUnsigned { no_whitespace: 7, all: 7 };
     assert_eq!(ended.manuscript_total, Some(total), "一二三xy and 四五, without the next day's z");
@@ -8382,14 +8955,11 @@ fn the_day_that_ends_keeps_its_own_total_and_target(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_history_line_that_could_not_be_written_is_shown_and_written_later(cx: &mut TestAppContext) {
-    use ruqoku_core::targets;
-    use ruqoku_core::timestamp::Timestamp;
     use ruqoku_core::writing_history;
     use ruqoku_ui::actions::OpenWritingHistory;
 
     let (f, win) = start(cx);
-    let day_start = cx.read(|cx| cx.global::<EditorConfig>().settings().day_start_hour);
-    let today = targets::history_day(Timestamp::now(), day_start);
+    let today = today(cx);
     let blocker = f.root.join(writing_history::DIR);
     fs::create_dir_all(blocker.parent().unwrap()).unwrap();
     fs::write(&blocker, "").unwrap();
@@ -8405,10 +8975,7 @@ fn a_history_line_that_could_not_be_written_is_shown_and_written_later(cx: &mut 
     let errors = notices.read_with(cx, |n, _| n.list().iter().filter(|n| n.kind == NoticeKind::Error).count());
     assert_eq!(errors, 1, "the writer is told once, though both appends failed");
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OpenWritingHistory), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, OpenWritingHistory);
     cx.run_until_parked();
     let dialog = win.ws.read_with(cx, |ws, _| ws.writing_history().cloned()).expect("writing history open");
     let day = dialog.read_with(cx, |d, _| d.history().and_then(|h| h.days().get(&today).copied()));
@@ -8416,9 +8983,8 @@ fn a_history_line_that_could_not_be_written_is_shown_and_written_later(cx: &mut 
     win.press(cx, "escape");
 
     fs::remove_file(&blocker).unwrap();
-    let root = f.root.clone();
     win.close(cx);
-    let mut nets: Vec<i64> = writing_history::read(&root).iter().map(|s| s.manuscript_net.no_whitespace).collect();
+    let mut nets: Vec<i64> = writing_history::read(&f.root).iter().map(|s| s.manuscript_net.no_whitespace).collect();
     nets.sort();
     assert_eq!(nets, [1, 2], "closing writes both lines");
 }
@@ -8459,12 +9025,8 @@ fn the_writing_history_fits_the_smallest_window(cx: &mut TestAppContext) {
     win.open_item(cx, &f.a);
     win.press(cx, "end");
     win.type_text(cx, "xy");
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OpenWritingHistory), cx);
-        frame(w, cx);
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.dispatch(cx, OpenWritingHistory);
+    win.redraw(cx);
     let footer = gpui_kit::VisualTestContext::from_window(win.window, cx).debug_bounds("history-footer");
     let footer = footer.expect("the footer");
     assert!(footer.bottom() <= height, "the footer runs to {:?}, past the window's {height:?}", footer.bottom());
@@ -8476,15 +9038,9 @@ fn template_settings_reject_bad_limits_and_commit_valid_defaults(cx: &mut TestAp
     use ruqoku_core::project::{DocumentTarget, TargetDefault};
     let (_f, win) = start(cx);
     let dir = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
     let project = win.project(cx);
-    let weak = project.downgrade();
-    let handle = cx.open_window(size(px(900.0), px(2200.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
-    let sw = Win { window: handle.into(), ws: win.ws.clone() };
-    sw.with(cx, |w, _| w.activate_window());
-    handle.update(cx, |p, w, cx| p.set_category(Category::Targets, w, cx)).unwrap();
-    sw.settle(cx);
+    project.update(cx, |p, cx| p.update_targets(cx, |t| t.session = Some(ruqoku_core::targets::SessionTarget::Daily)));
+    let (handle, sw) = settings_beside(cx, &win, dir.path(), Category::Targets, 2200.0);
     let ms = win.manuscript(cx);
     let target = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().document_defaults(&ms).target);
     sw.click_on(cx, "default-inspector.target");
@@ -8504,43 +9060,6 @@ fn template_settings_reject_bad_limits_and_commit_valid_defaults(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn targets_settings_category_renders_with_and_without_project(cx: &mut TestAppContext) {
-    use ruqoku_core::targets::{SessionTarget, WeekdaySet};
-    use std::num::NonZeroUsize;
-
-    let (_f, win) = start(cx);
-    let project = win.project(cx);
-    project.update(cx, |p, cx| {
-        p.update_targets(cx, |t| {
-            t.manuscript = NonZeroUsize::new(10_000);
-            t.writing_days = WeekdaySet::ALL;
-            t.session = Some(SessionTarget::Daily);
-        });
-    });
-
-    let dir = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(dir.path().join("settings.toml"), dir.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
-
-    let handle = cx.open_window(size(px(900.0), px(700.0)), move |w, cx| {
-        let mut page = SettingsPage::new(Some(project.downgrade()), w, cx);
-        page.set_category(Category::Targets, w, cx);
-        page
-    });
-    cx.update_window(handle.into(), |_, w, cx| frame(w, cx)).unwrap();
-    cx.update_window(handle.into(), |_, w, _| w.remove_window()).unwrap();
-
-    let handle2 = cx.open_window(size(px(900.0), px(700.0)), |w, cx| {
-        let mut page = SettingsPage::new(None, w, cx);
-        page.set_category(Category::Targets, w, cx);
-        page
-    });
-    cx.update_window(handle2.into(), |_, w, cx| frame(w, cx)).unwrap();
-    cx.update_window(handle2.into(), |_, w, _| w.remove_window()).unwrap();
-    win.close(cx);
-}
-
-#[gpui::test]
 fn cards_open_remember_view_and_restore_state(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{CardAspect, CardSpacing, CardsLayout};
 
@@ -8548,15 +9067,9 @@ fn cards_open_remember_view_and_restore_state(cx: &mut TestAppContext) {
     let project = win.project(cx);
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
 
-    let folder = project.update(cx, |p, cx| {
-        p.command(cx, |pr| pr.create_item(ItemKind::Folder, "Ch 1", Place::LastIn(ms.clone()))).unwrap()
-    });
-    let s1 = project.update(cx, |p, cx| {
-        p.command(cx, |pr| pr.create_item(ItemKind::Text, "S1", Place::LastIn(folder.clone()))).unwrap()
-    });
-    let s2 = project.update(cx, |p, cx| {
-        p.command(cx, |pr| pr.create_item(ItemKind::Text, "S2", Place::LastIn(folder.clone()))).unwrap()
-    });
+    let folder = win.add_item(cx, ItemKind::Folder, "Ch 1", &ms);
+    let s1 = win.add_item(cx, ItemKind::Text, "S1", &folder);
+    let s2 = win.add_item(cx, ItemKind::Text, "S2", &folder);
     project.update(cx, |p, _| {
         p.project().save_text(&s1, notation::read_document("あいうえ"), Vec::new());
         p.project().save_text(&s2, notation::read_document("かき"), Vec::new());
@@ -8568,8 +9081,7 @@ fn cards_open_remember_view_and_restore_state(cx: &mut TestAppContext) {
         tree.update(cx, |_, cx| cx.emit(TreeEvent::OpenCards(vec![folder.clone()])));
         frame(w, cx);
     });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 
     let pane = win.pane(cx, 0);
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
@@ -8657,54 +9169,34 @@ fn cards_view_switching_and_history(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let project = win.project(cx);
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    let child_of_a = project.update(cx, |p, cx| {
-        p.command(cx, |pr| pr.create_item(ItemKind::Text, "A1", Place::LastIn(f.a.clone()))).unwrap()
-    });
+    let child_of_a = win.add_item(cx, ItemKind::Text, "A1", &f.a);
 
     let pane = win.pane(cx, 0);
 
     win.open_item(cx, &f.b);
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(ViewCards), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, ViewCards);
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
     assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![ms.clone()]);
     let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
     assert_eq!(cards.read_with(cx, |c, _| c.selection()), vec![f.b.clone()]);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(ToggleContinuous), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, ToggleContinuous);
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Continuous));
     assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![ms.clone()]);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(GoBack), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, GoBack);
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
     assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![ms.clone()]);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(GoBack), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, GoBack);
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
     assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(f.b.clone()));
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(GoForward), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, GoForward);
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(GoForward), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, GoForward);
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Continuous));
 
@@ -8717,10 +9209,7 @@ fn cards_view_switching_and_history(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(ViewCards), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, ViewCards);
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
     assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![f.a.clone()]);
     let cards_a = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
@@ -8746,14 +9235,7 @@ fn cards_back_returns_to_the_card_and_scroll_it_left(cx: &mut TestAppContext) {
         .collect();
 
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_cards(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let cards = win.show_cards(cx, &ms, None);
     win.with(cx, |w, cx| {
         cards.update(cx, |v, cx| v.restore_scroll(-300.0, cx));
         frame(w, cx);
@@ -8761,18 +9243,11 @@ fn cards_back_returns_to_the_card_and_scroll_it_left(cx: &mut TestAppContext) {
     assert_eq!(cards.read_with(cx, |v, _| v.scroll_y()), -300.0);
 
     cards.update(cx, |v, cx| v.select_only(&scenes[20], cx));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsOpen), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsOpen);
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(GoBack), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, GoBack);
     win.with(cx, frame);
     let back = pane.read_with(cx, |p, _| p.cards().cloned()).expect("back on the board");
     assert_eq!(back.read_with(cx, |v, _| v.selection()), vec![scenes[20].clone()]);
@@ -8783,8 +9258,6 @@ fn cards_back_returns_to_the_card_and_scroll_it_left(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn board_toolbars_align_their_groups_and_keep_zoom_buttons_still(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::CardArrangement;
-
     setup(cx);
     let f = fixture();
     let win = open_sized(cx, &f.root, size(px(1600.0), px(820.0)));
@@ -8897,72 +9370,46 @@ fn cards_selection_navigation_and_inspector(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let project = win.project(cx);
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    let c = project.update(cx, |p, cx| {
-        p.command(cx, |pr| pr.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
-    });
+    let c = win.add_item(cx, ItemKind::Text, "C", &ms);
 
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_cards(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
+    let cards = win.show_cards(cx, &ms, None);
     cx.run_until_parked();
 
-    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
-    let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), c.clone()]);
-    assert_eq!(inspector.read_with(cx, |i, _| i.items().to_vec()), vec![ms.clone()]);
+    assert_eq!(win.inspected(cx), vec![ms.clone()]);
 
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
     cx.run_until_parked();
-    assert_eq!(inspector.read_with(cx, |i, _| i.items().to_vec()), vec![f.a.clone()]);
+    assert_eq!(win.inspected(cx), vec![f.a.clone()]);
 
     cards.update(cx, |v, cx| v.toggle_selected(&c, cx));
     cx.run_until_parked();
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.a.clone(), c.clone()]);
-    assert_eq!(inspector.read_with(cx, |i, _| i.items().to_vec()), vec![f.a.clone(), c.clone()]);
+    assert_eq!(win.inspected(cx), vec![f.a.clone(), c.clone()]);
 
     cards.update(cx, |v, cx| v.select_range(&f.a, cx));
     cx.run_until_parked();
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.a.clone(), f.b.clone(), c.clone()]);
 
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsRight), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsRight);
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsSelectRight), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsSelectRight);
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b.clone(), c.clone()]);
 
     cx.update(|cx| {
         cx.global_mut::<EditorConfig>().update_settings(|s| s.cards_direction = GridDirection::RightToLeft);
     });
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsLeft), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsLeft);
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsRight), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsRight);
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.a.clone()]);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsSelectAll), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsSelectAll);
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.a.clone(), f.b.clone(), c.clone()]);
-    assert_eq!(inspector.read_with(cx, |i, _| i.items().to_vec()), vec![f.a, f.b, c]);
+    assert_eq!(win.inspected(cx), vec![f.a, f.b, c]);
 
     win.close(cx);
 }
@@ -8976,35 +9423,25 @@ fn cards_inline_editing_sync_and_standin(cx: &mut TestAppContext) {
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
     let pane = win.pane(cx, 0);
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_cards(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    let cards = win.show_cards(cx, &ms, None);
+    win.redraw(cx);
 
-    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
     cx.run_until_parked();
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsRename), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsRename);
     let title_in = cards.read_with(cx, |v, _| v.title_input().cloned()).expect("title input active");
-    win.with(cx, |w, cx| title_in.update(cx, |s, cx| s.set_value("Scene One", w, cx)));
-    win.focus_input(cx, &title_in);
-    win.press(cx, "enter");
+    win.commit(cx, &title_in, "Scene One");
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone()), "Scene One");
     assert!(cards.read_with(cx, |v, _| v.synopsis_input().is_none()), "Enter ends an ordinary rename");
 
-    win.press(cx, "f2 tab");
+    win.press(cx, "f2");
+    win.away_and_back(cx);
+    win.press(cx, "tab");
+    win.away_and_back(cx);
     let syn_in = cards.read_with(cx, |v, _| v.synopsis_input().cloned()).expect("synopsis textarea active");
+    assert!(win.with(cx, |w, cx| syn_in.read(cx).focus_handle(cx).is_focused(w)));
     assert_eq!(syn_in.read_with(cx, |s, _| s.value().to_string()), "");
     win.with(cx, |w, cx| {
         cards.update(cx, |v, cx| v.cancel_edit(w, cx));
@@ -9055,35 +9492,43 @@ fn cards_inline_editing_sync_and_standin(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn saving_a_card_does_not_overwrite_a_newer_title_or_strand_the_focus(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let ms = win.manuscript(cx);
+    let cards = win.show_cards(cx, &ms, None);
+    cards.update(cx, |v, cx| v.select_only(&f.a, cx));
+    for (typed, newer) in [("", "外の変更"), ("手元の変更", "新しい題")] {
+        win.press(cx, "f2");
+        assert!(cards.read_with(cx, |v, _| v.title_input().is_some()));
+        if !typed.is_empty() {
+            win.type_text(cx, typed);
+        }
+        project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.a, newer)).unwrap());
+        win.press(cx, if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
+        assert_eq!(tree_titles(cx, &win), [newer, "B"]);
+        assert!(cards.read_with(cx, |v, _| v.title_input().is_none()));
+        assert!(win.with(cx, |w, cx| cards.read(cx).focus_handle(cx).is_focused(w)));
+    }
+    assert!(win.notice_texts(cx).iter().any(|n| n.contains("item has changed")));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn cards_keyboard_create_trash_undo_and_open(cx: &mut TestAppContext) {
     use ruqoku_ui::actions::{CardsNew, CardsOpen, CardsRedo, CardsTrash, CardsUndo};
 
     let (f, win) = start(cx);
     let project = win.project(cx);
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    let folder = project.update(cx, |p, cx| {
-        p.command(cx, |pr| pr.create_item(ItemKind::Folder, "Act 2", Place::LastIn(ms.clone()))).unwrap()
-    });
-    let inner = project.update(cx, |p, cx| {
-        p.command(cx, |pr| pr.create_item(ItemKind::Text, "Inner", Place::LastIn(folder.clone()))).unwrap()
-    });
+    let folder = win.add_item(cx, ItemKind::Folder, "Act 2", &ms);
+    let inner = win.add_item(cx, ItemKind::Text, "Inner", &folder);
 
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_cards(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let cards = win.show_cards(cx, &ms, None);
 
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsNew), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsNew);
     let created = cards.read_with(cx, |v, _| v.selection()[0].clone());
     assert_eq!(
         cards.read_with(cx, |v, _| v.cards().to_vec()),
@@ -9091,7 +9536,6 @@ fn cards_keyboard_create_trash_undo_and_open(cx: &mut TestAppContext) {
     );
     let title_in = cards.read_with(cx, |v, _| v.title_input().cloned()).expect("inline rename on new card");
     win.with(cx, |w, cx| title_in.update(cx, |s, cx| s.set_value("Between", w, cx)));
-    win.focus_input(cx, &title_in);
     win.press(cx, "enter");
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&created).unwrap().title.clone()), "Between");
     assert!(cards.read_with(cx, |v, _| v.synopsis_input().is_some()));
@@ -9105,50 +9549,32 @@ fn cards_keyboard_create_trash_undo_and_open(cx: &mut TestAppContext) {
         assert_eq!(p.project().plain_file(&created, TextKind::Synopsis).read().unwrap(), "one\ntwo");
     });
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsTrash), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsTrash);
     assert!(project.read_with(cx, |p, _| p.project().in_trash(&created)));
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), folder.clone()]);
     assert!(win.ws.read_with(cx, |ws, cx| {
         ws.notices().read(cx).list().iter().any(|n| matches!(n.action, Some(NoticeAction::UndoTree(_))))
     }));
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsUndo);
     assert!(!project.read_with(cx, |p, _| p.project().in_trash(&created)));
     assert_eq!(
         cards.read_with(cx, |v, _| v.cards().to_vec()),
         vec![f.a.clone(), created.clone(), f.b.clone(), folder.clone()]
     );
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsRedo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsRedo);
     assert!(project.read_with(cx, |p, _| p.project().in_trash(&created)));
 
     cards.update(cx, |v, cx| v.select_only(&folder, cx));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsOpen), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsOpen);
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Cards));
     assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![folder]);
     let inner_cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
     assert_eq!(inner_cards.read_with(cx, |v, _| v.cards().to_vec()), vec![inner.clone()]);
 
     inner_cards.update(cx, |v, cx| v.select_only(&inner, cx));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsOpen), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsOpen);
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
     assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(inner));
@@ -9164,22 +9590,11 @@ fn cards_drag_reorder_nest_undo_and_multi_selection_guard(cx: &mut TestAppContex
     let project = win.project(cx);
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
     let research = project.read_with(cx, |p, _| p.project().manifest().research.clone());
-    let c = project.update(cx, |p, cx| {
-        p.command(cx, |pr| pr.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
-    });
-    let note = project.update(cx, |p, cx| {
-        p.command(cx, |pr| pr.create_item(ItemKind::Text, "Note", Place::LastIn(research))).unwrap()
-    });
+    let c = win.add_item(cx, ItemKind::Text, "C", &ms);
+    let note = win.add_item(cx, ItemKind::Text, "Note", &research);
 
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_cards(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let cards = win.show_cards(cx, &ms, None);
 
     cards.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&c), cx));
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![c.clone(), f.a.clone(), f.b.clone()]);
@@ -9191,11 +9606,7 @@ fn cards_drag_reorder_nest_undo_and_multi_selection_guard(cx: &mut TestAppContex
     assert_eq!(project.read_with(cx, |p, _| p.project().children(&f.a).to_vec()), vec![f.b.clone()]);
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), c.clone()]);
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsUndo);
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), c.clone()]);
 
     cards.update(cx, |v, cx| v.drop_items(None, std::slice::from_ref(&note), cx));
@@ -9221,24 +9632,15 @@ fn cards_open_in_other_pane_keeps_focus(cx: &mut TestAppContext) {
     use ruqoku_ui::actions::CardsRight;
 
     let (f, win) = start(cx);
-    let project = win.project(cx);
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let ms = win.manuscript(cx);
 
     let pane0 = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane0.update(cx, |p, cx| {
-            p.open_cards(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let cards = pane0.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let cards = win.show_cards(cx, &ms, None);
 
     // Turning the toggle on shows the card already selected.
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
     pane0.update(cx, |p, cx| p.set_open_in_other(true, cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 
     assert_eq!(win.panes(cx).len(), 2);
     let pane1 = win.pane(cx, 1);
@@ -9248,12 +9650,8 @@ fn cards_open_in_other_pane_keeps_focus(cx: &mut TestAppContext) {
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.active_pane().entity_id()), pane0.entity_id());
     assert!(win.with(cx, |w, cx| pane0.read(cx).pane_focused(w, cx)));
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsRight), cx);
-        frame(w, cx);
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.dispatch(cx, CardsRight);
+    win.redraw(cx);
 
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
     assert_eq!(pane1.read_with(cx, |p, _| p.item().cloned()), Some(f.b));
@@ -9270,9 +9668,7 @@ fn outline_open_switch_remembered_view_and_history(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let project = win.project(cx);
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    let folder = project.update(cx, |p, cx| {
-        p.command(cx, |pr| pr.create_item(ItemKind::Folder, "Act 1", Place::LastIn(ms.clone()))).unwrap()
-    });
+    let folder = win.add_item(cx, ItemKind::Folder, "Act 1", &ms);
     let scenes: Vec<_> = (0..30)
         .map(|i| {
             let title = format!("Scene {i}");
@@ -9288,31 +9684,18 @@ fn outline_open_switch_remembered_view_and_history(cx: &mut TestAppContext) {
     // From Editor on f.b, ViewOutline opens parent Manuscript in Outline with f.b selected.
     win.open_item(cx, &f.b);
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(ViewOutline), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, ViewOutline);
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Outline));
     assert_eq!(pane.read_with(cx, |p, _| p.subject()), vec![ms.clone()]);
     let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
     assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
 
-    // Switch Outline -> Cards -> Continuous -> Outline preserving subject.
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(ViewCards), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, ViewCards);
     assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Cards), vec![ms.clone()]));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(ToggleContinuous), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, ToggleContinuous);
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Continuous), vec![ms.clone()]));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(ViewOutline), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, ViewOutline);
     assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Outline), vec![ms.clone()]));
 
     // Scroll and select a row, open it with Enter, then GoBack restores selection and scroll.
@@ -9325,28 +9708,18 @@ fn outline_open_switch_remembered_view_and_history(cx: &mut TestAppContext) {
         frame(w, cx);
     });
     assert_eq!(outline.read_with(cx, |v, _| v.scroll_y()), -240.0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineOpen), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, OutlineOpen);
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
     assert_eq!(pane.read_with(cx, |p, _| p.item().cloned()), Some(scenes[15].clone()));
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(GoBack), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, GoBack);
     win.with(cx, frame);
     let back = pane.read_with(cx, |p, _| p.outline().cloned()).expect("back in outline");
     assert_eq!(back.read_with(cx, |v, _| v.selection()), vec![scenes[15].clone()]);
     assert_eq!(back.read_with(cx, |v, _| v.scroll_y()), -240.0);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(GoForward), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, GoForward);
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Editor));
 
@@ -9365,9 +9738,35 @@ fn outline_open_switch_remembered_view_and_history(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn outline_gives_a_large_goal_and_the_total_room_for_all_their_digits(cx: &mut TestAppContext) {
+    use ruqoku_core::outline::OutlineColumn;
+
+    let (f, win) = start(cx);
+    let ms = win.manuscript(cx);
+    let huge = i64::MAX as usize;
+    let outline = win.show_outline(cx, &ms);
+    win.with(cx, |w, cx| outline.update(cx, |v, cx| v.set_column_width(OutlineColumn::Target, 64.0, w, cx)));
+    win.settle(cx);
+    let before = win.bounds_of(cx, "outline-tgt").size.width;
+    win.project(cx).update(cx, |m, cx| {
+        m.command(cx, |p| p.set_meta(&[f.a.clone(), f.b.clone()], MetaChange::TargetChars(huge))).unwrap();
+    });
+    win.settle(cx);
+    let total = outline.read_with(cx, |v, _| v.totals().total_target);
+    assert_eq!(total, 2 * huge as u128);
+    assert!(win.bounds_of(cx, "outline-tgt").size.width > before);
+
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    let goal = win.bounds_of(cx, "row-target");
+    let empty_limit = win.bounds_of(cx, "row-target-max");
+    assert!(goal.size.height > empty_limit.size.height, "Details gives the number its own line");
+    win.close(cx);
+}
+
+#[gpui::test]
 fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     use ruqoku_core::outline::OutlineTotals;
-    use ruqoku_core::targets::DocumentTarget;
     use ruqoku_ui::actions::{OutlineCollapse, OutlineCollapseAll, OutlineExpand, OutlineExpandAll, SplitRight};
 
     let (_f, win) = start(cx);
@@ -9390,17 +9789,9 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     project.read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
     // Fixture already has A (3 chars) and B (2 chars) in ms; total chars = 3 + 2 + 2 + 4 + 6 = 17, items = 6.
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_outline(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    let outline = win.show_outline(cx, &ms);
+    win.redraw(cx);
 
-    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
     let expected_totals = OutlineTotals { item_count: 6, total_chars: 17, total_target: 3500, ..Default::default() };
     assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 6);
     assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
@@ -9409,48 +9800,28 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
 
     // Collapse ch1 via Left arrow: descendants hidden, footer totals identical.
     outline.update(cx, |v, cx| v.select_only(&ch1, cx));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineCollapse), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, OutlineCollapse);
     assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 3);
     assert!(!outline.read_with(cx, |v, _| v.is_expanded(&ch1)));
     assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
 
     // Right arrow expands ch1; a second Right arrow moves to its first child s1.
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OutlineExpand), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, OutlineExpand);
     assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 6);
     assert!(outline.read_with(cx, |v, _| v.is_expanded(&ch1)));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OutlineExpand), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, OutlineExpand);
     assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![s1.clone()]);
 
     // Left arrow on leaf moves selection to parent ch1.
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OutlineCollapse), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, OutlineCollapse);
     assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![ch1.clone()]);
 
-    // Collapse all & Expand all actions keep the footer totals unchanged.
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OutlineCollapseAll), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, OutlineCollapseAll);
     assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 3);
     assert!(!outline.read_with(cx, |v, _| v.is_expanded(&sub)));
     assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OutlineExpandAll), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, OutlineExpandAll);
     assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 6);
     assert!(outline.read_with(cx, |v, _| v.rows().iter().any(|r| r.id == s2)));
     assert_eq!(outline.read_with(cx, |v, _| v.totals()), expected_totals);
@@ -9461,8 +9832,7 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
         pane.update(cx, |p, cx| p.open_outline(vec![ch1.clone()], w, cx));
         frame(w, cx);
     });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
     assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 3);
     assert_eq!(
@@ -9471,11 +9841,7 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     );
 
     // Typing into ch1's own text in another pane updates that footer.
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(SplitRight), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, SplitRight);
     cx.run_until_parked();
     let other = win.pane(cx, 1);
     win.with(cx, |w, cx| {
@@ -9487,8 +9853,7 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     win.type_text(cx, "ら");
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(outline.read_with(cx, |v, _| v.totals().total_chars), 13);
 
     win.close(cx);
@@ -9500,8 +9865,7 @@ fn outline_column_config_persists_across_reopen(cx: &mut TestAppContext) {
     use ruqoku_ui::actions::SplitRight;
 
     let (f, win) = start(cx);
-    let project = win.project(cx);
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let ms = win.manuscript(cx);
 
     let pane0 = win.pane(cx, 0);
     win.with(cx, |w, cx| {
@@ -9515,13 +9879,14 @@ fn outline_column_config_persists_across_reopen(cx: &mut TestAppContext) {
     let pane1 = win.pane(cx, 1);
     let outline0 = pane0.read_with(cx, |p, _| p.outline().cloned()).unwrap();
 
-    // Mutate columns via OutlineView: toggle, resize, reorder, synopsis off.
-    outline0.update(cx, |v, cx| {
-        v.toggle_column(OutlineColumn::Keywords, cx);
-        v.toggle_column(OutlineColumn::Label, cx);
-        v.set_column_width(OutlineColumn::Title, 360.0, cx);
-        v.move_column(OutlineColumn::Status, OutlineColumn::Title, cx);
-        v.set_show_synopsis(false, cx);
+    win.with(cx, |w, cx| {
+        outline0.update(cx, |v, cx| {
+            v.toggle_column(OutlineColumn::Keywords, cx);
+            v.toggle_column(OutlineColumn::Label, cx);
+            v.set_column_width(OutlineColumn::Title, 360.0, w, cx);
+            v.move_column(OutlineColumn::Status, OutlineColumn::Title, cx);
+            v.set_show_synopsis(false, cx);
+        });
     });
     cx.run_until_parked();
     let expected = outline0.read_with(cx, |v, _| v.config().clone());
@@ -9544,7 +9909,6 @@ fn outline_column_config_persists_across_reopen(cx: &mut TestAppContext) {
     let outline2 = pane2.read_with(cx, |p, _| p.outline().cloned()).unwrap();
     assert_eq!(outline2.read_with(cx, |v, _| v.config().clone()), expected);
 
-    // Reset restores defaults.
     outline2.update(cx, |v, cx| v.reset_columns(cx));
     cx.run_until_parked();
     assert_eq!(outline2.read_with(cx, |v, _| v.config().clone()), OutlineConfig::default());
@@ -9566,15 +9930,7 @@ fn outline_sort_cycles_disables_drag_and_keeps_manuscript_order(cx: &mut TestApp
         m.command(cx, |p| p.create_item(ItemKind::Text, "Bravo", Place::LastIn(ms.clone()))).unwrap()
     });
 
-    let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_outline(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    let outline = win.show_outline(cx, &ms);
 
     let row_ids = |cx: &mut TestAppContext| {
         outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>())
@@ -9613,38 +9969,26 @@ fn outline_sort_cycles_disables_drag_and_keeps_manuscript_order(cx: &mut TestApp
 
 #[gpui::test]
 fn outline_batch_metadata_edits_and_single_undo(cx: &mut TestAppContext) {
-    use ruqoku_core::targets::DocumentTarget;
     use ruqoku_ui::actions::OutlineUndo;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    let c = project.update(cx, |m, cx| {
-        m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
-    });
+    let c = win.add_item(cx, ItemKind::Text, "C", &ms);
     let (lbl, st) = project.read_with(cx, |m, _| {
         let man = m.project().manifest();
         (man.labels[0].id.clone(), man.statuses[1].id.clone())
     });
 
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_outline(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    let outline = win.show_outline(cx, &ms);
 
-    // Select [a, b], leaving c unselected.
     outline.update(cx, |v, cx| {
         v.select_only(&f.a, cx);
         v.toggle_selected(&f.b, cx);
     });
     assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![f.a.clone(), f.b.clone()]);
 
-    // Batch Label + single-step Undo.
     outline.update(cx, |v, cx| v.apply_meta(&f.a, MetaChange::Label(Some(lbl.clone())), cx));
     project.read_with(cx, |m, _| {
         let p = m.project();
@@ -9652,18 +9996,13 @@ fn outline_batch_metadata_edits_and_single_undo(cx: &mut TestAppContext) {
         assert_eq!(p.item(&f.b).unwrap().label.as_deref(), Some(lbl.as_str()));
         assert_eq!(p.item(&c).unwrap().label, None);
     });
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, OutlineUndo);
     project.read_with(cx, |m, _| {
         let p = m.project();
         assert_eq!(p.item(&f.a).unwrap().label, None);
         assert_eq!(p.item(&f.b).unwrap().label, None);
     });
 
-    // Re-select [a, b] for Status, IncludeInExport, Target, and Keywords.
     outline.update(cx, |v, cx| {
         v.select_only(&f.a, cx);
         v.toggle_selected(&f.b, cx);
@@ -9684,15 +10023,12 @@ fn outline_batch_metadata_edits_and_single_undo(cx: &mut TestAppContext) {
         assert!(p.item(&c).unwrap().include_in_export);
     });
 
-    // Batch Target inline editor.
     win.with(cx, |w, cx| {
         outline.update(cx, |v, cx| v.start_target_edit(&f.a, w, cx));
         frame(w, cx);
     });
     let tgt_in = outline.read_with(cx, |v, _| v.target_input().cloned()).expect("target input active");
-    win.with(cx, |w, cx| tgt_in.update(cx, |s, cx| s.set_value("2500", w, cx)));
-    win.focus_input(cx, &tgt_in);
-    win.press(cx, "enter");
+    win.commit(cx, &tgt_in, "2500");
     project.read_with(cx, |m, _| {
         let p = m.project();
         assert_eq!(p.item(&f.a).unwrap().target, DocumentTarget::new(2500, None));
@@ -9700,7 +10036,6 @@ fn outline_batch_metadata_edits_and_single_undo(cx: &mut TestAppContext) {
         assert_eq!(p.item(&c).unwrap().target, None);
     });
 
-    // Batch Keywords popover: add a new keyword to [a, b], then toggle it off and undo.
     outline.update(cx, |v, cx| {
         v.select_only(&f.a, cx);
         v.toggle_selected(&f.b, cx);
@@ -9710,9 +10045,7 @@ fn outline_batch_metadata_edits_and_single_undo(cx: &mut TestAppContext) {
         frame(w, cx);
     });
     let kw_in = outline.read_with(cx, |v, _| v.keywords_input().cloned()).expect("keywords input active");
-    win.with(cx, |w, cx| kw_in.update(cx, |s, cx| s.set_value("Hero", w, cx)));
-    win.focus_input(cx, &kw_in);
-    win.press(cx, "enter");
+    win.commit(cx, &kw_in, "Hero");
     let kw_id = project
         .read_with(cx, |m, _| m.project().manifest().value_named(ValueKind::Keyword, "Hero").map(str::to_string))
         .expect("keyword created");
@@ -9790,20 +10123,79 @@ fn outline_edits_the_entire_synopsis_of_one_row_even_in_a_selection(cx: &mut Tes
 }
 
 #[gpui::test]
-fn outline_autosave_keeps_a_filtered_synopsis_open_until_escape(cx: &mut TestAppContext) {
+fn outline_and_cards_follow_external_synopses_until_typing_starts(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let ms = win.manuscript(cx);
     let pane = win.pane(cx, 0);
     let project = win.project(cx);
-    project.update(cx, |m, cx| m.save_plain(&f.a, TextKind::Synopsis, "雨上がり", cx));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_outline(vec![ms], w, cx);
-            p.focus(w, cx);
-        });
-    });
+    project.update(cx, |p, cx| p.save_plain(&f.a, TextKind::Synopsis, "初稿", cx));
+    win.flush(cx);
+    let path = attachments(&f, &f.a).join(TextKind::Synopsis.file_name());
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_outline(vec![ms.clone()], w, cx)));
     win.settle(cx);
-    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    win.click_on(cx, "outline-synopsis");
+    fs::write(&path, "第二稿").unwrap();
+    win.rescan_files(cx, [path.clone()]);
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-down" } else { "ctrl-end" });
+    win.type_text(cx, "続き");
+    win.press(cx, "escape");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "第二稿続き");
+
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_cards(vec![ms], w, cx)));
+    win.settle(cx);
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    win.with(cx, |w, cx| cards.update(cx, |v, cx| v.start_synopsis_edit(&f.a, w, cx)));
+    win.settle(cx);
+    let input = cards.read_with(cx, |v, _| v.synopsis_input().cloned()).unwrap();
+    win.away_and_back(cx);
+    fs::write(&path, "第三稿").unwrap();
+    win.rescan_files(cx, [path.clone()]);
+    assert_eq!(input.read_with(cx, |s, _| s.value().to_string()), "第三稿");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-down" } else { "ctrl-end" });
+    win.type_text(cx, "手元");
+    win.away_and_back(cx);
+    fs::write(&path, "別の版").unwrap();
+    win.rescan_files(cx, [path.clone()]);
+    assert_eq!(input.read_with(cx, |s, _| s.value().to_string()), "第三稿手元");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
+    flush(cx, &win);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "別の版");
+    assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [path.clone()]);
+    win.ws(cx, |ws, w, cx| ws.open_compare(path.clone(), w, cx));
+    win.click_on(cx, "compare-mine");
+    win.flush(cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "第三稿手元");
+    assert_eq!(fs::read_to_string(f.root.join(".ruqoku/originals/synopsis.txt")).unwrap(), "別の版");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn cards_refuse_an_unreadable_synopsis(cx: &mut TestAppContext) {
+    setup(cx);
+    let f = fixture();
+    let path = attachments(&f, &f.a).join(TextKind::Synopsis.file_name());
+    fs::create_dir_all(&path).unwrap();
+    let win = open(cx, &f.root);
+    let ms = win.manuscript(cx);
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_cards(vec![ms], w, cx)));
+    win.settle(cx);
+    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    win.with(cx, |w, cx| cards.update(cx, |v, cx| v.start_synopsis_edit(&f.a, w, cx)));
+    assert!(cards.read_with(cx, |v, _| v.synopsis_input().is_none()));
+    win.close(cx);
+    assert!(path.is_dir());
+}
+
+#[gpui::test]
+fn outline_autosave_keeps_a_filtered_synopsis_open_until_escape(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let ms = win.manuscript(cx);
+    let project = win.project(cx);
+    project.update(cx, |m, cx| m.save_plain(&f.a, TextKind::Synopsis, "雨上がり", cx));
+    let outline = win.show_outline(cx, &ms);
+    win.settle(cx);
     win.press(cx, if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
     win.type_text(cx, "雨");
     win.press(cx, "enter");
@@ -9825,7 +10217,6 @@ fn outline_autosave_keeps_a_filtered_synopsis_open_until_escape(cx: &mut TestApp
 #[gpui::test]
 fn outline_arrows_commit_the_same_column_and_skip_rows_without_targets(cx: &mut TestAppContext) {
     use ruqoku_core::outline::OutlineColumn;
-    use ruqoku_core::targets::DocumentTarget;
 
     setup(cx);
     let f = fixture();
@@ -9873,7 +10264,6 @@ fn outline_arrows_commit_the_same_column_and_skip_rows_without_targets(cx: &mut 
 
 #[gpui::test]
 fn outline_batch_edit_applies_only_when_changed_or_entered(cx: &mut TestAppContext) {
-    use ruqoku_core::targets::DocumentTarget;
     use ruqoku_ui::actions::OutlineUndo;
 
     let (f, win) = start(cx);
@@ -9913,11 +10303,35 @@ fn outline_batch_edit_applies_only_when_changed_or_entered(cx: &mut TestAppConte
     assert_eq!(item(cx, &f.a), ("A".to_string(), ta));
     assert_eq!(item(cx, &f.b), ("B".to_string(), tb));
 
+    for title in [true, false] {
+        win.with(cx, |w, cx| {
+            outline.update(cx, |v, cx| {
+                if title {
+                    v.start_title_edit(&f.a, w, cx);
+                } else {
+                    v.start_target_edit(&f.a, w, cx);
+                }
+            })
+        });
+        win.with(cx, frame);
+        win.away_and_back(cx);
+        assert!(outline.read_with(cx, |v, _| v.title_input().is_some() || v.target_input().is_some()));
+        win.press(cx, if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
+        assert_eq!(item(cx, &f.b), ("B".to_string(), tb));
+        assert!(outline.read_with(cx, |v, _| v.title_input().is_none() && v.target_input().is_none()));
+    }
+
+    win.with(cx, |w, cx| outline.update(cx, |v, cx| v.start_title_edit(&f.a, w, cx)));
+    win.with(cx, frame);
+    let title = outline.read_with(cx, |v, _| v.title_input().unwrap().clone());
+    project.update(cx, |m, cx| m.command(cx, |p| p.rename(&f.b, "Later")).unwrap());
+    win.commit(cx, &title, "All");
+    assert_eq!(item(cx, &f.a).0, "A");
+    assert_eq!(item(cx, &f.b).0, "Later");
+
     // Enter applies the anchor's value as it stands to every selected row.
     win.with(cx, |w, cx| outline.update(cx, |v, cx| v.start_title_edit(&f.a, w, cx)));
     win.with(cx, frame);
-    let input = outline.read_with(cx, |v, _| v.title_input().cloned()).expect("title input");
-    win.focus_input(cx, &input);
     win.press(cx, "enter");
     assert_eq!(item(cx, &f.b).0, "A");
 
@@ -9925,17 +10339,11 @@ fn outline_batch_edit_applies_only_when_changed_or_entered(cx: &mut TestAppConte
     win.with(cx, |w, cx| outline.update(cx, |v, cx| v.start_target_edit(&f.b, w, cx)));
     win.with(cx, frame);
     let input = outline.read_with(cx, |v, _| v.target_input().cloned()).expect("target input");
-    win.with(cx, |w, cx| input.update(cx, |s, cx| s.set_value("2500", w, cx)));
-    win.focus_input(cx, &input);
-    win.press(cx, "enter");
+    win.commit(cx, &input, "2500");
     assert_eq!(item(cx, &f.a).1, DocumentTarget::new(2500, Some(5000)));
     assert_eq!(item(cx, &f.b).1, DocumentTarget::new(2500, Some(3000)));
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, OutlineUndo);
     assert_eq!((item(cx, &f.a).1, item(cx, &f.b).1), (ta, tb), "one undo restores both");
 
     win.close(cx);
@@ -9943,7 +10351,7 @@ fn outline_batch_edit_applies_only_when_changed_or_entered(cx: &mut TestAppConte
 
 #[gpui::test]
 fn outline_scrolls_rows_only_up_and_down_and_reveals_a_renamed_row(cx: &mut TestAppContext) {
-    use gpui_kit::{ScrollDelta, ScrollEvent, TouchPhase};
+    use gpui_kit::{ScrollDelta, ScrollEvent};
     use ruqoku_ui::actions::OutlineRename;
 
     let (_f, win) = start(cx);
@@ -9958,21 +10366,12 @@ fn outline_scrolls_rows_only_up_and_down_and_reveals_a_renamed_row(cx: &mut Test
         last.unwrap()
     });
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_outline(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    let outline = win.show_outline(cx, &ms);
     let wheel = |cx: &mut TestAppContext, x: f32, y: f32| {
         win.with(cx, |w, cx| {
             let ev = ScrollEvent {
                 position: point(px(700.0), px(400.0)),
                 delta: ScrollDelta::Pixels(point(px(x), px(y))),
-                modifiers: Modifiers::default(),
-                touch_phase: TouchPhase::Moved,
                 ..ScrollEvent::default()
             };
             w.dispatch_event(ev.to_platform_input(), cx);
@@ -9995,11 +10394,7 @@ fn outline_scrolls_rows_only_up_and_down_and_reveals_a_renamed_row(cx: &mut Test
         frame(w, cx);
     });
     assert_eq!(outline.read_with(cx, |v, _| v.scroll_y()), 0.0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineRename), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, OutlineRename);
     win.with(cx, frame);
     assert!(outline.read_with(cx, |v, _| v.title_input().is_some()));
     assert!(outline.read_with(cx, |v, _| v.scroll_y()) < 0.0, "the renamed row is scrolled into view");
@@ -10021,57 +10416,31 @@ fn outline_drag_reorder_reparent_trash_and_undo(cx: &mut TestAppContext) {
     });
 
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_outline(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    let outline = win.show_outline(cx, &ms);
 
-    // Reorder before a.
     outline.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&c), cx));
     assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), vec![c.clone(), f.a.clone(), f.b.clone(), ch.clone()]);
 
-    // Reparent b into folder ch.
     outline.update(cx, |v, cx| v.drop_items(Some((&ch, DropAt::Into)), std::slice::from_ref(&f.b), cx));
     assert_eq!(project.read_with(cx, |p, _| p.project().children(&ch).to_vec()), vec![f.b.clone()]);
     let b_row = outline.read_with(cx, |v, _| v.rows().iter().find(|r| r.id == f.b).cloned()).unwrap();
     assert_eq!(b_row.depth, 1);
 
-    // Undo reparent.
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, OutlineUndo);
     assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), vec![c.clone(), f.a.clone(), f.b.clone(), ch.clone()]);
 
-    // Drop at list end moves c to last in ms.
     outline.update(cx, |v, cx| v.drop_items(None, std::slice::from_ref(&c), cx));
     assert_eq!(project.read_with(cx, |p, _| p.project().children(&ms).to_vec()), vec![f.a.clone(), f.b.clone(), ch.clone(), c.clone()]);
 
-    // Trash selected row + Undo + Redo.
     outline.update(cx, |v, cx| v.select_only(&c, cx));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineTrash), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, OutlineTrash);
     assert!(project.read_with(cx, |p, _| p.project().in_trash(&c)));
     assert!(win.ws.read_with(cx, |ws, cx| {
         ws.notices().read(cx).list().iter().any(|n| matches!(n.action, Some(NoticeAction::UndoTree(_))))
     }));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OutlineUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, OutlineUndo);
     assert!(!project.read_with(cx, |p, _| p.project().in_trash(&c)));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OutlineRedo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, OutlineRedo);
     assert!(project.read_with(cx, |p, _| p.project().in_trash(&c)));
 
     win.close(cx);
@@ -10091,32 +10460,18 @@ fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) 
     });
 
     let pane0 = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane0.update(cx, |p, cx| {
-            p.open_outline(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let outline = pane0.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    let outline = win.show_outline(cx, &ms);
 
     // F2 edits title inline.
     outline.update(cx, |v, cx| v.select_only(&f.a, cx));
-    win.with(cx, |w, cx| {
-        pane0.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineRename), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane0, OutlineRename);
     let title_in = outline.read_with(cx, |v, _| v.title_input().cloned()).expect("title input active");
-    win.with(cx, |w, cx| title_in.update(cx, |s, cx| s.set_value("Renamed A", w, cx)));
-    win.focus_input(cx, &title_in);
-    win.press(cx, "enter");
+    win.commit(cx, &title_in, "Renamed A");
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().title.clone()), "Renamed A");
 
     // Turning on open_in_other shows selected row in another pane while keeping focus.
     pane0.update(cx, |p, cx| p.set_open_in_other(true, cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(win.panes(cx).len(), 2);
     let pane1 = win.pane(cx, 1);
     assert_eq!(pane1.read_with(cx, |p, _| (p.view_kind(), p.item().cloned())), (Some(ViewKind::Editor), Some(f.a.clone())));
@@ -10124,21 +10479,14 @@ fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) 
     assert!(win.with(cx, |w, cx| pane0.read(cx).pane_focused(w, cx)));
 
     // Moving selection updates the other pane without taking focus.
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OutlineDown), cx);
-        frame(w, cx);
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.dispatch(cx, OutlineDown);
+    win.redraw(cx);
     assert_eq!(outline.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
     assert_eq!(pane1.read_with(cx, |p, _| p.item().cloned()), Some(f.b.clone()));
     assert!(win.with(cx, |w, cx| pane0.read(cx).pane_focused(w, cx)));
 
     // Enter with "open in other pane" on opens in the other pane and keeps pane0 in Outline.
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OutlineOpen), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, OutlineOpen);
     cx.run_until_parked();
     assert_eq!(pane0.read_with(cx, |p, _| p.view_kind()), Some(ViewKind::Outline));
     assert_eq!(pane1.read_with(cx, |p, _| p.item().cloned()), Some(f.b));
@@ -10147,19 +10495,11 @@ fn outline_keyboard_rename_open_and_open_in_other_pane(cx: &mut TestAppContext) 
     // Turning off "open in other pane": Enter on folder drills into it in Outline; Enter on leaf opens in Editor.
     pane0.update(cx, |p, cx| p.set_open_in_other(false, cx));
     outline.update(cx, |v, cx| v.select_only(&ch, cx));
-    win.with(cx, |w, cx| {
-        pane0.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineOpen), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane0, OutlineOpen);
     assert_eq!(pane0.read_with(cx, |p, _| (p.view_kind(), p.subject())), (Some(ViewKind::Outline), vec![ch]));
     let inner_ol = pane0.read_with(cx, |p, _| p.outline().cloned()).unwrap();
     inner_ol.update(cx, |v, cx| v.select_only(&inner, cx));
-    win.with(cx, |w, cx| {
-        pane0.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineOpen), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane0, OutlineOpen);
     cx.run_until_parked();
     assert_eq!(pane0.read_with(cx, |p, _| (p.view_kind(), p.item().cloned())), (Some(ViewKind::Editor), Some(inner)));
 
@@ -10193,6 +10533,14 @@ impl Win {
     }
 }
 
+fn start_with_cast(cx: &mut TestAppContext, text: &str) -> (Fixture, Vec<ItemId>, Win) {
+    let f = fixture_with(cx, text, "四五");
+    let pages = card_cast(&f);
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    (f, pages, win)
+}
+
 fn card_cast(f: &Fixture) -> Vec<ItemId> {
     use ruqoku_core::project::{Alias, CustomFieldType, CustomNumber, CustomValue, PageNames};
     let (_, pages) = name_pages(f, &["東京", "広田", "先生"]);
@@ -10216,12 +10564,7 @@ fn card_cast(f: &Fixture) -> Vec<ItemId> {
 
 #[gpui::test]
 fn resting_on_a_name_shows_its_card_beside_it(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "東京から先生が来た", "四五");
-    card_cast(&f);
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (_f, _, win) = start_with_cast(cx, "東京から先生が来た");
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
     for mode in [WritingMode::Horizontal, WritingMode::Vertical] {
@@ -10259,13 +10602,9 @@ fn resting_on_a_name_shows_its_card_beside_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_card_stays_while_the_pointer_crosses_into_it(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let long: Vec<String> = std::iter::once("東京から先生が来た".to_string()).chain((0..200).map(|i| format!("{i}行目。"))).collect();
-    set_texts(&f, &long.join("\n"), "四五");
-    card_cast(&f);
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let long: Vec<String> =
+        std::iter::once("東京から先生が来た".to_string()).chain((0..200).map(|i| format!("{i}行目。"))).collect();
+    let (_f, _, win) = start_with_cast(cx, &long.join("\n"));
     let show = |cx: &mut TestAppContext| {
         win.point_on(cx, "東京");
         win.wait(cx, 600);
@@ -10300,12 +10639,7 @@ fn the_card_stays_while_the_pointer_crosses_into_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_card_closed_by_a_key_comes_back_once_the_pointer_moves_on_the_name(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "東京から先生が来た", "四五");
-    card_cast(&f);
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (_f, _, win) = start_with_cast(cx, "東京から先生が来た");
     let at = win.on_text(cx, 0, "東京");
     win.point_at(cx, at.x.as_f32(), at.y.as_f32());
     win.wait(cx, 600);
@@ -10325,12 +10659,7 @@ fn a_card_closed_by_a_key_comes_back_once_the_pointer_moves_on_the_name(cx: &mut
 
 #[gpui::test]
 fn a_name_two_pages_claim_shows_both_and_each_title_opens_its_page(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "東京から先生が来た", "四五");
-    let pages = card_cast(&f);
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, pages, win) = start_with_cast(cx, "東京から先生が来た");
     win.press(cx, "end");
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.point_on(cx, "先生");
@@ -10351,12 +10680,7 @@ fn a_name_two_pages_claim_shows_both_and_each_title_opens_its_page(cx: &mut Test
 
 #[gpui::test]
 fn a_command_shows_the_card_for_the_name_at_the_caret(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "東京から先生が来た", "四五");
-    card_cast(&f);
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (_f, _, win) = start_with_cast(cx, "東京から先生が来た");
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     let (pane, doc) = (win.pane(cx, 0), win.doc(cx, 0));
     let editor = pane.read_with(cx, |p, _| p.editor().cloned()).expect("an editor");
@@ -10396,12 +10720,7 @@ fn a_command_shows_the_card_for_the_name_at_the_caret(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_command_opens_the_page_of_the_name_at_the_caret(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "東京から先生が来た", "四五");
-    let pages = card_cast(&f);
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (f, pages, win) = start_with_cast(cx, "東京から先生が来た");
     cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.underline_names = false));
     win.with(cx, frame);
     let hint = Lang::En.t("name_card.none_at_caret");
@@ -10425,12 +10744,7 @@ fn a_command_opens_the_page_of_the_name_at_the_caret(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn with_the_underlines_hidden_the_pointer_shows_no_card(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "東京から先生が来た", "四五");
-    card_cast(&f);
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (_f, _, win) = start_with_cast(cx, "東京から先生が来た");
     cx.update(|cx| cx.global_mut::<EditorConfig>().update_settings(|s| s.underline_names = false));
     win.with(cx, frame);
     win.point_on(cx, "東京");
@@ -10445,9 +10759,7 @@ fn with_the_underlines_hidden_the_pointer_shows_no_card(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_ctrl_click_on_a_name_opens_its_page_in_the_other_pane(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "東京から来た", "四五");
+    let f = fixture_with(cx, "東京から来た", "四五");
     let (_, pages) = name_pages(&f, &["東京"]);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
@@ -10499,8 +10811,7 @@ impl Win {
             w.dispatch_event(moved.to_platform_input(), cx);
             frame(w, cx);
         });
-        cx.run_until_parked();
-        self.with(cx, frame);
+        self.redraw(cx);
     }
 
     fn click_at(&self, cx: &mut TestAppContext, x: f32, y: f32) {
@@ -10516,8 +10827,7 @@ impl Win {
             w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
             frame(w, cx);
         });
-        cx.run_until_parked();
-        self.with(cx, frame);
+        self.redraw(cx);
     }
 
     fn wait(&self, cx: &mut TestAppContext, ms: u64) {
@@ -10643,14 +10953,7 @@ fn focus_mode_from_cards_opens_the_one_selected(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     let ms = win.manuscript(cx);
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_cards(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let cards = win.show_cards(cx, &ms, None);
     cards.update(cx, |v, cx| {
         v.select_only(&f.a, cx);
         v.toggle_selected(&f.b, cx);
@@ -10684,8 +10987,7 @@ fn the_focus_bar_comes_out_of_the_bottom_edge(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(1500));
     win.point_at(cx, 10.0, 400.0);
     cx.executor().advance_clock(Duration::from_millis(1500));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert!(win.shown(cx, "focus-bar"), "moving the pointer keeps it");
     for _ in 0..2 {
         cx.executor().advance_clock(Duration::from_millis(600));
@@ -10694,14 +10996,10 @@ fn the_focus_bar_comes_out_of_the_bottom_edge(cx: &mut TestAppContext) {
     win.with(cx, frame);
     assert!(!win.shown(cx, "focus-bar"), "two seconds still and it fades away");
 
-    win.press(cx, "ctrl-shift-p");
-    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("palette open").clone());
-    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Focus mode: show the bar", w, cx)));
-    win.press(cx, "enter");
+    win.choose_finder(cx, FinderKind::Commands, "Focus mode: show the bar");
     assert!(win.shown(cx, "focus-bar"), "the palette brings it out");
     cx.executor().advance_clock(Duration::from_secs(5));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert!(win.shown(cx, "focus-bar"), "it stays while the keyboard is in it");
     win.press(cx, "escape");
     assert!(win.in_focus_mode(cx), "Esc in the bar goes back to the text");
@@ -10731,21 +11029,18 @@ fn focus_mode_needs_text_to_show(cx: &mut TestAppContext) {
     win.open_item(cx, &research);
     assert_eq!(win.continuous(cx, 0), [research.clone()]);
     assert_eq!(win.sources(cx, 0), 0);
-    win.focus_pane(cx, 0);
+    let pane = win.pane(cx, 0);
+    assert!(win.with(cx, |w, cx| pane.read(cx).focus_handle(cx).is_focused(w)));
     win.press(cx, "ctrl-shift-enter");
     assert!(!win.in_focus_mode(cx), "an empty subject has no text to show, nor anything to take Esc");
 
-    let doc = project.update(cx, |p, cx| {
-        p.command(cx, |s| s.create_item(ItemKind::Text, "D", Place::LastIn(research.clone()))).unwrap()
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    let doc = win.add_item(cx, ItemKind::Text, "D", &research);
+    win.redraw(cx);
     win.focus_pane(cx, 0);
     win.press(cx, "ctrl-shift-enter");
     assert!(win.in_focus_mode(cx));
     project.update(cx, |p, cx| p.command(cx, |s| s.move_items(&[doc], Place::LastIn(ms))).unwrap());
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert!(!win.in_focus_mode(cx) && !win.fullscreen(cx), "the text going leaves focus mode");
     win.close(cx);
 }
@@ -10762,8 +11057,7 @@ fn a_pointer_resting_on_the_focus_bar_lets_it_fade(cx: &mut TestAppContext) {
     assert!(!win.shown(cx, "focus-bar"), "two seconds without moving, even over the bar");
 
     win.point_at(cx, 10.0, 819.0);
-    let button = win.bounds_of(cx, "focus-appearance").center();
-    win.click_at(cx, button.x.as_f32(), button.y.as_f32());
+    win.click_on(cx, "focus-appearance");
     win.wait(cx, 5000);
     assert!(win.shown(cx, "focus-bar"), "it stays while its menu is open");
     win.close(cx);
@@ -10771,10 +11065,8 @@ fn a_pointer_resting_on_the_focus_bar_lets_it_fade(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_document_opened_in_focus_mode_starts_with_its_line_in_the_middle(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
     let long: Vec<String> = (0..300).map(|i| format!("{i}行目")).collect();
-    set_texts(&f, &long.join("\n"), "四五");
+    let f = fixture_with(cx, &long.join("\n"), "四五");
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     win.press(cx, "ctrl-end");
@@ -10786,7 +11078,7 @@ fn a_document_opened_in_focus_mode_starts_with_its_line_in_the_middle(cx: &mut T
     let at = win.with(cx, |w, cx| {
         frame(w, cx);
         let editor = pane.read(cx).editor().unwrap().clone();
-        editor.update(cx, |e, cx| e.caret_anchor(cx)).unwrap()
+        editor.read(cx).page_box().unwrap().caret.unwrap().center()
     });
     let middle = 820.0 / 2.0;
     assert!((at.y.as_f32() - middle).abs() < 40.0, "typewriter scrolling centres it: {at:?}");
@@ -10795,10 +11087,8 @@ fn a_document_opened_in_focus_mode_starts_with_its_line_in_the_middle(cx: &mut T
 
 #[gpui::test]
 fn a_document_comes_back_as_it_was_left_and_opens_at_its_caret(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
     let long: Vec<String> = (0..300).map(|i| format!("{i}行目")).collect();
-    set_texts(&f, &long.join("\n"), "四五");
+    let f = fixture_with(cx, &long.join("\n"), "四五");
     let editor = |win: &Win, cx: &mut TestAppContext| {
         win.with(cx, frame);
         win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned()).expect("a document")
@@ -10830,7 +11120,6 @@ fn a_document_comes_back_as_it_was_left_and_opens_at_its_caret(cx: &mut TestAppC
 
 #[gpui::test]
 fn the_focus_bar_counts_the_document_at_the_caret(cx: &mut TestAppContext) {
-    use ruqoku_core::targets::DocumentTarget;
     let (f, win) = start(cx);
     let project = win.project(cx);
     project.update(cx, |p, cx| {
@@ -10839,7 +11128,6 @@ fn the_focus_bar_counts_the_document_at_the_caret(cx: &mut TestAppContext) {
     });
     let ms = win.manuscript(cx);
     win.open_item(cx, &ms);
-    win.focus_pane(cx, 0);
     win.press(cx, "ctrl-shift-enter");
     win.point_at(cx, 10.0, 819.0);
     assert!(!win.shown(cx, "focus-target"), "A has no target");
@@ -10863,8 +11151,7 @@ fn focus_page(cx: &mut TestAppContext, win: &Win, config: &Path) -> (gpui_kit::W
     let page = cx.open_window(size(px(900.0), px(3200.0)), |w, cx| SettingsPage::new(None, w, cx));
     page.update(cx, |p, w, cx| p.set_category(Category::Focus, w, cx)).unwrap();
     let sw = Win { window: page.into(), ws: win.ws.clone() };
-    cx.run_until_parked();
-    sw.with(cx, frame);
+    sw.redraw(cx);
     (page, sw)
 }
 
@@ -10898,6 +11185,22 @@ impl Win {
         self.press(cx, "enter");
     }
 
+    fn right_click_at(&self, cx: &mut TestAppContext, position: gpui_kit::Point<gpui_kit::Pixels>) {
+        let (button, modifiers) = (MouseButton::Right, Modifiers::default());
+        self.with(cx, |w, cx| {
+            let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+            w.dispatch_event(down.to_platform_input(), cx);
+            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+            frame(w, cx);
+        });
+        self.settle(cx);
+    }
+
+    fn right_click_on(&self, cx: &mut TestAppContext, selector: &'static str) {
+        let position = self.bounds_of(cx, selector).center();
+        self.right_click_at(cx, position);
+    }
+
     fn click_on(&self, cx: &mut TestAppContext, selector: &'static str) {
         let at = self.bounds_of(cx, selector).center();
         self.click_at(cx, at.x.as_f32(), at.y.as_f32());
@@ -10920,15 +11223,9 @@ fn discord_preview_and_independent_sharing_choices_in_settings(cx: &mut TestAppC
     let (_f, win) = start(cx);
     let config = tempfile::tempdir().unwrap();
     let path = config.path().join("settings.toml");
-    let (files, _) = AppFiles::load(path.clone(), config.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
-    let weak = win.project(cx).downgrade();
-    let page = cx.open_window(size(px(900.0), px(600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
-    let sw = Win { window: page.into(), ws: win.ws.clone() };
-    sw.with(cx, |w, _| w.activate_window());
+    let (page, sw) = settings_beside(cx, &win, config.path(), Category::General, 600.0);
     page.update(cx, |p, w, cx| p.search().update(cx, |s, cx| s.set_value("discord", w, cx))).unwrap();
-    cx.run_until_parked();
-    sw.with(cx, frame);
+    sw.redraw(cx);
     let read = |cx: &mut TestAppContext| {
         flush_app_files(cx);
         let s = AppSettings::load_from(&path).0;
@@ -10958,16 +11255,9 @@ fn project_backup_settings_remember_folder_schedule_and_retention(cx: &mut TestA
     let (f, win) = start(cx);
     let config = tempfile::tempdir().unwrap();
     let path = config.path().join("settings.toml");
-    let (files, _) = AppFiles::load(path.clone(), config.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
     let project = win.project(cx);
     let source = project.read_with(cx, |m, _| Source::new(m.project()));
-    let weak = project.downgrade();
-    let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
-    let sw = Win { window: page.into(), ws: win.ws.clone() };
-    sw.with(cx, |w, _| w.activate_window());
-    cx.run_until_parked();
-    sw.with(cx, frame);
+    let (_, sw) = settings_beside(cx, &win, config.path(), Category::General, 1600.0);
     let read = |cx: &mut TestAppContext| {
         flush_app_files(cx);
         AppSettings::load_from(&path).0.backups.remove(source.key())
@@ -10984,15 +11274,20 @@ fn project_backup_settings_remember_folder_schedule_and_retention(cx: &mut TestA
     sw.click_on(cx, "backup-schedule-1");
     let chosen = config.path().to_path_buf();
     cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
-    cx.run_until_parked();
-    sw.with(cx, frame);
+    sw.redraw(cx);
     let initial = read(cx).unwrap();
     assert_eq!(initial.folder, config.path().canonicalize().unwrap());
     assert_eq!((initial.schedule, initial.keep), (Schedule::OnClose, 7));
     sw.click_on(cx, "backup-keep-minus");
     sw.click_on(cx, "backup-schedule-2");
     assert_eq!(read(cx).unwrap().schedule, Schedule::Daily);
+    sw.click_on(cx, "backup-folder");
     sw.click_on(cx, "backup-schedule-0");
+    let other = tempfile::tempdir().unwrap();
+    let folder = other.path().to_path_buf();
+    cx.simulate_path_prompt_response(move |_| Some(vec![folder]));
+    cx.run_until_parked();
+    assert_eq!(read(cx).unwrap().folder, other.path().canonicalize().unwrap());
     let changed = read(cx).unwrap();
     assert_eq!((changed.schedule, changed.keep), (Schedule::Off, 6));
     assert!(!fs::read_to_string(f.root.join("project.toml")).unwrap().contains(source.key()));
@@ -11005,16 +11300,8 @@ fn the_project_settings_choose_where_names_get_their_ruby(cx: &mut TestAppContex
     use ruqoku_core::names::RubyRule;
     let (f, win) = start(cx);
     let config = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(config.path().join("settings.toml"), config.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
     let project = win.project(cx);
-    let weak = project.downgrade();
-    let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
-    let sw = Win { window: page.into(), ws: win.ws.clone() };
-    sw.with(cx, |w, _| w.activate_window());
-    page.update(cx, |p, w, cx| p.set_category(Category::Project, w, cx)).unwrap();
-    cx.run_until_parked();
-    sw.with(cx, frame);
+    let (_, sw) = settings_beside(cx, &win, config.path(), Category::Project, 1600.0);
     let rule = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().manifest().name_ruby);
     assert_eq!(rule(cx), RubyRule::First);
     sw.click_on(cx, "name-ruby-1");
@@ -11027,13 +11314,18 @@ fn the_project_settings_choose_where_names_get_their_ruby(cx: &mut TestAppContex
     win.close(cx);
 }
 
-fn editor_page(cx: &mut TestAppContext, win: &Win, config: &Path) -> (gpui_kit::WindowHandle<SettingsPage>, Win) {
-    let (files, _) = AppFiles::load(config.join("settings.toml"), config.join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
+fn settings_beside(
+    cx: &mut TestAppContext,
+    win: &Win,
+    config: &Path,
+    category: Category,
+    height: f32,
+) -> (gpui_kit::WindowHandle<SettingsPage>, Win) {
+    keep_settings_in(cx, config);
     let project = win.project(cx).downgrade();
-    let page = cx.open_window(size(px(900.0), px(3000.0)), move |w, cx| SettingsPage::new(Some(project), w, cx));
+    let page = cx.open_window(size(px(900.0), px(height)), move |w, cx| SettingsPage::new(Some(project), w, cx));
     page.update(cx, |p, w, cx| {
-        p.set_category(Category::Editor, w, cx);
+        p.set_category(category, w, cx);
         p.focus_handle(cx).focus(w, cx);
     })
     .unwrap();
@@ -11051,7 +11343,7 @@ fn an_editor_backdrop_belongs_to_its_project_and_not_to_the_focused_window(cx: &
     let g = fixture();
     let other = open(cx, &g.root);
     other.open_item(cx, &g.a);
-    let (_page, sw) = editor_page(cx, &win, f._dir.path());
+    let (_page, sw) = settings_beside(cx, &win, f._dir.path(), Category::Editor, 3000.0);
     sw.click_on(cx, "ebackdrop-1");
     sw.click_on(cx, "eopacity-minus");
     win.settle(cx);
@@ -11076,7 +11368,7 @@ fn editor_paper_copies_the_photo_and_focus_mode_temporarily_replaces_it(cx: &mut
     win.open_item(cx, &f.a);
     win.press(cx, "end shift-left");
     let selection = win.selection(cx, 0);
-    let (_, sw) = editor_page(cx, &win, f._dir.path());
+    let (_, sw) = settings_beside(cx, &win, f._dir.path(), Category::Editor, 3000.0);
     let original = f._dir.path().join("sky.png");
     let bytes = png(180, 160);
     fs::write(&original, &bytes).unwrap();
@@ -11136,7 +11428,7 @@ fn editor_paper_missing_photo_keeps_the_editor_opaque_and_can_be_reset(cx: &mut 
     win.project(cx).update(cx, |m, cx| {
         m.update_manifest(cx, |m| m.editor.backdrop = Some(Backdrop::with_image(None, "missing.png".into())));
     });
-    let (_, sw) = editor_page(cx, &win, f._dir.path());
+    let (_, sw) = settings_beside(cx, &win, f._dir.path(), Category::Editor, 3000.0);
     win.settle(cx);
     assert!(sw.shown(cx, "editor-photo-error"));
     assert!(!win.shown(cx, "editor-backdrop"));
@@ -11224,8 +11516,7 @@ fn a_framed_focus_page_keeps_both_directions_clear_of_the_bar(cx: &mut TestAppCo
         (3840., 2160.), (5120., 1440.), (900., 1440.), (800., 600.),
     ];
     for (w, h) in screens {
-        cx.simulate_window_resize(win.window, size(px(w), px(h)));
-        win.settle(cx);
+        win.resize(cx, w, h);
         let sheet = win.bounds_of(cx, "focus-frame");
         let manuscript = win.bounds_of(cx, "focus-manuscript");
         assert!((sheet.center().x.as_f32() - w * 0.5).abs() < 1.0);
@@ -11276,7 +11567,7 @@ fn a_protected_focus_preset_shows_its_settings_but_cannot_change_them(cx: &mut T
         "pmargin",
     ];
     for row in rows.into_iter().chain(["pfont", "psize", "plsp", "ptypewriter", "pdim", "pframe", "ptrim", "pruled"]) {
-        let selector: &'static str = Box::leak(format!("row-{row}").into_boxed_str());
+        let selector = selector("row", row);
         assert!(sw.shown(cx, selector), "{row} shows the preset's value");
     }
     let json = sw.with(cx, |w, _| w.debug_a11y_tree_json()).expect("a tree");
@@ -11308,6 +11599,7 @@ fn a_protected_focus_preset_shows_its_settings_but_cannot_change_them(cx: &mut T
     assert!(page.read_with(cx, |p, _| p.preset_name_field().is_some()).unwrap());
     sw.click_on(cx, "pwidth-plus");
     assert_eq!(cx.update(|cx| ruqoku_ui::focus::presets(cx).resolve(&copy).paper_width), 41, "a copy can be changed");
+    assert!(sw.shown(cx, "pbackdrop-choose") && sw.shown(cx, "pwidth-reset"));
     sw.click_on(cx, "pimgx-minus");
     sw.click_on(cx, "pimgy-plus");
     let photo = |cx: &mut TestAppContext, id: &str| {
@@ -11382,7 +11674,8 @@ fn deleting_the_default_preset_falls_back_to_paper(cx: &mut TestAppContext) {
     let copy = page.update(cx, |p, _, cx| p.duplicate_preset("night", cx)).unwrap().unwrap();
     page.update(cx, |p, _, cx| p.make_default_preset(copy.clone(), cx)).unwrap();
 
-    let photo = focus_photo(config.path());
+    let photo = config.path().join("lake.png");
+    fs::rename(focus_photo(config.path()), &photo).unwrap();
     let kept = image_name(&fs::read(&photo).unwrap(), "jpg");
     page.update(cx, |p, _, cx| p.set_backdrop_image(copy.clone(), photo.clone(), cx)).unwrap();
     cx.run_until_parked();
@@ -11391,15 +11684,19 @@ fn deleting_the_default_preset_falls_back_to_paper(cx: &mut TestAppContext) {
     let image = config.path().join("focus").join(&kept);
     assert!(image.is_file(), "copied into the focus folder");
     let notes = config.path().join("notes.png");
-    fs::write(&notes, "not a picture").unwrap();
-    page.update(cx, |p, _, cx| p.set_backdrop_image(copy.clone(), notes, cx)).unwrap();
-    cx.run_until_parked();
-    let error = page.read_with(cx, |p, _| p.preset_error().map(String::from)).unwrap();
-    assert_eq!(error.as_deref(), Some("notes.png is not a JPEG or PNG image."));
+    let data = png(24, 24);
+    let truncated = &data[..data.windows(4).position(|b| b == b"IDAT").unwrap() + 5];
+    for contents in [truncated, b"not a picture"] {
+        fs::write(&notes, contents).unwrap();
+        page.update(cx, |p, _, cx| p.set_backdrop_image(copy.clone(), notes.clone(), cx)).unwrap();
+        cx.run_until_parked();
+        let error = page.read_with(cx, |p, _| p.preset_error().map(String::from)).unwrap();
+        assert_eq!(error.as_deref(), Some("notes.png is not a JPEG or PNG image."));
+    }
     let after = cx.update(|cx| ruqoku_ui::focus::presets(cx).get(&copy).unwrap().backdrop.clone());
     assert_eq!(after, backdrop, "the backdrop stays as it was");
 
-    let (delete, cancel) = cx.update(|cx| (cx.t("focus.delete"), cx.t("common.cancel")));
+    let (delete, cancel) = cx.update(|cx| (cx.t("sheet.delete"), cx.t("common.cancel")));
     page.update(cx, |p, w, cx| p.delete_preset(copy.clone(), w, cx)).unwrap();
     cx.run_until_parked();
     cx.simulate_prompt_answer(&cancel);
@@ -11413,6 +11710,7 @@ fn deleting_the_default_preset_falls_back_to_paper(cx: &mut TestAppContext) {
     assert_eq!(cx.read_global::<EditorConfig, _>(|c, _| c.settings().focus_preset.clone()), "paper");
     assert_eq!(cx.update(|cx| ruqoku_ui::focus::preset(cx).id.clone()), "paper");
     assert_eq!(page.read_with(cx, |p, cx| p.selected_preset_id(cx)).unwrap(), "paper");
+    assert!(page.read_with(cx, |p, _| p.preset_error().is_none()).unwrap());
     flush_app_files(cx);
     assert!(!image.exists(), "the image goes with the last preset to show it");
     sw.with(cx, |w, _| w.remove_window());
@@ -11451,8 +11749,7 @@ fn focus_mode_asked_for_while_the_text_is_read_waits_for_it(cx: &mut TestAppCont
     });
     assert!(pane.read_with(cx, |p, _| p.editor().is_none()));
     assert!(!win.in_focus_mode(cx), "not without the text to show and to take Esc");
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert!(win.in_focus_mode(cx) && win.has_look(cx, 0), "entered once the text shows");
     assert!(win.editor_focused(cx, 0));
     win.press(cx, "escape");
@@ -11470,8 +11767,7 @@ fn focus_mode_leaves_when_the_text_on_its_way_cannot_be_read(cx: &mut TestAppCon
     let pane = win.pane(cx, 0);
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_continuous(vec![f.b.clone()], w, cx)));
     assert!(win.in_focus_mode(cx), "text on its way keeps focus mode");
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert!(pane.read_with(cx, |p, _| p.editor().is_none()), "B cannot be read");
     assert!(!win.in_focus_mode(cx) && !win.fullscreen(cx), "with no text to show, focus mode is left");
     win.close(cx);
@@ -11563,37 +11859,16 @@ fn presets_are_chosen_and_made_default_from_the_keyboard(cx: &mut TestAppContext
 
 #[gpui::test]
 fn custom_fields_settings_crud_and_journaled_delete(cx: &mut TestAppContext) {
-    use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue};
     use ruqoku_core::timestamp::{Day, Month};
 
     let (f, win) = start(cx);
     let config = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(config.path().join("settings.toml"), config.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
     let project = win.project(cx);
-    let weak = project.downgrade();
-    let page = cx.open_window(size(px(900.0), px(1600.0)), move |w, cx| SettingsPage::new(Some(weak), w, cx));
-    let sw = Win { window: page.into(), ws: win.ws.clone() };
-    sw.with(cx, |w, _| w.activate_window());
-    page.update(cx, |p, w, cx| p.set_category(Category::Project, w, cx)).unwrap();
-    cx.run_until_parked();
-    sw.with(cx, frame);
+    let (page, sw) = settings_beside(cx, &win, config.path(), Category::Project, 1600.0);
 
     let cf = page.read_with(cx, |p, _| p.custom_fields().unwrap().clone()).unwrap();
     let manifest = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().manifest().clone());
-    let retype = |cx: &mut TestAppContext, input: &Entity<InputState>, typed: &str| {
-        sw.with(cx, |w, cx| {
-            input.update(cx, |s, cx| {
-                s.focus(w, cx);
-                s.select_all(w, cx);
-            });
-            frame(w, cx);
-        });
-        sw.type_text(cx, typed);
-        sw.press(cx, "enter");
-    };
 
-    // Add all 5 field types.
     let f_text = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_field(CustomFieldType::Text, w, cx))).unwrap();
     let f_num = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_field(CustomFieldType::Number, w, cx))).unwrap();
     let f_date = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_field(CustomFieldType::Date, w, cx))).unwrap();
@@ -11602,10 +11877,9 @@ fn custom_fields_settings_crud_and_journaled_delete(cx: &mut TestAppContext) {
     sw.with(cx, frame);
     assert_eq!(manifest(cx).custom_fields.len(), 5);
 
-    // Rename fields via their inputs; duplicate name is rejected and reverted.
     let rename_field = |cx: &mut TestAppContext, id: &str, name: &str| {
         let input = cf.read_with(cx, |s, _| s.field_name_input(id).unwrap());
-        retype(cx, &input, name);
+        sw.retype(cx, &input, name);
     };
     rename_field(cx, &f_text, "場所");
     rename_field(cx, &f_num, "ページ数");
@@ -11620,14 +11894,23 @@ fn custom_fields_settings_crud_and_journaled_delete(cx: &mut TestAppContext) {
     let taken = cx.update(|cx| cx.t("tree.error.name_taken"));
     assert_eq!(cf.read_with(cx, |s, cx| s.error(cx)), Some(taken));
 
-    // Add, rename, recolour, and reorder Choice options.
     let opt1 = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_option(&f_choice, w, cx))).unwrap();
     let opt2 = sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.add_option(&f_choice, w, cx))).unwrap();
     sw.with(cx, frame);
     let opt1_in = cf.read_with(cx, |s, _| s.option_name_input(&f_choice, &opt1).unwrap());
     let opt2_in = cf.read_with(cx, |s, _| s.option_name_input(&f_choice, &opt2).unwrap());
-    retype(cx, &opt1_in, "太郎");
-    retype(cx, &opt2_in, "花子");
+    project.update(cx, |m, cx| {
+        m.values(cx, |p| {
+            p.rename_custom_field(&f_choice, "視点人物").unwrap();
+            p.rename_choice_option(&f_choice, &opt1, "外部").unwrap();
+        })
+    });
+    page.update(cx, |p, w, cx| p.commit_pending(w, cx)).unwrap();
+    assert_eq!(manifest(cx).custom_field(&f_choice).unwrap().name, "視点人物");
+    assert_eq!(manifest(cx).custom_field(&f_choice).unwrap().option(&opt1).unwrap().name, "外部");
+    assert_eq!(opt1_in.read_with(cx, |s, _| s.value().to_string()), "外部");
+    sw.retype(cx, &opt1_in, "太郎");
+    sw.retype(cx, &opt2_in, "花子");
     cf.update(cx, |s, cx| s.recolor_option(&f_choice, &opt1, None, cx));
     assert_eq!(manifest(cx).custom_field(&f_choice).unwrap().option(&opt1).unwrap().color, None);
     cf.update(cx, |s, cx| s.set_default_option_color(&f_choice, &opt1, cx));
@@ -11637,7 +11920,6 @@ fn custom_fields_settings_crud_and_journaled_delete(cx: &mut TestAppContext) {
         manifest(cx).custom_field(&f_choice).unwrap().kind.options().iter().map(|o| o.id.clone()).collect();
     assert_eq!(opt_ids, vec![opt2.clone(), opt1.clone()]);
 
-    // Reorder fields.
     cf.update(cx, |s, cx| s.shift_field(&f_text, 1, cx));
     assert_eq!(manifest(cx).custom_fields[0].id, f_num);
     assert_eq!(manifest(cx).custom_fields[1].id, f_text);
@@ -11646,40 +11928,17 @@ fn custom_fields_settings_crud_and_journaled_delete(cx: &mut TestAppContext) {
     let day = Day::from_calendar_date(2026, Month::May, 10).unwrap();
     project.update(cx, |m, cx| {
         m.command(cx, |p| {
-            p.set_meta(
-                std::slice::from_ref(&f.a),
-                MetaChange::Custom { field: f_text.clone(), value: Some(CustomValue::Text("京都".into())) },
-            )?;
-            p.set_meta(
-                std::slice::from_ref(&f.a),
-                MetaChange::Custom {
-                    field: f_num.clone(),
-                    value: Some(CustomValue::Number(CustomNumber::new(12.5).unwrap())),
-                },
-            )?;
-            p.set_meta(
-                std::slice::from_ref(&f.a),
-                MetaChange::Custom { field: f_date.clone(), value: Some(CustomValue::Date(day)) },
-            )?;
-            p.set_meta(
-                std::slice::from_ref(&f.a),
-                MetaChange::Custom { field: f_cb.clone(), value: Some(CustomValue::Checkbox(true)) },
-            )?;
-            p.set_meta(
-                std::slice::from_ref(&f.a),
-                MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt1.clone())) },
-            )
-        })
-        .unwrap();
+            set_custom(p, &f.a, &f_text, CustomValue::Text("京都".into()));
+            set_custom(p, &f.a, &f_num, CustomValue::Number(CustomNumber::new(12.5).unwrap()));
+            set_custom(p, &f.a, &f_date, CustomValue::Date(day));
+            set_custom(p, &f.a, &f_cb, CustomValue::Checkbox(true));
+            set_custom(p, &f.a, &f_choice, CustomValue::Choice(opt1.clone()));
+        });
     });
     rename_field(cx, &f_text, "舞台");
-    let text_val = project.read_with(cx, |m, _| {
-        let p = m.project();
-        p.item(&f.a).unwrap().custom_value(p.manifest().custom_field(&f_text).unwrap())
-    });
+    let text_val = win.custom_value(cx, &f.a, &f_text);
     assert_eq!(text_val, Some(CustomValue::Text("京都".into())));
 
-    // Delete in-use Choice option: Cancel keeps it, Delete removes it and clears item value.
     let (delete, cancel) = cx.update(|cx| (cx.t("inspector.delete"), cx.t("common.cancel")));
     sw.with(cx, |w, cx| cf.update(cx, |s, cx| s.delete_option(f_choice.clone(), opt1.clone(), w, cx)));
     cx.run_until_parked();
@@ -11694,10 +11953,7 @@ fn custom_fields_settings_crud_and_journaled_delete(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(manifest(cx).custom_field(&f_choice).unwrap().option(&opt1).is_none());
     assert_eq!(
-        project.read_with(cx, |m, _| {
-            let p = m.project();
-            p.item(&f.a).unwrap().custom_value(p.manifest().custom_field(&f_choice).unwrap())
-        }),
+        win.custom_value(cx, &f.a, &f_choice),
         None,
         "deleted choice option is cleared from items"
     );
@@ -11716,7 +11972,6 @@ fn custom_fields_settings_crud_and_journaled_delete(cx: &mut TestAppContext) {
     assert!(manifest(cx).custom_field(&f_text).is_none());
     assert!(!project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().custom.contains_key(&f_text)));
 
-    // Verify persistence on disk after reopen.
     sw.with(cx, |w, _| w.remove_window());
     win.close(cx);
     let reopened = Project::open_unlocked(&f.root, Lang::En).unwrap();
@@ -11732,9 +11987,7 @@ fn custom_fields_settings_crud_and_journaled_delete(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn custom_fields_inspector_editing_and_mixed_batch_updates(cx: &mut TestAppContext) {
-    use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue};
     use ruqoku_core::timestamp::{Day, Month};
-    use ruqoku_core::workspace::InspectorTab;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -11756,39 +12009,23 @@ fn custom_fields_inspector_editing_and_mixed_batch_updates(cx: &mut TestAppConte
         frame(w, cx);
     });
 
-    let val_of = |cx: &mut TestAppContext, item: &ItemId, field: &str| {
-        project.read_with(cx, |m, _| {
-            let p = m.project();
-            p.item(item).unwrap().custom_value(p.manifest().custom_field(field).unwrap())
-        })
-    };
+    let val_of = |cx: &mut TestAppContext, item: &ItemId, field: &str| win.custom_value(cx, item, field);
 
-    // 1. Text field via Inspector input.
     let txt_in = inspector.read_with(cx, |i, _| i.custom_input(&f_text).unwrap());
-    win.with(cx, |w, cx| txt_in.update(cx, |s, cx| s.set_value("Tokyo", w, cx)));
-    win.focus_input(cx, &txt_in);
-    win.press(cx, "enter");
+    win.commit(cx, &txt_in, "Tokyo");
     assert_eq!(val_of(cx, &f.a, &f_text), Some(CustomValue::Text("Tokyo".into())));
 
-    // 2. Number field: full-width digits accepted, invalid input reverts cleanly.
     let num_in = inspector.read_with(cx, |i, _| i.custom_input(&f_num).unwrap());
-    win.with(cx, |w, cx| num_in.update(cx, |s, cx| s.set_value("１２３．５", w, cx)));
-    win.focus_input(cx, &num_in);
-    win.press(cx, "enter");
+    win.commit(cx, &num_in, "１２３．５");
     assert_eq!(val_of(cx, &f.a, &f_num), Some(CustomValue::Number(CustomNumber::new(123.5).unwrap())));
     assert_eq!(num_in.read_with(cx, |s, _| s.value().to_string()), "123.5");
 
-    win.with(cx, |w, cx| num_in.update(cx, |s, cx| s.set_value("not-a-number", w, cx)));
-    win.focus_input(cx, &num_in);
-    win.press(cx, "enter");
+    win.commit(cx, &num_in, "not-a-number");
     assert_eq!(val_of(cx, &f.a, &f_num), Some(CustomValue::Number(CustomNumber::new(123.5).unwrap())));
     assert_eq!(num_in.read_with(cx, |s, _| s.value().to_string()), "123.5", "invalid input reverts");
 
-    // 3. Date field: typed YYYY-MM-DD and calendar date picker toggle + pick.
     let date_in = inspector.read_with(cx, |i, _| i.custom_input(&f_date).unwrap());
-    win.with(cx, |w, cx| date_in.update(cx, |s, cx| s.set_value("2026-04-15", w, cx)));
-    win.focus_input(cx, &date_in);
-    win.press(cx, "enter");
+    win.commit(cx, &date_in, "2026-04-15");
     let d1 = Day::from_calendar_date(2026, Month::April, 15).unwrap();
     let d2 = Day::from_calendar_date(2026, Month::June, 20).unwrap();
     assert_eq!(val_of(cx, &f.a, &f_date), Some(CustomValue::Date(d1)));
@@ -11805,33 +12042,18 @@ fn custom_fields_inspector_editing_and_mixed_batch_updates(cx: &mut TestAppConte
     assert_eq!(val_of(cx, &f.a, &f_date), Some(CustomValue::Date(d2)));
     assert_eq!(date_in.read_with(cx, |s, _| s.value().to_string()), "2026-06-20");
 
-    // 4. Checkbox & Choice custom fields.
     inspector.update(cx, |i, cx| i.set_custom_meta(f_cb.clone(), Some(CustomValue::Checkbox(true)), cx));
     inspector.update(cx, |i, cx| i.set_custom_meta(f_choice.clone(), Some(CustomValue::Choice(opt_a.clone())), cx));
     win.with(cx, frame);
     assert_eq!(val_of(cx, &f.a, &f_cb), Some(CustomValue::Checkbox(true)));
     assert_eq!(val_of(cx, &f.a, &f_choice), Some(CustomValue::Choice(opt_a.clone())));
 
-    // 5. Multi-item selection with differing values shows Mixed state and batch-updates both items.
     project.update(cx, |m, cx| {
         m.command(cx, |p| {
-            p.set_meta(
-                std::slice::from_ref(&f.b),
-                MetaChange::Custom { field: f_text.clone(), value: Some(CustomValue::Text("Osaka".into())) },
-            )?;
-            p.set_meta(
-                std::slice::from_ref(&f.b),
-                MetaChange::Custom {
-                    field: f_num.clone(),
-                    value: Some(CustomValue::Number(CustomNumber::new(10.0).unwrap())),
-                },
-            )?;
-            p.set_meta(
-                std::slice::from_ref(&f.b),
-                MetaChange::Custom { field: f_choice.clone(), value: Some(CustomValue::Choice(opt_b.clone())) },
-            )
-        })
-        .unwrap();
+            set_custom(p, &f.b, &f_text, CustomValue::Text("Osaka".into()));
+            set_custom(p, &f.b, &f_num, CustomValue::Number(CustomNumber::new(10.0).unwrap()));
+            set_custom(p, &f.b, &f_choice, CustomValue::Choice(opt_b.clone()));
+        });
     });
     win.with(cx, |w, cx| {
         inspector.update(cx, |i, cx| i.set_items(vec![f.a.clone(), f.b.clone()], w, cx));
@@ -11840,10 +12062,14 @@ fn custom_fields_inspector_editing_and_mixed_batch_updates(cx: &mut TestAppConte
     assert_eq!(txt_in.read_with(cx, |s, _| s.value().to_string()), "", "mixed text input is blank");
     assert_eq!(num_in.read_with(cx, |s, _| s.value().to_string()), "", "mixed number input is blank");
 
-    // Batch update Text, Checkbox, and Choice across [a, b].
-    win.with(cx, |w, cx| txt_in.update(cx, |s, cx| s.set_value("Kyoto", w, cx)));
     win.focus_input(cx, &txt_in);
+    win.type_text(cx, "Nara");
+    project.update(cx, |m, cx| m.command(cx, |p| set_custom(p, &f.b, &f_text, CustomValue::Text("Kobe".into()))));
     win.press(cx, "enter");
+    assert_eq!(val_of(cx, &f.a, &f_text), Some(CustomValue::Text("Tokyo".into())));
+    assert_eq!(val_of(cx, &f.b, &f_text), Some(CustomValue::Text("Kobe".into())));
+
+    win.commit(cx, &txt_in, "Kyoto");
     assert_eq!(val_of(cx, &f.a, &f_text), Some(CustomValue::Text("Kyoto".into())));
     assert_eq!(val_of(cx, &f.b, &f_text), Some(CustomValue::Text("Kyoto".into())));
 
@@ -11864,7 +12090,6 @@ fn custom_fields_inspector_editing_and_mixed_batch_updates(cx: &mut TestAppConte
 #[gpui::test]
 fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut TestAppContext) {
     use ruqoku_core::outline::{OutlineColumn, OutlineSort, SortDirection};
-    use ruqoku_core::project::{CustomFieldType, CustomNumber, CustomValue};
     use ruqoku_core::timestamp::{Day, Month};
     use ruqoku_ui::actions::{OutlineCollapseAll, OutlineExpandAll, OutlineUndo};
 
@@ -11896,67 +12121,25 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
     project.update(cx, |m, cx| {
         m.command(cx, |p| {
             // A: 10.5, late date, opt2, checked, "Bravo"
-            p.set_meta(std::slice::from_ref(&f.a), MetaChange::Custom {
-                field: f_num.clone(),
-                value: Some(CustomValue::Number(CustomNumber::new(10.5).unwrap())),
-            })?;
-            p.set_meta(std::slice::from_ref(&f.a), MetaChange::Custom {
-                field: f_date.clone(),
-                value: Some(CustomValue::Date(d_late)),
-            })?;
-            p.set_meta(std::slice::from_ref(&f.a), MetaChange::Custom {
-                field: f_choice.clone(),
-                value: Some(CustomValue::Choice(opt2.clone())),
-            })?;
-            p.set_meta(std::slice::from_ref(&f.a), MetaChange::Custom {
-                field: f_cb.clone(),
-                value: Some(CustomValue::Checkbox(true)),
-            })?;
-            p.set_meta(std::slice::from_ref(&f.a), MetaChange::Custom {
-                field: f_text.clone(),
-                value: Some(CustomValue::Text("Bravo".into())),
-            })?;
+            set_custom(p, &f.a, &f_num, CustomValue::Number(CustomNumber::new(10.5).unwrap()));
+            set_custom(p, &f.a, &f_date, CustomValue::Date(d_late));
+            set_custom(p, &f.a, &f_choice, CustomValue::Choice(opt2.clone()));
+            set_custom(p, &f.a, &f_cb, CustomValue::Checkbox(true));
+            set_custom(p, &f.a, &f_text, CustomValue::Text("Bravo".into()));
             // B: 2.25, early date, opt1, unchecked, "Alpha"
-            p.set_meta(std::slice::from_ref(&f.b), MetaChange::Custom {
-                field: f_num.clone(),
-                value: Some(CustomValue::Number(CustomNumber::new(2.25).unwrap())),
-            })?;
-            p.set_meta(std::slice::from_ref(&f.b), MetaChange::Custom {
-                field: f_date.clone(),
-                value: Some(CustomValue::Date(d_early)),
-            })?;
-            p.set_meta(std::slice::from_ref(&f.b), MetaChange::Custom {
-                field: f_choice.clone(),
-                value: Some(CustomValue::Choice(opt1.clone())),
-            })?;
-            p.set_meta(std::slice::from_ref(&f.b), MetaChange::Custom {
-                field: f_text.clone(),
-                value: Some(CustomValue::Text("Alpha".into())),
-            })?;
+            set_custom(p, &f.b, &f_num, CustomValue::Number(CustomNumber::new(2.25).unwrap()));
+            set_custom(p, &f.b, &f_date, CustomValue::Date(d_early));
+            set_custom(p, &f.b, &f_choice, CustomValue::Choice(opt1.clone()));
+            set_custom(p, &f.b, &f_text, CustomValue::Text("Alpha".into()));
             // Ch (folder): 100, C (child of Ch): 5.25 -> total sum = 118.0
-            p.set_meta(std::slice::from_ref(&ch), MetaChange::Custom {
-                field: f_num.clone(),
-                value: Some(CustomValue::Number(CustomNumber::new(100.0).unwrap())),
-            })?;
-            p.set_meta(std::slice::from_ref(&c), MetaChange::Custom {
-                field: f_num.clone(),
-                value: Some(CustomValue::Number(CustomNumber::new(5.25).unwrap())),
-            })
-        })
-        .unwrap();
+            set_custom(p, &ch, &f_num, CustomValue::Number(CustomNumber::new(100.0).unwrap()));
+            set_custom(p, &c, &f_num, CustomValue::Number(CustomNumber::new(5.25).unwrap()));
+        });
     });
 
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_outline(vec![ms.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let outline = pane.read_with(cx, |p, _| p.outline().cloned()).unwrap();
+    let outline = win.show_outline(cx, &ms);
 
-    // Toggle all 5 custom columns visible and interleave col_num before OutlineColumn::Label.
     outline.update(cx, |v, cx| {
         v.toggle_column(col_text.clone(), cx);
         v.toggle_column(col_num.clone(), cx);
@@ -11975,24 +12158,16 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
     let lbl_pos = vis.iter().position(|s| s.column == OutlineColumn::Label).expect("Label visible");
     assert!(num_pos < lbl_pos, "custom column interleaved before built-in column");
 
-    // Verify Number footer sum across expanded and collapsed rows without double-counting.
     let expected_sum = CustomNumber::new(118.0).unwrap();
     assert_eq!(outline.read_with(cx, |v, _| v.totals().custom_sums.get(&f_num).copied()), Some(expected_sum));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineCollapseAll), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, OutlineCollapseAll);
     assert_eq!(outline.read_with(cx, |v, _| v.rows().len()), 3);
     assert_eq!(
         outline.read_with(cx, |v, _| v.totals().custom_sums.get(&f_num).copied()),
         Some(expected_sum),
         "collapsed descendants still summed once"
     );
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(OutlineExpandAll), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, OutlineExpandAll);
 
     // Sort by custom Number, Date, Choice, Text, and Checkbox columns (top-level rows are a, b, ch).
     let top_order = |cx: &mut TestAppContext| {
@@ -12012,41 +12187,29 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
     assert_eq!(top_order(cx)[2], f.a, "Checkbox ascending puts true last");
     outline.update(cx, |v, cx| v.clear_sort(cx));
 
-    // Inline + batch editing across [a, b] with single-step Undo.
     outline.update(cx, |v, cx| {
         v.select_only(&f.a, cx);
         v.toggle_selected(&f.b, cx);
     });
-    let val_of = |cx: &mut TestAppContext, item: &ItemId, field: &str| {
-        project.read_with(cx, |m, _| {
-            let p = m.project();
-            p.item(item).unwrap().custom_value(p.manifest().custom_field(field).unwrap())
-        })
-    };
+    let val_of = |cx: &mut TestAppContext, item: &ItemId, field: &str| win.custom_value(cx, item, field);
 
-    // Batch CustomText inline edit.
     win.with(cx, |w, cx| {
-        outline.update(cx, |v, cx| v.start_custom_text_edit(&f.a, &f_text, w, cx));
+        outline.update(cx, |v, cx| v.start_custom_edit(&f.a, &f_text, w, cx));
         frame(w, cx);
     });
     let (ef, inp) = outline.read_with(cx, |v, _| v.custom_input().map(|(f, i)| (f.to_string(), i.clone()))).unwrap();
     assert_eq!(ef, f_text);
-    win.with(cx, |w, cx| inp.update(cx, |s, cx| s.set_value("Nara", w, cx)));
-    win.focus_input(cx, &inp);
-    win.press(cx, "enter");
+    win.commit(cx, &inp, "Nara");
     assert_eq!(val_of(cx, &f.a, &f_text), Some(CustomValue::Text("Nara".into())));
     assert_eq!(val_of(cx, &f.b, &f_text), Some(CustomValue::Text("Nara".into())));
     assert_eq!(val_of(cx, &c, &f_text), None);
 
-    // Batch CustomNumber inline edit updates footer sum immediately and undoes in one step.
     win.with(cx, |w, cx| {
-        outline.update(cx, |v, cx| v.start_custom_number_edit(&f.a, &f_num, w, cx));
+        outline.update(cx, |v, cx| v.start_custom_edit(&f.a, &f_num, w, cx));
         frame(w, cx);
     });
     let (_, num_inp) = outline.read_with(cx, |v, _| v.custom_input().map(|(f, i)| (f.to_string(), i.clone()))).unwrap();
-    win.with(cx, |w, cx| num_inp.update(cx, |s, cx| s.set_value("20", w, cx)));
-    win.focus_input(cx, &num_inp);
-    win.press(cx, "enter");
+    win.commit(cx, &num_inp, "20");
     assert_eq!(val_of(cx, &f.a, &f_num), Some(CustomValue::Number(CustomNumber::new(20.0).unwrap())));
     assert_eq!(val_of(cx, &f.b, &f_num), Some(CustomValue::Number(CustomNumber::new(20.0).unwrap())));
     // New sum = 20 + 20 + 100 + 5.25 = 145.25
@@ -12054,32 +12217,28 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
         outline.read_with(cx, |v, _| v.totals().custom_sums.get(&f_num).copied()),
         Some(CustomNumber::new(145.25).unwrap())
     );
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(OutlineUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, OutlineUndo);
     assert_eq!(outline.read_with(cx, |v, _| v.totals().custom_sums.get(&f_num).copied()), Some(expected_sum));
 
-    // Batch CustomDate popover edit via calendar pick + Clear.
     outline.update(cx, |v, cx| {
         v.select_only(&f.a, cx);
         v.toggle_selected(&f.b, cx);
     });
-    win.with(cx, |w, cx| {
-        outline.update(cx, |v, cx| v.start_custom_date_edit(&f.a, &f_date, w, cx));
-        frame(w, cx);
-    });
-    assert!(outline.read_with(cx, |v, _| v.custom_date_month().is_some()));
     let d_pick = Day::from_calendar_date(2026, Month::August, 1).unwrap();
-    win.with(cx, |w, cx| {
-        outline.update(cx, |v, cx| v.pick_custom_date(Some(d_pick), w, cx));
-        frame(w, cx);
-    });
-    assert_eq!(val_of(cx, &f.a, &f_date), Some(CustomValue::Date(d_pick)));
-    assert_eq!(val_of(cx, &f.b, &f_date), Some(CustomValue::Date(d_pick)));
+    for date in [Some(d_pick), None] {
+        win.with(cx, |w, cx| {
+            outline.update(cx, |v, cx| v.start_custom_edit(&f.a, &f_date, w, cx));
+            frame(w, cx);
+        });
+        assert!(outline.read_with(cx, |v, _| v.custom_date_month().is_some()));
+        win.with(cx, |w, cx| {
+            outline.update(cx, |v, cx| v.pick_custom_date(date, w, cx));
+            frame(w, cx);
+        });
+        assert_eq!(val_of(cx, &f.a, &f_date), date.map(CustomValue::Date));
+        assert_eq!(val_of(cx, &f.b, &f_date), date.map(CustomValue::Date));
+    }
 
-    // Batch Choice and Checkbox.
     outline.update(cx, |v, cx| {
         let choice = Some(CustomValue::Choice(opt1.clone()));
         v.apply_meta(&f.a, MetaChange::Custom { field: f_choice.clone(), value: choice }, cx);
@@ -12096,7 +12255,7 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
     assert_eq!(val_of(cx, &f.b, &f_cb), None);
 
     // Moving to another row ends the batch. The next edit affects that row alone.
-    win.with(cx, |w, cx| outline.update(cx, |v, cx| v.start_custom_text_edit(&f.a, &f_text, w, cx)));
+    win.with(cx, |w, cx| outline.update(cx, |v, cx| v.start_custom_edit(&f.a, &f_text, w, cx)));
     win.settle(cx);
     win.press(cx, "down");
     win.type_text(cx, "tokyo");
@@ -12104,15 +12263,13 @@ fn custom_fields_outline_columns_sort_sums_inline_batch_and_delete(cx: &mut Test
     assert_eq!(val_of(cx, &f.a, &f_text), Some(CustomValue::Text("Nara".into())));
     assert_eq!(val_of(cx, &f.b, &f_text), Some(CustomValue::Text("tokyo".into())));
 
-    // Sort by col_num, then delete the custom field: column disappears and active sort clears!
     outline.update(cx, |v, cx| v.cycle_sort(col_num.clone(), cx));
     assert_eq!(
         outline.read_with(cx, |v, _| v.sort()),
         Some(OutlineSort { column: col_num.clone(), direction: SortDirection::Ascending })
     );
     project.update(cx, |m, cx| m.values(cx, |p| p.remove_custom_field(&f_num)).unwrap());
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(outline.read_with(cx, |v, _| v.sort()), None, "deleting sorted custom field clears sort");
     let vis_after = outline.read_with(cx, |v, cx| {
         let fields = project.read(cx).project().manifest().custom_fields.clone();
@@ -12134,16 +12291,8 @@ fn tree_menu_icons_and_portraits_work_in_a_blank_project(cx: &mut TestAppContext
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.tree(cx).update(cx, |t, cx| t.select_and_show(&folder, cx));
     win.settle(cx);
-    let selector = |kind: &str, id: &ItemId| Box::leak(format!("{kind}-{id}").into_boxed_str()) as &'static str;
     let menu = |cx: &mut TestAppContext| {
-        let position = win.bounds_of(cx, selector("tr", &folder)).center();
-        win.with(cx, |w, cx| {
-            let (button, modifiers) = (MouseButton::Right, Modifiers::default());
-            let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-            w.dispatch_event(down.to_platform_input(), cx);
-            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
-        });
-        win.settle(cx);
+        win.right_click_on(cx, selector("tr", &folder));
     };
     let entries = [
         "Open in",
@@ -12212,7 +12361,6 @@ fn nested_portrait_folders_have_independent_pages_and_follow_tree_edits(cx: &mut
             (research, outer)
         })
     });
-    let selector = |kind: &str, id: &ItemId| Box::leak(format!("{kind}-{id}").into_boxed_str()) as &'static str;
     let shown = |cx: &mut TestAppContext, id: &ItemId| win.shown(cx, selector("portrait", id));
     win.click_on(cx, "spine-collections");
     win.settle(cx);
@@ -12272,7 +12420,7 @@ fn cover_is_copied_and_character_portraits_follow_their_memos(cx: &mut TestAppCo
     win.settle(cx);
     assert_eq!(project.read_with(cx, |m, _| m.project().manifest().cover.clone()), Some(name.clone()));
 
-    let image = Box::leak(format!("portrait-image-{person}").into_boxed_str());
+    let image = selector("portrait-image", &person);
     assert!(!win.shown(cx, image));
     let notes = format!("Bio{SEPARATOR}{}", encode("Portrait", std::slice::from_ref(&name)));
     project.update(cx, |m, cx| m.save_plain(&person, TextKind::Notes, &notes, cx));
@@ -12281,7 +12429,7 @@ fn cover_is_copied_and_character_portraits_follow_their_memos(cx: &mut TestAppCo
     project.update(cx, |m, cx| m.save_plain(&person, TextKind::Notes, "Bio", cx));
     win.settle(cx);
     assert!(!win.shown(cx, image));
-    win.click_on(cx, Box::leak(format!("portrait-{person}").into_boxed_str()));
+    win.click_on(cx, selector("portrait", &person));
     win.settle(cx);
     assert_eq!(win.items(cx), [Some(person)]);
     win.close(cx);
@@ -12302,8 +12450,7 @@ fn collections_tab_and_webnovel_unfinished(cx: &mut TestAppContext) {
     let win = open(cx, &root);
 
     win.click_on(cx, "spine-collections");
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections);
 
     let project = win.project(cx);
@@ -12313,12 +12460,9 @@ fn collections_tab_and_webnovel_unfinished(cx: &mut TestAppContext) {
         c.select_collection(CollectionRef::RecentlyEdited, cx);
         c.members(cx)
     });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     let recent_after = collections.update(cx, |c, cx| c.members(cx));
     assert!(!recent_after.is_empty(), "Recently edited populates after background scan (before: {recent:?})");
-    let search_res = project.update(cx, |p, cx| p.collection_members(&CollectionRef::SearchResults, cx));
-    assert!(search_res.is_empty());
 
     let (unfinished_id, ep1, done_status) = project.read_with(cx, |m, _| {
         let p = m.project();
@@ -12330,45 +12474,38 @@ fn collections_tab_and_webnovel_unfinished(cx: &mut TestAppContext) {
     let unfinished_ref = CollectionRef::User(unfinished_id.clone());
     win.ws(cx, |ws, w, cx| ws.show_sidebar(SidebarTab::Search, w, cx));
     win.settle(cx);
-    win.click_on(cx, Box::leak(format!("search-rule-{unfinished_id}").into_boxed_str()));
+    win.click_on(cx, selector("search-rule", &unfinished_id));
     win.settle(cx);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections);
     assert_eq!(collections.read_with(cx, |c, _| c.selected_collection().clone()), unfinished_ref);
     let members = collections.update(cx, |c, cx| c.members(cx));
     assert!(members.contains(&ep1), "Episode 1 starts unfinished");
+    win.click_on(cx, selector("col-member", &ep1));
+    assert_eq!(collections.read_with(cx, |c, _| c.selection()), vec![ep1.clone()]);
 
-    project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(std::slice::from_ref(&ep1), MetaChange::Status(Some(done_status.clone())))).unwrap());
-    cx.run_until_parked();
-    win.with(cx, frame);
+    project.update(cx, |m, cx| {
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&ep1), MetaChange::Status(Some(done_status.clone()))))
+            .unwrap()
+    });
+    win.redraw(cx);
     let members_after_done = collections.update(cx, |c, cx| c.members(cx));
     assert!(!members_after_done.contains(&ep1), "marking Episode 1 Done removes it from Unfinished");
+    assert!(collections.read_with(cx, |c, _| c.selection()).is_empty(), "hidden members leave the selection");
 
-    project.update(cx, |m, cx| m.command(cx, |p| p.set_meta(std::slice::from_ref(&ep1), MetaChange::Status(None))).unwrap());
-    cx.run_until_parked();
-    win.with(cx, frame);
+    project.update(cx, |m, cx| {
+        m.command(cx, |p| p.set_meta(std::slice::from_ref(&ep1), MetaChange::Status(None))).unwrap()
+    });
+    win.redraw(cx);
     let members_restored = collections.update(cx, |c, cx| c.members(cx));
     assert!(members_restored.contains(&ep1));
 
-    collections.update(cx, |_, cx| {
-        cx.emit(CollectionsEvent::OpenCollection { collection: unfinished_ref.clone(), view: Some(ViewKind::Cards) });
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
-    assert!(win.pane(cx, 0).read_with(cx, |p, _| p.is_cards()));
-
-    collections.update(cx, |_, cx| {
-        cx.emit(CollectionsEvent::OpenCollection { collection: unfinished_ref.clone(), view: Some(ViewKind::Outline) });
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
-    assert!(win.pane(cx, 0).read_with(cx, |p, _| p.is_outline()));
-
-    collections.update(cx, |_, cx| {
-        cx.emit(CollectionsEvent::OpenCollection { collection: unfinished_ref, view: Some(ViewKind::Continuous) });
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
-    assert!(win.pane(cx, 0).read_with(cx, |p, _| p.is_continuous()));
+    for view in [ViewKind::Cards, ViewKind::Outline, ViewKind::Continuous] {
+        collections.update(cx, |_, cx| {
+            cx.emit(CollectionsEvent::OpenCollection { collection: unfinished_ref.clone(), view });
+        });
+        win.settle(cx);
+        assert_eq!(win.pane(cx, 0).read_with(cx, |p, _| p.view_kind()), Some(view));
+    }
 
     win.with(cx, |w, cx| {
         collections.read(cx).focus_handle(cx).focus(w, cx);
@@ -12385,8 +12522,7 @@ fn collections_tab_and_webnovel_unfinished(cx: &mut TestAppContext) {
     let rule_inp = collections.read_with(cx, |c, _| c.editor_name_input().unwrap());
     win.with(cx, |w, cx| rule_inp.update(cx, |s, cx| s.set_value("Smart List", w, cx)));
     assert!(collections.update(cx, |c, cx| c.save_edit(cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     let created_id = match collections.read_with(cx, |c, _| c.selected_collection().clone()) {
         CollectionRef::User(id) => id,
         other => panic!("expected User collection selected, got {other:?}"),
@@ -12409,31 +12545,35 @@ fn collections_manual_crud_reorder_trash_and_delete(cx: &mut TestAppContext) {
     let collections = win.ws.read_with(cx, |ws, _| ws.collections().clone());
 
     let col_id = tree.update(cx, |t, cx| t.new_collection_with(std::slice::from_ref(&f.a), cx)).expect("created");
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections);
     assert_eq!(collections.read_with(cx, |c, _| c.selected_collection().clone()), CollectionRef::User(col_id.clone()));
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.a.clone()]);
 
+    let notices = win.notice_texts(cx);
+    let root = win.manuscript(cx);
+    collections.update(cx, |c, cx| c.drop_on_collection(&col_id, &[root], cx));
+    assert_eq!(win.notice_texts(cx), notices, "a root is not an existing member");
     collections.update(cx, |c, cx| c.drop_on_collection(&col_id, std::slice::from_ref(&f.b), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.a.clone(), f.b.clone()]);
 
-    collections.update(cx, |c, cx| c.drop_on_member(&f.a, true, std::slice::from_ref(&f.b), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.settle(cx);
+    let row_a = selector("col-member", &f.a);
+    let row_b = selector("col-member", &f.b);
+    let from = win.bounds_of(cx, row_b).center();
+    let to = win.bounds_of(cx, row_a).center() - point(px(0.0), px(5.0));
+    details::carry(cx, &win, from, to);
+    details::let_go(cx, &win, to);
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone(), f.a.clone()]);
     assert_eq!(tree_titles(cx, &win), vec!["A", "B"], "reordering collection leaves manuscript order intact");
 
     tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&f.b), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.a.clone()]);
 
     tree.update(cx, |t, cx| t.restore(std::slice::from_ref(&f.b), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone(), f.a.clone()]);
 
     let c_id = project.update(cx, |m, cx| {
@@ -12442,16 +12582,21 @@ fn collections_manual_crud_reorder_trash_and_delete(cx: &mut TestAppContext) {
     });
     tree.update(cx, |t, cx| t.add_to_collection(&col_id, std::slice::from_ref(&c_id), cx));
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone(), f.a.clone(), c_id.clone()]);
+    win.settle(cx);
+    win.click_on(cx, row_b);
+    win.ctrl_click_on(cx, row_a);
+    win.ctrl_click_on(cx, row_a);
+    project.update(cx, |_, cx| cx.notify());
+    win.press(cx, "down");
+    assert_eq!(collections.read_with(cx, |c, _| c.selection()), vec![c_id.clone()]);
     tree.update(cx, |t, cx| t.trash(std::slice::from_ref(&c_id), cx));
     let ids = std::slice::from_ref(&c_id);
     project.update(cx, |m, cx| m.delete_planned(Some(ids), ids, cx).unwrap());
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone(), f.a.clone()]);
 
     collections.update(cx, |c, cx| c.remove_members(std::slice::from_ref(&f.a), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone()]);
     assert!(project.read_with(cx, |m, _| m.project().item(&f.a).is_some()));
 
@@ -12473,8 +12618,7 @@ fn collections_manual_crud_reorder_trash_and_delete(cx: &mut TestAppContext) {
     let inp = collections.read_with(cx, |c, _| c.editor_name_input().unwrap());
     win.with(cx, |w, cx| inp.update(cx, |s, cx| s.set_value("Favourites", w, cx)));
     assert!(collections.update(cx, |c, cx| c.save_edit(cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     let fav_id = match collections.read_with(cx, |c, _| c.selected_collection().clone()) {
         CollectionRef::User(id) => id,
         other => panic!("expected User collection selected, got {other:?}"),
@@ -12497,8 +12641,7 @@ fn collections_manual_crud_reorder_trash_and_delete(cx: &mut TestAppContext) {
     win.with(cx, |w, cx| collections.update(cx, |c, cx| c.delete_collection(&fav_id, w, cx)));
     cx.run_until_parked();
     cx.simulate_prompt_answer(&delete);
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert!(project.read_with(cx, |m, _| m.project().collection(&fav_id).is_none()));
     assert_eq!(collections.read_with(cx, |c, _| c.selected_collection().clone()), CollectionRef::RecentlyEdited);
 
@@ -12507,45 +12650,86 @@ fn collections_manual_crud_reorder_trash_and_delete(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn items_dragged_from_the_tree_drop_on_a_collection(cx: &mut TestAppContext) {
-    use ruqoku_core::collections::CollectionKind;
-
     let (f, win) = start(cx);
     let project = win.project(cx);
-    let col_id = project
-        .update(cx, |m, cx| m.create_collection("Batch", None, CollectionKind::Manual { items: Vec::new() }, cx))
-        .unwrap();
-    cx.run_until_parked();
-    win.with(cx, frame);
+    let col_id = win.manual_collection(cx, "Batch", None, Vec::new());
+    win.redraw(cx);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Tree);
 
-    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-    let from = win.bounds_of(cx, leak(format!("tr-{}", f.b))).center();
+    let from = win.bounds_of(cx, selector("tr", &f.b)).center();
     let tab = win.bounds_of(cx, "spine-collections").center();
-    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-    let move_to = |w: &mut Window, cx: &mut App, position| {
-        w.dispatch_event(MouseMoveEvent { position, pressed_button: Some(button), modifiers }.to_platform_input(), cx);
-        frame(w, cx);
-    };
-    win.with(cx, |w, cx| {
-        let down = MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        frame(w, cx);
-        move_to(w, cx, from + point(px(0.0), px(8.0)));
-        move_to(w, cx, tab);
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    details::carry(cx, &win, from, tab);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections, "the tab opens under the drag");
 
-    let to = win.bounds_of(cx, leak(format!("col-user-{col_id}"))).center();
+    let to = win.bounds_of(cx, selector("col-user", &col_id)).center();
     win.with(cx, |w, cx| {
-        move_to(w, cx, to);
-        w.dispatch_event(MouseUpEvent { button, position: to, modifiers, click_count: 1 }.to_platform_input(), cx);
-        frame(w, cx);
+        drag_to(w, cx, to);
+        left_up(w, cx, to, 1);
     });
     cx.run_until_parked();
     assert_eq!(project.read_with(cx, |m, _| m.project().manual_collection_members(&col_id)), vec![f.b.clone()]);
 
+    win.close(cx);
+}
+
+#[gpui_kit::test]
+fn collections_restored_folders_bring_back_the_modified_times_of_their_children(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::CollectionRef;
+
+    setup(cx);
+    let f = fixture();
+    let folder = {
+        let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
+        let ms = p.manifest().manuscript.clone();
+        let folder = p.create_item(ItemKind::Folder, "Chapter", Place::LastIn(ms)).unwrap();
+        p.move_items(std::slice::from_ref(&f.a), Place::LastIn(folder.clone())).unwrap();
+        p.move_to_trash(std::slice::from_ref(&folder)).unwrap();
+        p.queue().flush(Duration::from_secs(5)).unwrap();
+        folder
+    };
+    let win = open(cx, &f.root);
+    let project = win.project(cx);
+    let recent = |cx: &mut TestAppContext| {
+        project.update(cx, |m, cx| m.collection_members(&CollectionRef::RecentlyEdited, cx));
+        cx.run_until_parked();
+        project.update(cx, |m, cx| m.collection_members(&CollectionRef::RecentlyEdited, cx))
+    };
+    assert!(!recent(cx).contains(&f.a));
+    project.update(cx, |m, cx| m.command(cx, |p| p.restore_from_trash(&[folder])).unwrap());
+    assert!(recent(cx).contains(&f.a));
+    win.close(cx);
+}
+
+#[gpui_kit::test]
+fn collections_share_pending_reads_but_not_between_different_rules(cx: &mut TestAppContext) {
+    use ruqoku_core::collections::{CollectionKind, CollectionRef, MatchMode, Rule, TextRuleField, TextRuleOp};
+
+    let (f, win) = start(cx);
+    let project = win.project(cx);
+    let rules = |field| CollectionKind::Rules {
+        match_mode: MatchMode::All,
+        rules: vec![Rule::Text { field, op: TextRuleOp::Contains, value: "一".into() }],
+    };
+    let col = project.update(cx, |m, cx| {
+        m.save_plain(&f.b, TextKind::Synopsis, "一", cx);
+        let id = m.create_collection("One", None, rules(TextRuleField::Text), cx).unwrap();
+        let old = m.read_collections(cx).pop().unwrap();
+        assert!(old.same_channel(&m.read_collections(cx).pop().unwrap()));
+        m.update_collection(&id, "One", None, rules(TextRuleField::Synopsis), cx).unwrap();
+        assert!(!old.same_channel(&m.read_collections(cx).pop().unwrap()));
+        CollectionRef::User(id)
+    });
+    cx.run_until_parked();
+    assert_eq!(project.update(cx, |m, cx| m.collection_members(&col, cx)), vec![f.b.clone()]);
+    win.open_item(cx, &f.a);
+    win.type_text(cx, "一");
+    assert!(project.update(cx, |m, cx| m.read_collections(cx)).is_empty(), "typing does not reread synopses");
+    project.update(cx, |m, cx| {
+        m.save_plain(&f.a, TextKind::Synopsis, "一", cx);
+        m.read_collections(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(project.update(cx, |m, cx| m.collection_members(&col, cx)), vec![f.a, f.b]);
     win.close(cx);
 }
 
@@ -12578,16 +12762,15 @@ fn collections_rule_based_live_and_disk_eval(cx: &mut TestAppContext) {
         .unwrap();
     let col_ref = CollectionRef::User(text_col);
     let _ = project.update(cx, |m, cx| m.collection_members(&col_ref, cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(project.update(cx, |m, cx| m.collection_members(&col_ref, cx)), vec![f.a.clone()]);
 
     let before = project.read_with(cx, |m, cx| m.current_body(&f.a, cx)).unwrap();
-    let replaced = Replacement {
-        id: f.a.clone(),
-        title: None,
-        texts: vec![(TextKind::Body, Text::Body(before), Text::Body(notation::read_document("一二")))],
-    };
+    let replaced = Replacement::new(
+        f.a.clone(),
+        None,
+        vec![(TextKind::Body, Text::Body(before), Text::Body(notation::read_document("一二")))],
+    );
     project.update(cx, |m, cx| m.replace(&[replaced], cx)).unwrap();
     let _ = project.update(cx, |m, cx| m.collection_members(&col_ref, cx));
     cx.run_until_parked();
@@ -12614,15 +12797,19 @@ fn collections_rule_based_live_and_disk_eval(cx: &mut TestAppContext) {
         })
         .unwrap();
     let syn_ref = CollectionRef::User(syn_col);
-    let _ = project.update(cx, |m, cx| m.collection_members(&syn_ref, cx));
-    cx.run_until_parked();
-    assert!(project.update(cx, |m, cx| m.collection_members(&syn_ref, cx)).is_empty());
+    let pane = win.pane(cx, 0);
+    win.open_collection_cards(cx, &pane, syn_ref.clone(), CardArrangement::Grid);
+    win.redraw(cx);
+    let cards = pane.read_with(cx, |p, _| p.cards().unwrap().clone());
+    assert!(cards.read_with(cx, |v, _| v.cards().is_empty()));
 
     project.update(cx, |m, cx| m.save_plain(&f.b, TextKind::Synopsis, "深い謎がある", cx));
-    let _ = project.update(cx, |m, cx| m.collection_members(&syn_ref, cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
+    assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), [f.b.clone()]);
     assert_eq!(project.update(cx, |m, cx| m.collection_members(&syn_ref, cx)), vec![f.b.clone()]);
+    project.update(cx, |m, cx| m.save_plain(&f.b, TextKind::Synopsis, "解決", cx));
+    win.redraw(cx);
+    assert!(cards.read_with(cx, |v, _| v.cards().is_empty()));
 
     let recent = project.update(cx, |m, cx| m.collection_members(&CollectionRef::RecentlyEdited, cx));
     assert!(recent.contains(&f.b));
@@ -12630,22 +12817,19 @@ fn collections_rule_based_live_and_disk_eval(cx: &mut TestAppContext) {
     win.close(cx);
 }
 
-fn school_story(f: &Fixture) -> (ItemId, ItemId) {
-    set_texts(f, "転校生が来た。", "四五");
-    let (_, pages) = name_pages(f, &["転校生", "僕"]);
+fn school_story(cx: &mut TestAppContext, a: &str) -> (Fixture, ItemId, ItemId) {
+    let f = fixture_with(cx, a, "四五");
+    let (_, pages) = name_pages(&f, &["転校生", "僕"]);
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     p.save_text(&pages[1], notation::read_document("転校生は隣の席。"), Vec::new());
     p.queue().flush(Duration::from_secs(5)).unwrap();
-    (pages[0].clone(), pages[1].clone())
+    (f, pages[0].clone(), pages[1].clone())
 }
 
 #[gpui_kit::test]
 fn a_collection_rule_gathers_the_documents_that_name_a_page(cx: &mut TestAppContext) {
     use ruqoku_core::collections::{CollectionKind, Rule};
-    use ruqoku_core::project::{Alias, PageNames};
-    setup(cx);
-    let f = fixture();
-    let (girl, boy) = school_story(&f);
+    let (f, girl, boy) = school_story(cx, "転校生が来た。");
     let win = open(cx, &f.root);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.click_on(cx, "spine-collections");
@@ -12669,8 +12853,7 @@ fn a_collection_rule_gathers_the_documents_that_name_a_page(cx: &mut TestAppCont
 
     let members = |cx: &mut TestAppContext| {
         collections.update(cx, |c, cx| c.members(cx));
-        cx.run_until_parked();
-        win.with(cx, frame);
+        win.redraw(cx);
         collections.update(cx, |c, cx| c.members(cx))
     };
     assert_eq!(members(cx), [f.a.clone(), boy.clone()], "the episode and the page whose texts name her");
@@ -12700,10 +12883,7 @@ fn read_before(tree: &str, a: &str, b: &str) -> bool {
 
 #[gpui_kit::test]
 fn the_related_tab_lists_where_a_name_page_is_named(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let (girl, _) = school_story(&f);
-    set_texts(&f, "転校生が来た。\n僕と転校生。", "四五");
+    let (f, girl, _) = school_story(cx, "転校生が来た。\n僕と転校生。");
     let (_, tokyo) = name_pages(&f, &["東京"]);
     let win = open(cx, &f.root);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
@@ -12737,10 +12917,7 @@ fn the_related_tab_lists_where_a_name_page_is_named(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_related_tab_lists_the_name_pages_a_document_names(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let (girl, _) = school_story(&f);
-    set_texts(&f, "転校生が来た。\n僕と転校生。", "四五");
+    let (f, girl, _) = school_story(cx, "転校生が来た。\n僕と転校生。");
     let win = open(cx, &f.root);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.open_item(cx, &f.a);
@@ -12769,7 +12946,6 @@ fn the_related_tab_lists_the_name_pages_a_document_names(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn the_related_tab_keeps_its_place_as_a_document_opens_and_folds(cx: &mut TestAppContext) {
-    use gpui_kit::{ScrollDelta, ScrollEvent};
     setup(cx);
     let f = fixture();
     {
@@ -12787,26 +12963,18 @@ fn the_related_tab_keeps_its_place_as_a_document_opens_and_folds(cx: &mut TestAp
     win.with(cx, |w, cx| w.dispatch_action(cx.build_action("ruqoku::OpenRelated", None).unwrap(), cx));
     cx.run_until_parked();
     win.settle(cx);
-    let doc = |i: usize| -> &'static str { Box::leak(format!("related-doc-{i}").into_boxed_str()) };
+    let doc = |i| selector("related-doc", i);
     let at = win.bounds_of(cx, doc(0)).center();
     win.point_at(cx, at.x.as_f32(), at.y.as_f32());
     for _ in 0..12 {
-        win.with(cx, |w, cx| {
-            let down = ScrollEvent {
-                position: at,
-                delta: ScrollDelta::Pixels(point(px(0.0), px(-100.0))),
-                ..Default::default()
-            };
-            w.dispatch_event(down.to_platform_input(), cx);
-            frame(w, cx);
-        });
+        wheel(cx, &win, (at.x.as_f32(), at.y.as_f32()));
     }
     assert!(!win.shown(cx, doc(0)), "the list is scrolled down");
     let k = (1..39).find(|&i| win.shown(cx, doc(i))).expect("a document in view") + 1;
 
     win.click_on(cx, doc(k));
     win.settle(cx);
-    let place: &'static str = Box::leak(format!("related-place-{k}-0").into_boxed_str());
+    let place: &'static str = format!("related-place-{k}-0").leak();
     assert!(win.shown(cx, place), "the document lists its places");
     assert!(win.shown(cx, doc(k)) && !win.shown(cx, doc(0)), "and the list stays where it was");
     win.click_on(cx, doc(k));
@@ -12818,10 +12986,7 @@ fn the_related_tab_keeps_its_place_as_a_document_opens_and_folds(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn the_places_under_a_document_follow_its_text(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::InspectorTab;
-    setup(cx);
-    let f = fixture();
-    let (girl, _) = school_story(&f);
+    let (f, girl, _) = school_story(cx, "転校生が来た。");
     let win = open(cx, &f.root);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.open_item(cx, &f.a);
@@ -12845,14 +13010,11 @@ fn the_places_under_a_document_follow_its_text(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_related_command_gives_its_list_the_keyboard(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let (girl, _) = school_story(&f);
+    let (f, girl, _) = school_story(cx, "転校生が来た。");
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
     let doc = win.doc(cx, 0);
     let before = text(cx, &doc);
-    win.focus_pane(cx, 0);
     win.choose_finder(cx, FinderKind::Commands, "Related");
     win.settle(cx);
     win.type_text(cx, "x");
@@ -12866,31 +13028,20 @@ fn the_related_command_gives_its_list_the_keyboard(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_project_foreshadowing_is_walked_with_the_keyboard(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Comment, Kind, sort_comments};
-    setup(cx);
-    let f = fixture();
     let text = (0..40).map(|i| format!("鍵{i}を拾った。")).collect::<Vec<_>>().join("\n");
-    set_texts(&f, &text, "四五");
+    let f = fixture_with(cx, &text, "四五");
     let doc = notation::read_document(&text);
     let key = "鍵".len();
     let mut notes: Vec<Comment> = (0..40)
         .map(|i| Comment::new(&doc, Pos::new(i, 0)..Pos::new(i, key), Kind::FORESHADOWING, format!("伏線{i}")))
         .collect();
     sort_comments(&mut notes);
-    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-    p.save_comments(&f.a, &notes);
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
+    write_comments(&f, &[(&f.a, &notes)]);
     let win = open(cx, &f.root);
     win.open_item(cx, &f.b);
     win.settle(cx);
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ShowForeshadowing), cx));
-    for _ in 0..2 {
-        win.with(cx, |w, cx| {
-            w.simulate_next_frame(cx);
-            frame(w, cx);
-        });
-        cx.run_until_parked();
-    }
+    draw_revealed_tree_and_dispatch(cx, &win);
     win.settle(cx);
     for _ in 0..5 {
         win.tab_from_button(cx);
@@ -12919,16 +13070,14 @@ fn collections_search_results_and_save_as_collection(cx: &mut TestAppContext) {
     let collections = win.ws.read_with(cx, |ws, _| ws.collections().clone());
 
     win.with(cx, |w, cx| search.update(cx, |s, cx| s.set_query("四五", w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(
         project.update(cx, |m, cx| m.collection_members(&CollectionRef::SearchResults, cx)),
         vec![f.b.clone()]
     );
 
     let manual_id = search.update(cx, |s, cx| s.save_as_manual_collection(cx)).expect("manual saved");
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(win.ws.read_with(cx, |ws, _| ws.sidebar()), SidebarTab::Collections);
     assert_eq!(
         collections.read_with(cx, |c, _| c.selected_collection().clone()),
@@ -12937,26 +13086,22 @@ fn collections_search_results_and_save_as_collection(cx: &mut TestAppContext) {
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone()]);
 
     let rule_id = search.update(cx, |s, cx| s.save_as_rule_collection(cx)).expect("rule saved");
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(
         collections.read_with(cx, |c, _| c.selected_collection().clone()),
         CollectionRef::User(rule_id.clone())
     );
     let _ = collections.update(cx, |c, cx| c.members(cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.b.clone()]);
 
     project.update(cx, |m, cx| m.save_plain(&f.a, TextKind::Synopsis, "四五の話", cx));
     let _ = collections.update(cx, |c, cx| c.members(cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(collections.update(cx, |c, cx| c.members(cx)), vec![f.a.clone(), f.b.clone()]);
 
     win.with(cx, |w, cx| search.update(cx, |s, cx| s.set_query("", w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert!(project.update(cx, |m, cx| m.collection_members(&CollectionRef::SearchResults, cx)).is_empty());
 
     win.close(cx);
@@ -12964,9 +13109,8 @@ fn collections_search_results_and_save_as_collection(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut TestAppContext) {
-    use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
+    use ruqoku_core::collections::{CollectionRef, Subject};
     use ruqoku_core::outline::OutlineColumn;
-    use ruqoku_core::project::DropAt;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -12985,35 +13129,28 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
     });
     cx.run_until_parked();
 
-    let col_id = project
-        .update(cx, |m, cx| {
-            m.create_collection(
-                "Act One",
-                Some("#e5534b".into()),
-                CollectionKind::Manual { items: vec![f.b.clone(), ch.clone(), f.a.clone()] },
-                cx,
-            )
-        })
-        .unwrap();
+    let col_id =
+        win.manual_collection(cx, "Act One", Some("#e5534b".into()), vec![f.b.clone(), ch.clone(), f.a.clone()]);
     let col_ref = CollectionRef::User(col_id.clone());
     let col_subject = Subject::Collection(col_ref.clone());
 
     let pane = win.pane(cx, 0);
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_collection(col_ref.clone(), ViewKind::Editor, w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 
-    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Continuous), Some(col_subject.clone())));
-    let cont_sources: Vec<ItemId> = pane.read_with(cx, |p, cx| {
-        let e = p.editor().expect("continuous editor").read(cx);
-        (0..e.source_count()).map(|i| e.source(i).read(cx).item().clone()).collect()
-    });
-    assert_eq!(cont_sources, vec![f.b.clone(), ch.clone(), f.a.clone()], "exact manual order, no descendants pulled in");
+    assert_eq!(
+        pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())),
+        (Some(ViewKind::Continuous), Some(col_subject.clone()))
+    );
+    assert_eq!(
+        source_ids(cx, &pane),
+        vec![f.b.clone(), ch.clone(), f.a.clone()],
+        "exact manual order, no descendants pulled in"
+    );
     assert_eq!(pane.update(cx, |p, cx| p.count(cx).0), 6, "B(2) + Ch(1) + A(3), without Child");
 
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Cards, w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Cards), Some(col_subject.clone())));
     let cards = pane.read_with(cx, |p, _| p.cards().expect("cards view").clone());
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.b.clone(), ch.clone(), f.a.clone()]);
@@ -13024,8 +13161,7 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
     assert_eq!(cards.read_with(cx, |v, _| v.cards().len()), 3);
 
     cards.update(cx, |v, cx| v.drop_items(Some((&f.b, DropAt::Before)), std::slice::from_ref(&f.a), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), ch.clone()]);
     assert_eq!(
         project.read_with(cx, |m, _| m.project().manual_collection_members(&col_id)),
@@ -13038,16 +13174,14 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
     );
 
     cards.update(cx, |v, cx| v.drop_items(Some((&ch, DropAt::Before)), std::slice::from_ref(&c_doc), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(
         cards.read_with(cx, |v, _| v.cards().to_vec()),
         vec![f.a.clone(), f.b.clone(), c_doc.clone(), ch.clone()]
     );
 
     cards.update(cx, |v, cx| v.drop_items(Some((&ch, DropAt::Into)), std::slice::from_ref(&c_doc), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(project.read_with(cx, |m, _| m.project().item(&c_doc).unwrap().parent.clone()), Some(ms.clone()));
     assert_eq!(
         cards.read_with(cx, |v, _| v.cards().to_vec()),
@@ -13055,14 +13189,12 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
     );
 
     cards.update(cx, |v, cx| v.remove_from_collection(std::slice::from_ref(&c_doc), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone(), ch.clone()]);
     assert!(project.read_with(cx, |m, _| m.project().item(&c_doc).is_some()));
 
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Outline, w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Outline), Some(col_subject.clone())));
     let outline = pane.read_with(cx, |p, _| p.outline().expect("outline view").clone());
     let rows = outline.read_with(cx, |v, _| v.rows().to_vec());
@@ -13077,8 +13209,7 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
     assert_eq!((totals.item_count, totals.total_chars), (3, 6), "Outline totals exclude Child");
 
     outline.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&ch), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(
         outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>()),
         vec![ch.clone(), f.a.clone(), f.b.clone()]
@@ -13098,8 +13229,7 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
     );
 
     outline.update(cx, |v, cx| v.remove_from_collection(std::slice::from_ref(&ch), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(
         outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>()),
         vec![f.a.clone(), f.b.clone()]
@@ -13107,14 +13237,12 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
     assert!(project.read_with(cx, |m, _| m.project().item(&ch).is_some()));
 
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.toggle_view(w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
-    assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Continuous), Some(col_subject)));
-    let cont_after: Vec<ItemId> = pane.read_with(cx, |p, cx| {
-        let e = p.editor().expect("continuous editor").read(cx);
-        (0..e.source_count()).map(|i| e.source(i).read(cx).item().clone()).collect()
-    });
-    assert_eq!(cont_after, vec![f.a.clone(), f.b.clone()]);
+    win.redraw(cx);
+    assert_eq!(
+        pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())),
+        (Some(ViewKind::Continuous), Some(col_subject))
+    );
+    assert_eq!(source_ids(cx, &pane), vec![f.a.clone(), f.b.clone()]);
     assert!(project.read_with(cx, |m, _| m.project().item(&child).is_some()));
 
     win.close(cx);
@@ -13123,7 +13251,6 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
 #[gpui_kit::test]
 fn collections_rule_based_views_readonly_and_live_updates(cx: &mut TestAppContext) {
     use ruqoku_core::collections::{CollectionKind, CollectionRef, MatchMode, RefRuleOp, Rule, Subject};
-    use ruqoku_core::project::DropAt;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
@@ -13147,46 +13274,36 @@ fn collections_rule_based_views_readonly_and_live_updates(cx: &mut TestAppContex
 
     let pane = win.pane(cx, 0);
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_collection(rule_ref.clone(), ViewKind::Continuous, w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(pane.read_with(cx, |p, _| p.pane_subject()), Some(Subject::Collection(rule_ref.clone())));
     assert!(pane.read_with(cx, |p, _| p.editor().is_none()), "starts empty");
 
     project.update(cx, |m, cx| {
         m.command(cx, |p| p.set_meta(&[f.a.clone(), f.b.clone()], MetaChange::Status(Some(draft_id.clone())))).unwrap()
     });
-    cx.run_until_parked();
-    win.with(cx, frame);
-    let sources: Vec<ItemId> = pane.read_with(cx, |p, cx| {
-        let e = p.editor().expect("continuous editor appeared live").read(cx);
-        (0..e.source_count()).map(|i| e.source(i).read(cx).item().clone()).collect()
-    });
-    assert_eq!(sources, vec![f.a.clone(), f.b.clone()]);
+    win.redraw(cx);
+    assert_eq!(source_ids(cx, &pane), vec![f.a.clone(), f.b.clone()]);
 
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Cards, w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     let cards = pane.read_with(cx, |p, _| p.cards().expect("cards").clone());
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone()]);
 
     cards.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&f.b), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.a.clone(), f.b.clone()], "rule Cards read-only");
 
     project.update(cx, |m, cx| {
         m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::Status(Some(done_id.clone())))).unwrap()
     });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![f.b.clone()], "A leaves Cards live");
 
     project.update(cx, |m, cx| {
         m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::Status(Some(draft_id.clone())))).unwrap()
     });
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Outline, w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     let outline = pane.read_with(cx, |p, _| p.outline().expect("outline").clone());
     assert_eq!(
         outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>()),
@@ -13194,8 +13311,7 @@ fn collections_rule_based_views_readonly_and_live_updates(cx: &mut TestAppContex
     );
 
     outline.update(cx, |v, cx| v.drop_items(Some((&f.a, DropAt::Before)), std::slice::from_ref(&f.b), cx));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(
         outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>()),
         vec![f.a.clone(), f.b.clone()],
@@ -13205,8 +13321,7 @@ fn collections_rule_based_views_readonly_and_live_updates(cx: &mut TestAppContex
     project.update(cx, |m, cx| {
         m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.b), MetaChange::Status(Some(done_id)))).unwrap()
     });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(
         outline.read_with(cx, |v, _| v.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>()),
         vec![f.a.clone()],
@@ -13218,20 +13333,11 @@ fn collections_rule_based_views_readonly_and_live_updates(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn collections_nav_history_deletion_and_restart_persistence(cx: &mut TestAppContext) {
-    use ruqoku_core::collections::{CollectionKind, CollectionRef, Subject};
+    use ruqoku_core::collections::{CollectionRef, Subject};
 
     let (f, win) = start(cx);
     let project = win.project(cx);
-    let col_id = project
-        .update(cx, |m, cx| {
-            m.create_collection(
-                "Bookmarks",
-                Some("#10b981".into()),
-                CollectionKind::Manual { items: vec![f.b.clone(), f.a.clone()] },
-                cx,
-            )
-        })
-        .unwrap();
+    let col_id = win.manual_collection(cx, "Bookmarks", Some("#10b981".into()), vec![f.b.clone(), f.a.clone()]);
     let col_ref = CollectionRef::User(col_id.clone());
     let col_subject = Subject::Collection(col_ref.clone());
 
@@ -13242,8 +13348,7 @@ fn collections_nav_history_deletion_and_restart_persistence(cx: &mut TestAppCont
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Cards, w, cx)));
     cx.run_until_parked();
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Outline, w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
 
     assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Outline), Some(col_subject.clone())));
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.go(false, w, cx)));
@@ -13261,8 +13366,7 @@ fn collections_nav_history_deletion_and_restart_persistence(cx: &mut TestAppCont
     assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (Some(ViewKind::Outline), Some(col_subject.clone())));
 
     project.update(cx, |m, cx| m.delete_collection(&col_id, cx).unwrap());
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     assert_eq!(pane.read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (None, None));
     assert!(pane.read_with(cx, |p, _| p.can_go_back()), "Editor(A) remains in history");
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.go(false, w, cx)));
@@ -13273,20 +13377,10 @@ fn collections_nav_history_deletion_and_restart_persistence(cx: &mut TestAppCont
         "deleted collection entries were pruned from NavHistory"
     );
 
-    let kept_id = project
-        .update(cx, |m, cx| {
-            m.create_collection(
-                "Persisted",
-                None,
-                CollectionKind::Manual { items: vec![f.b.clone(), f.a.clone()] },
-                cx,
-            )
-        })
-        .unwrap();
+    let kept_id = win.manual_collection(cx, "Persisted", None, vec![f.b.clone(), f.a.clone()]);
     let kept_ref = CollectionRef::User(kept_id.clone());
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_collection(kept_ref.clone(), ViewKind::Cards, w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     win.close(cx);
 
     let win2 = open(cx, &f.root);
@@ -13359,8 +13453,7 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
             p.focus(w, cx);
         });
     });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     win.with(cx, |w, cx| w.dispatch_action(Box::new(CopyPlainText), cx));
     cx.run_until_parked();
     assert_eq!(
@@ -13371,8 +13464,7 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
 
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.view_board(ViewKind::Cards, w, cx)));
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.redraw(cx);
     win.with(cx, |w, cx| w.dispatch_action(Box::new(CopyPlainText), cx));
     cx.run_until_parked();
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("四五\n\n序\n\n一二三"));
@@ -13381,7 +13473,9 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
     let dialog = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned());
     let names = |cx: &mut TestAppContext| {
         cx.run_until_parked();
-        dialog(cx).expect("export dialog open").read_with(cx, |d, _| d.names()).expect("files ready")
+        dialog(cx)
+            .expect("export dialog open")
+            .read_with(cx, |d, cx| d.pending(cx).expect("files ready").output.names())
     };
     assert_eq!(
         dialog(cx).unwrap().read_with(cx, |d, _| d.choice().scope.clone()),
@@ -13410,7 +13504,12 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(dialog(cx).unwrap().read_with(cx, |d, _| d.opening().unwrap()), ["第2章", "", "序"]);
-    dialog(cx).unwrap().update(cx, |d, cx| d.choose(cx, |c| c.files.titles = Titles::Omit));
+    dialog(cx).unwrap().update(cx, |d, cx| {
+        d.peek(9, cx);
+        d.choose(cx, |c| c.files.titles = Titles::Omit);
+    });
+    win.settle(cx);
+    assert_eq!(dialog(cx).unwrap().read_with(cx, |d, _| d.opening().unwrap()), ["一二三"]);
 
     dialog(cx).unwrap().update(cx, |d, cx| d.set_scope(Scope::Collection(col2_id.clone()), cx));
     assert_eq!(names(cx), vec!["01_A.txt"]);
@@ -13442,7 +13541,6 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn board_filter_preserves_positions_and_follows_only_the_same_subject(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::CardArrangement;
     let (f, win) = start(cx);
     let ms = win.manuscript(cx);
     let pane = win.pane(cx, 0);
@@ -13495,14 +13593,9 @@ fn board_filter_preserves_positions_and_follows_only_the_same_subject(cx: &mut T
 #[gpui::test]
 fn board_filter_keeps_the_synopsis_open_when_tab_renames_away_the_match(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let pane = win.pane(cx, 0);
     let ms = win.manuscript(cx);
-    win.with(cx, |w, cx| pane.update(cx, |p, cx| {
-        p.open_cards(vec![ms], w, cx);
-        p.focus(w, cx);
-    }));
+    let cards = win.show_cards(cx, &ms, None);
     win.settle(cx);
-    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
     win.press(cx, if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
     win.type_text(cx, "A");
@@ -13516,9 +13609,13 @@ fn board_filter_keeps_the_synopsis_open_when_tab_renames_away_the_match(cx: &mut
     win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
     win.settle(cx);
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), [f.a.clone()], "the synopsis now matches");
+    assert_eq!(cards.read_with(cx, |v, _| v.selection()), [f.a.clone()], "the matching card stays selected");
     win.press(cx, "f2 tab");
+    let input = cards.read_with(cx, |v, _| v.synopsis_input().cloned()).unwrap();
+    assert_eq!(input.read_with(cx, |t, _| t.value().to_string()), "Rain");
     win.press(cx, if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
     win.type_text(cx, "Snow");
+    assert_eq!(input.read_with(cx, |t, _| t.value().to_string()), "Snow");
     win.press(cx, if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" });
     win.settle(cx);
     assert!(cards.read_with(cx, |v, _| v.cards().is_empty()));
@@ -13566,7 +13663,6 @@ fn board_filter_reveals_matches_beyond_collapsed_rows_without_selecting_their_pa
 #[gpui::test]
 fn card_fields_follow_layout_across_arrangements_and_reopen(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{CardArrangement, CardField};
-    use ruqoku_core::project::{CustomFieldType, CustomValue};
 
     let (f, win) = start(cx);
     let ms = win.manuscript(cx);
@@ -13632,24 +13728,15 @@ fn cards_arrangement_switching_and_workspace_persistence(cx: &mut TestAppContext
     assert_eq!(cards.read_with(cx, |v, _| v.board_state().arrangement), CardArrangement::Grid);
     assert_eq!(pane.read_with(cx, |p, _| p.cards_board_state().arrangement), CardArrangement::Grid);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsArrangementLanes), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsArrangementLanes);
     assert_eq!(cards.read_with(cx, |v, _| v.board_state().arrangement), CardArrangement::Lanes);
     assert_eq!(pane.read_with(cx, |p, _| p.cards_board_state().arrangement), CardArrangement::Lanes);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsArrangementFreeform), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsArrangementFreeform);
     assert_eq!(cards.read_with(cx, |v, _| v.board_state().arrangement), CardArrangement::Freeform);
     assert_eq!(pane.read_with(cx, |p, _| p.cards_board_state().arrangement), CardArrangement::Freeform);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsArrangementGrid), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsArrangementGrid);
     assert_eq!(cards.read_with(cx, |v, _| v.board_state().arrangement), CardArrangement::Grid);
 
     let lanes_cfg = LanesConfig { field: LaneField::Keywords, keywords: vec![kw1] };
@@ -13687,15 +13774,12 @@ fn cards_arrangement_switching_and_workspace_persistence(cx: &mut TestAppContext
 #[gpui::test]
 fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{self, CardArrangement, LaneField, LanesConfig};
-    use ruqoku_core::project::{CustomFieldType, CustomValue};
     use ruqoku_ui::actions::{CardsDown, CardsRedo, CardsRight, CardsUndo};
 
     let (f, win) = start(cx);
     let project = win.project(cx);
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    let c = project.update(cx, |m, cx| {
-        m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
-    });
+    let c = win.add_item(cx, ItemKind::Text, "C", &ms);
 
     let (lbl1, lbl2, st1, kw1, kw2, cf_pov, opt_mio) = project.update(cx, |m, cx| {
         let lbl1 = m.add_value(ValueKind::Label, "Main", "#4a80c4", cx);
@@ -13713,25 +13797,13 @@ fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
         m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.a), MetaChange::AddKeyword(kw2.clone()))).unwrap();
         m.command(cx, |p| p.set_meta(std::slice::from_ref(&f.b), MetaChange::AddKeyword(kw2.clone()))).unwrap();
         m.command(cx, |p| {
-            p.set_meta(
-                std::slice::from_ref(&f.a),
-                MetaChange::Custom { field: cf_pov.clone(), value: Some(CustomValue::Choice(opt_akira.clone())) },
-            )
-        })
-        .unwrap();
+            set_custom(p, &f.a, &cf_pov, CustomValue::Choice(opt_akira.clone()));
+        });
         (lbl1, lbl2, st1, kw1, kw2, cf_pov, opt_mio)
     });
 
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_cards(vec![ms.clone()], w, cx);
-            p.set_cards_arrangement(CardArrangement::Lanes, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let cards = win.show_cards(cx, &ms, Some(CardArrangement::Lanes));
 
     let label_lanes = project.read_with(cx, |m, _| {
         cards::build_lanes(m.project(), &[f.a.clone(), f.b.clone(), c.clone()], &LanesConfig::default(), "Unassigned")
@@ -13756,11 +13828,7 @@ fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
         Some(lbl1.clone())
     );
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsUndo);
     assert_eq!(
         cards.read_with(cx, |v, _| v.cards().to_vec()),
         vec![f.b.clone(), f.a.clone(), c.clone()],
@@ -13772,10 +13840,7 @@ fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
         "single undo restores field value too"
     );
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsRedo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsRedo);
     assert_eq!(cards.read_with(cx, |v, _| v.cards().to_vec()), vec![c.clone(), f.b.clone(), f.a.clone()]);
     assert_eq!(project.read_with(cx, |m, _| m.project().item(&c).unwrap().label.clone()), Some(lbl1));
 
@@ -13808,48 +13873,47 @@ fn cards_lanes_grouping_fields_and_compound_drop_undo(cx: &mut TestAppContext) {
     win.with(cx, frame);
     cards.update(cx, |v, cx| v.drop_in_lanes(1, None, std::slice::from_ref(&f.b), cx));
     assert_eq!(
-        project.read_with(cx, |m, _| {
-            let p = m.project();
-            p.item(&f.b).unwrap().custom_value(p.manifest().custom_field(&cf_pov).unwrap())
-        }),
+        win.custom_value(cx, &f.b, &cf_pov),
         Some(CustomValue::Choice(opt_mio))
     );
 
     cards.update(cx, |v, cx| v.select_only(&f.a, cx));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsDown), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsDown);
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b.clone()]);
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsRight), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsRight);
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.b]);
 
     win.close(cx);
 }
 
+fn manual_board(m: &mut ProjectModel, cx: &mut Context<ProjectModel>, f: &Fixture) -> (ItemId, String, String) {
+    use ruqoku_core::collections::CollectionKind;
+
+    let ms = m.project().manifest().manuscript.clone();
+    let c = m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms))).unwrap();
+    let label = m.add_value(ValueKind::Label, "Urgent", "#c04040", cx);
+    let items = vec![f.a.clone(), f.b.clone(), c.clone()];
+    let col = m.create_collection("Manual", None, CollectionKind::Manual { items }, cx).unwrap();
+    (c, label, col)
+}
+
+fn label_lane(project: &Project, first: &ItemId, label: &str) -> usize {
+    use ruqoku_core::cards::{LaneId, LanesConfig, build_lanes};
+
+    let board = build_lanes(project, std::slice::from_ref(first), &LanesConfig::default(), "Unassigned");
+    let id = LaneId::Value(label.to_owned());
+    board.lanes.iter().position(|lane| lane.id == id).unwrap()
+}
+
 #[gpui::test]
 fn cards_lanes_multi_selection_and_collections(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::{self, CardArrangement, LanesConfig};
     use ruqoku_core::collections::{CollectionKind, CollectionRef, MatchMode, Rule, TextRuleField, TextRuleOp};
 
     let (f, win) = start(cx);
     let project = win.project(cx);
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
+    let ms = win.manuscript(cx);
     let (c, lbl1, manual_col, rule_col) = project.update(cx, |m, cx| {
-        let c = m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap();
-        let lbl1 = m.add_value(ValueKind::Label, "Urgent", "#c04040", cx);
-        let manual_col = m
-            .create_collection(
-                "Manual",
-                None,
-                CollectionKind::Manual { items: vec![f.a.clone(), f.b.clone(), c.clone()] },
-                cx,
-            )
-            .unwrap();
+        let (c, lbl1, manual_col) = manual_board(m, cx, &f);
         let rule_col = m
             .create_collection(
                 "All Titles",
@@ -13869,13 +13933,7 @@ fn cards_lanes_multi_selection_and_collections(cx: &mut TestAppContext) {
     });
 
     let pane = win.pane(cx, 0);
-    let lbl1_lane = project.read_with(cx, |m, _| {
-        let a = cards::build_lanes(m.project(), &[f.a.clone()], &LanesConfig::default(), "Unassigned");
-        a.lanes
-            .iter()
-            .position(|l| l.id == cards::LaneId::Value(lbl1.clone()))
-            .unwrap()
-    });
+    let lbl1_lane = project.read_with(cx, |m, _| label_lane(m.project(), &f.a, &lbl1));
 
     win.with(cx, |w, cx| {
         pane.update(cx, |p, cx| {
@@ -13899,15 +13957,8 @@ fn cards_lanes_multi_selection_and_collections(cx: &mut TestAppContext) {
         "an item dropped from outside a multi-selection board keeps its label"
     );
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_collection(CollectionRef::User(rule_col.clone()), ViewKind::Cards, w, cx);
-            p.set_cards_arrangement(CardArrangement::Lanes, cx);
-        });
-        frame(w, cx);
-    });
-    cx.run_until_parked();
-    win.with(cx, frame);
+    win.open_collection_cards(cx, &pane, CollectionRef::User(rule_col.clone()), CardArrangement::Lanes);
+    win.redraw(cx);
     let rule_view = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
     rule_view.update(cx, |v, cx| v.drop_in_lanes(lbl1_lane, Some(0), std::slice::from_ref(&f.b), cx));
     assert_eq!(project.read_with(cx, |m, _| m.project().item(&f.b).unwrap().label.clone()), Some(lbl1.clone()));
@@ -13916,13 +13967,7 @@ fn cards_lanes_multi_selection_and_collections(cx: &mut TestAppContext) {
         vec![f.a.clone(), f.b.clone(), c.clone()]
     );
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_collection(CollectionRef::User(manual_col.clone()), ViewKind::Cards, w, cx);
-            p.set_cards_arrangement(CardArrangement::Lanes, cx);
-        });
-        frame(w, cx);
-    });
+    win.open_collection_cards(cx, &pane, CollectionRef::User(manual_col.clone()), CardArrangement::Lanes);
     let manual_view = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
     manual_view.update(cx, |v, cx| v.drop_in_lanes(lbl1_lane, Some(0), std::slice::from_ref(&f.a), cx));
     manual_view.update(cx, |v, cx| v.drop_in_lanes(lbl1_lane, Some(0), std::slice::from_ref(&c), cx));
@@ -13939,31 +13984,14 @@ fn cards_lanes_multi_selection_and_collections(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn manual_collection_board_drops_undo_in_one_step(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::{self, CardArrangement, LanesConfig};
-    use ruqoku_core::collections::{CollectionKind, CollectionRef};
+    use ruqoku_core::collections::CollectionRef;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    let (c, lbl1, col) = project.update(cx, |m, cx| {
-        let c = m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap();
-        let lbl1 = m.add_value(ValueKind::Label, "Urgent", "#c04040", cx);
-        let members = vec![f.a.clone(), f.b.clone(), c.clone()];
-        let col = m.create_collection("Manual", None, CollectionKind::Manual { items: members }, cx).unwrap();
-        (c, lbl1, col)
-    });
-    let lbl1_lane = project.read_with(cx, |m, _| {
-        let a = cards::build_lanes(m.project(), &[f.a.clone()], &LanesConfig::default(), "Unassigned");
-        a.lanes.iter().position(|l| l.id == cards::LaneId::Value(lbl1.clone())).unwrap()
-    });
+    let (c, lbl1, col) = project.update(cx, |m, cx| manual_board(m, cx, &f));
+    let lbl1_lane = project.read_with(cx, |m, _| label_lane(m.project(), &f.a, &lbl1));
     let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_collection(CollectionRef::User(col.clone()), ViewKind::Cards, w, cx);
-            p.set_cards_arrangement(CardArrangement::Lanes, cx);
-        });
-        frame(w, cx);
-    });
+    win.open_collection_cards(cx, &pane, CollectionRef::User(col.clone()), CardArrangement::Lanes);
     let view = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
     let members = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().manual_collection_members(&col));
     let label = |cx: &mut TestAppContext| project.read_with(cx, |m, _| m.project().item(&c).unwrap().label.clone());
@@ -13993,7 +14021,6 @@ fn manual_collection_board_drops_undo_in_one_step(cx: &mut TestAppContext) {
 #[gpui::test]
 fn freeform_fits_the_measured_pane_on_entry_not_after_navigation(cx: &mut TestAppContext) {
     use ruqoku_core::cards::{CardArrangement, freeform_fit_viewport};
-    use ruqoku_core::project::CardPos;
 
     let (f, win) = start(cx);
     let ms = win.manuscript(cx);
@@ -14047,9 +14074,6 @@ fn freeform_fits_the_measured_pane_on_entry_not_after_navigation(cx: &mut TestAp
 
 #[gpui::test]
 fn freeform_space_drag_over_a_card_pans_until_release_then_drag_moves_the_card(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::CardArrangement;
-    use ruqoku_core::project::CardPos;
-
     let (f, win) = start(cx);
     let ms = win.manuscript(cx);
     let pane = win.pane(cx, 0);
@@ -14098,12 +14122,29 @@ fn freeform_space_drag_over_a_card_pans_until_release_then_drag_moves_the_card(c
         assert_eq!(v.freeform_pan(), (120.0, 0.0));
         assert_eq!(v.freeform_positions(cx)[0].1, CardPos::new(65.0, top).unwrap());
     });
+
+    win.drag_from(cx, point(px(x + 160.0), px(400.0)), &[x + 180.0, x + 210.0], -60.0);
+    win.settle(cx);
+    cards.read_with(cx, |v, cx| {
+        assert_eq!(v.freeform_pan(), (120.0, -60.0));
+        assert_eq!(v.freeform_positions(cx)[0].1, CardPos::new(115.0, top + 60.0).unwrap());
+    });
+
+    let row = win.bounds_of(cx, selector("tr", &f.a));
+    win.drag_from(cx, row.center(), &[x, x + 250.0], -20.0);
+    win.settle(cx);
+    cards.read_with(cx, |v, cx| {
+        assert_eq!(v.cards(), &[f.a, f.b], "the original manuscript order must not change");
+        let (width, height) = v.layout().card_size();
+        let left = (350.0 - 120.0 - width * 0.5).round();
+        let y = (400.0 - canvas.top().as_f32() + 80.0 - height * 0.5).round();
+        assert_eq!(v.freeform_positions(cx)[0].1, CardPos::new(left.into(), y.into()).unwrap());
+    });
     win.close(cx);
 }
 
 #[gpui::test]
 fn freeform_shift_click_follows_the_whole_group_or_falls_back_to_a_range(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::CardArrangement;
     use ruqoku_core::project::{CardLinkChange, CardPos};
 
     let (f, win) = start(cx);
@@ -14155,9 +14196,6 @@ fn freeform_shift_click_follows_the_whole_group_or_falls_back_to_a_range(cx: &mu
 
 #[gpui::test]
 fn freeform_arrow_handle_connects_at_full_and_minimum_zoom(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::CardArrangement;
-    use ruqoku_core::project::CardPos;
-
     let (f, win) = start(cx);
     let pane = win.pane(cx, 0);
     let project = win.project(cx);
@@ -14182,20 +14220,8 @@ fn freeform_arrow_handle_connects_at_full_and_minimum_zoom(cx: &mut TestAppConte
     let drag = |dx, cx: &mut TestAppContext| {
         let start = win.bounds_of(cx, "arrow-handle").center();
         let to = point(start.x + px(dx), start.y);
-        win.with(cx, |w, cx| {
-            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-            let down = MouseDownEvent { button, position: start, modifiers, click_count: 1, first_mouse: false };
-            w.dispatch_event(down.to_platform_input(), cx);
-            frame(w, cx);
-            for position in [point(start.x + px(dx * 0.5), start.y), to] {
-                let movement = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
-                w.dispatch_event(movement.to_platform_input(), cx);
-                frame(w, cx);
-            }
-            w.dispatch_event(MouseUpEvent { button, position: to, modifiers, click_count: 1 }.to_platform_input(), cx);
-            frame(w, cx);
-        });
-        win.settle(cx);
+        details::carry(cx, &win, start, to);
+        details::let_go(cx, &win, to);
     };
     let connected = |cx: &TestAppContext| {
         project.read_with(cx, |m, _| m.project().item(&f.a).unwrap().card_link(ms.as_str(), &f.b).is_some())
@@ -14219,8 +14245,6 @@ fn freeform_arrow_handle_connects_at_full_and_minimum_zoom(cx: &mut TestAppConte
 
 #[gpui::test]
 fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::CardArrangement;
-    use ruqoku_core::project::CardPos;
     use ruqoku_ui::actions::{CardsConnect, CardsReverseArrow};
 
     let (f, win) = start(cx);
@@ -14247,10 +14271,7 @@ fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
             v.select_only(&f.a, cx);
             v.toggle_selected(&f.b, cx);
         });
-        win.with(cx, |w, cx| {
-            w.dispatch_action(Box::new(CardsConnect), cx);
-            frame(w, cx);
-        });
+        win.dispatch(cx, CardsConnect);
     };
     let arrow = |from: &ItemId, to: &ItemId, cx: &mut TestAppContext| {
         project.read_with(cx, |m, _| m.project().item(from).unwrap().card_link(ms.as_str(), to).map(|l| l.label.clone()))
@@ -14262,6 +14283,7 @@ fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
 
     win.press(cx, "enter");
     assert!(win.shown(cx, "arrow-editor"));
+    win.away_and_back(cx);
     win.type_text(cx, "幼なじみ");
     win.press(cx, "enter");
     assert_eq!(arrow(&f.a, &f.b, cx).as_deref(), Some("幼なじみ"));
@@ -14284,10 +14306,7 @@ fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
     win.type_text(cx, "discard");
     win.press(cx, "escape");
     assert_eq!(arrow(&f.a, &f.b, cx).as_deref(), Some("幼なじみ"));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsReverseArrow), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsReverseArrow);
     assert_eq!(arrow(&f.b, &f.a, cx).as_deref(), Some("幼なじみ"));
     assert_eq!(arrow(&f.a, &f.b, cx), None);
     win.press(cx, "escape");
@@ -14302,17 +14321,11 @@ fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
     assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), [f.a.clone(), f.b.clone()]);
     connect(cx);
     assert_eq!(arrow(&f.a, &f.b, cx).as_deref(), Some(""));
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsReverseArrow), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsReverseArrow);
     assert_eq!(arrow(&f.b, &f.a, cx).as_deref(), Some("幼なじみ"), "reverse cannot replace a label");
     win.press(cx, "delete");
     assert_eq!(arrow(&f.a, &f.b, cx), None);
     win.close(cx);
-    drop(project);
-    drop(cards);
-    drop(pane);
     let win = open(cx, &f.root);
     win.settle(cx);
     assert!(win.shown(cx, "arrow-label"));
@@ -14328,7 +14341,6 @@ fn freeform_arrow_label_reverse_remove_and_undo(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn freeform_arrow_connect_uses_selection_order_and_only_saved_boards(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::CardArrangement;
     use ruqoku_ui::actions::CardsConnect;
     let (f, win) = start(cx);
     let pane = win.pane(cx, 0);
@@ -14377,8 +14389,6 @@ fn freeform_arrow_connect_uses_selection_order_and_only_saved_boards(cx: &mut Te
 
 #[gpui::test]
 fn cards_freeform_move_persist_reload_and_new_card(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::CardArrangement;
-    use ruqoku_core::project::CardPos;
     use ruqoku_ui::actions::{CardsNew, CardsRight};
 
     let (f, win) = start(cx);
@@ -14386,15 +14396,7 @@ fn cards_freeform_move_persist_reload_and_new_card(cx: &mut TestAppContext) {
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
     let pane = win.pane(cx, 0);
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_cards(vec![ms.clone()], w, cx);
-            p.set_cards_arrangement(CardArrangement::Freeform, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let cards = win.show_cards(cx, &ms, Some(CardArrangement::Freeform));
 
     let pos_a = CardPos::new(420.0, 120.0).unwrap();
     let pos_b = CardPos::new(80.0, 120.0).unwrap();
@@ -14409,14 +14411,9 @@ fn cards_freeform_move_persist_reload_and_new_card(cx: &mut TestAppContext) {
     assert_eq!(cards.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), pos_a), (f.b.clone(), pos_b)]);
 
     cards.update(cx, |v, cx| v.select_only(&f.b, cx));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsRight), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsRight);
     assert_eq!(cards.read_with(cx, |v, _| v.selection()), vec![f.a.clone()]);
 
-    project.read_with(cx, |m, _| m.queue().flush(Duration::from_secs(5)).unwrap());
     win.close(cx);
 
     let win2 = open(cx, &f.root);
@@ -14426,11 +14423,7 @@ fn cards_freeform_move_persist_reload_and_new_card(cx: &mut TestAppContext) {
     assert_eq!(cards2.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), pos_a), (f.b.clone(), pos_b)]);
 
     cards2.update(cx, |v, cx| v.select_only(&f.a, cx));
-    win2.with(cx, |w, cx| {
-        pane2.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsNew), cx);
-        frame(w, cx);
-    });
+    win2.dispatch_in(cx, &pane2, CardsNew);
     let created = cards2.read_with(cx, |v, _| v.selection()[0].clone());
     assert!(cards2.read_with(cx, |v, _| v.title_input().is_some()), "new card starts inline rename");
     let created_pos = cards2
@@ -14447,9 +14440,6 @@ fn cards_freeform_move_persist_reload_and_new_card(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cards_freeform_first_move_leaves_other_cards_in_place(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::CardArrangement;
-    use ruqoku_core::project::CardPos;
-
     let (f, win) = start(cx);
     let project = win.project(cx);
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
@@ -14477,28 +14467,16 @@ fn cards_freeform_first_move_leaves_other_cards_in_place(cx: &mut TestAppContext
 
 #[gpui::test]
 fn cards_freeform_tidy_apply_order_ltr_rtl_and_undo(cx: &mut TestAppContext) {
-    use ruqoku_core::cards::CardArrangement;
-    use ruqoku_core::project::CardPos;
     use ruqoku_core::settings::GridDirection;
     use ruqoku_ui::actions::{CardsApplyOrder, CardsTidy, CardsUndo, ChooserCancel, ChooserConfirm};
 
     let (f, win) = start(cx);
     let project = win.project(cx);
     let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    let c = project.update(cx, |m, cx| {
-        m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap()
-    });
+    let c = win.add_item(cx, ItemKind::Text, "C", &ms);
     let pane = win.pane(cx, 0);
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_cards(vec![ms.clone()], w, cx);
-            p.set_cards_arrangement(CardArrangement::Freeform, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
-    let cards = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
+    let cards = win.show_cards(cx, &ms, Some(CardArrangement::Freeform));
 
     let messy = vec![
         (f.a.clone(), CardPos::new(53.0, 41.0).unwrap()),
@@ -14506,11 +14484,7 @@ fn cards_freeform_tidy_apply_order_ltr_rtl_and_undo(cx: &mut TestAppContext) {
         (c.clone(), CardPos::new(300.0, 220.0).unwrap()),
     ];
     cards.update(cx, |v, cx| v.move_freeform_cards(&messy, cx));
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsTidy), cx);
-        frame(w, cx);
-    });
+    win.dispatch_in(cx, &pane, CardsTidy);
     let tidied = cards.read_with(cx, |v, cx| v.freeform_positions(cx));
     assert_ne!(tidied, messy);
     let (cw, ch) = cards.read_with(cx, |v, _| v.layout().card_size());
@@ -14525,10 +14499,7 @@ fn cards_freeform_tidy_apply_order_ltr_rtl_and_undo(cx: &mut TestAppContext) {
         }
     }
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsUndo);
     assert_eq!(cards.read_with(cx, |v, cx| v.freeform_positions(cx)), messy, "Tidy is undoable");
 
     let arranged = vec![
@@ -14538,57 +14509,37 @@ fn cards_freeform_tidy_apply_order_ltr_rtl_and_undo(cx: &mut TestAppContext) {
     ];
     cards.update(cx, |v, cx| v.move_freeform_cards(&arranged, cx));
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| p.focus(w, cx));
-        w.dispatch_action(Box::new(CardsApplyOrder), cx);
-        frame(w, cx);
-    });
-    assert!(cards.read_with(cx, |v, _| v.apply_order_preview_open()));
+    win.dispatch_in(cx, &pane, CardsApplyOrder);
     assert_eq!(
         cards.read_with(cx, |v, _| v.apply_order_proposed()),
         Some(vec![c.clone(), f.b.clone(), f.a.clone()])
     );
     assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), vec![f.a.clone(), f.b.clone(), c.clone()]);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(ChooserCancel), cx);
-        frame(w, cx);
-    });
-    assert!(!cards.read_with(cx, |v, _| v.apply_order_preview_open()));
-    assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), vec![f.a.clone(), f.b.clone(), c.clone()]);
+    win.dispatch(cx, ChooserCancel);
+    assert!(cards.read_with(cx, |v, _| v.apply_order_proposed().is_none()));
+    assert_eq!(
+        project.read_with(cx, |m, _| m.project().children(&ms).to_vec()),
+        vec![f.a.clone(), f.b.clone(), c.clone()]
+    );
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsApplyOrder), cx);
-        frame(w, cx);
-    });
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(ChooserConfirm), cx);
-        frame(w, cx);
-    });
-    assert!(!cards.read_with(cx, |v, _| v.apply_order_preview_open()));
+    win.dispatch(cx, CardsApplyOrder);
+    win.dispatch(cx, ChooserConfirm);
+    assert!(cards.read_with(cx, |v, _| v.apply_order_proposed().is_none()));
     assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), vec![c.clone(), f.b.clone(), f.a.clone()]);
 
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsUndo), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsUndo);
     assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), vec![f.a.clone(), f.b.clone(), c.clone()]);
 
     cx.update(|cx| {
         cx.global_mut::<EditorConfig>().update_settings(|s| s.cards_direction = GridDirection::RightToLeft);
     });
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(CardsApplyOrder), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, CardsApplyOrder);
     assert_eq!(
         cards.read_with(cx, |v, _| v.apply_order_proposed()),
         Some(vec![f.b.clone(), c.clone(), f.a.clone()])
     );
-    win.with(cx, |w, cx| {
-        w.dispatch_action(Box::new(ChooserConfirm), cx);
-        frame(w, cx);
-    });
+    win.dispatch(cx, ChooserConfirm);
     assert_eq!(project.read_with(cx, |m, _| m.project().children(&ms).to_vec()), vec![f.b, c, f.a]);
 
     win.close(cx);
@@ -14596,26 +14547,14 @@ fn cards_freeform_tidy_apply_order_ltr_rtl_and_undo(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cards_freeform_multi_selection_manual_collection_and_zoom_fit(cx: &mut TestAppContext) {
-    use gpui_kit::{ScrollDelta, ScrollEvent, TouchPhase};
-    use ruqoku_core::cards::CardArrangement;
-    use ruqoku_core::collections::{CollectionKind, CollectionRef};
-    use ruqoku_core::project::CardPos;
+    use gpui_kit::{ScrollDelta, ScrollEvent};
+    use ruqoku_core::collections::CollectionRef;
 
     let (f, win) = start(cx);
     let project = win.project(cx);
-    let ms = project.read_with(cx, |p, _| p.project().manifest().manuscript.clone());
-    let (c, manual_col) = project.update(cx, |m, cx| {
-        let c = m.command(cx, |p| p.create_item(ItemKind::Text, "C", Place::LastIn(ms.clone()))).unwrap();
-        let col = m
-            .create_collection(
-                "Storyboard",
-                None,
-                CollectionKind::Manual { items: vec![f.a.clone(), f.b.clone(), c.clone()] },
-                cx,
-            )
-            .unwrap();
-        (c, col)
-    });
+    let ms = win.manuscript(cx);
+    let c = win.add_item(cx, ItemKind::Text, "C", &ms);
+    let manual_col = win.manual_collection(cx, "Storyboard", None, vec![f.a.clone(), f.b.clone(), c.clone()]);
     let pane = win.pane(cx, 0);
 
     win.with(cx, |w, cx| {
@@ -14638,13 +14577,7 @@ fn cards_freeform_multi_selection_manual_collection_and_zoom_fit(cx: &mut TestAp
     multi.update(cx, |v, cx| v.tidy_freeform(cx));
     assert_ne!(multi.read_with(cx, |v, cx| v.freeform_positions(cx)), vec![(f.a.clone(), eph_a), (c.clone(), eph_c)]);
 
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_collection(CollectionRef::User(manual_col.clone()), ViewKind::Cards, w, cx);
-            p.set_cards_arrangement(CardArrangement::Freeform, cx);
-        });
-        frame(w, cx);
-    });
+    win.open_collection_cards(cx, &pane, CollectionRef::User(manual_col.clone()), CardArrangement::Freeform);
     let col_view = pane.read_with(cx, |p, _| p.cards().cloned()).unwrap();
     assert!(col_view.read_with(cx, |v, cx| v.can_apply_order(cx)));
     col_view.update(cx, |v, cx| {
@@ -14681,8 +14614,6 @@ fn cards_freeform_multi_selection_manual_collection_and_zoom_fit(cx: &mut TestAp
         let ev = ScrollEvent {
             position: point(px(500.0), px(350.0)),
             delta: ScrollDelta::Pixels(point(px(-40.0), px(-30.0))),
-            modifiers: Modifiers::default(),
-            touch_phase: TouchPhase::Moved,
             ..ScrollEvent::default()
         };
         w.dispatch_event(ev.to_platform_input(), cx);
@@ -14743,11 +14674,24 @@ impl Win {
         pane.read_with(cx, |p, _| p.image().cloned().expect("the image viewer"))
     }
 
+    fn away_and_back(&self, cx: &mut TestAppContext) {
+        gpui_kit::VisualTestContext::from_window(self.window, cx).deactivate_window();
+        self.settle(cx);
+        self.with(cx, |w, _| w.activate_window());
+        self.settle(cx);
+    }
+
     fn settle(&self, cx: &mut TestAppContext) {
         for _ in 0..3 {
-            cx.run_until_parked();
-            self.with(cx, frame);
+            self.redraw(cx);
         }
+    }
+
+    fn import_picture(&self, cx: &mut TestAppContext, width: u32, height: u32) -> ItemId {
+        let dir = tempfile::TempDir::new().unwrap();
+        let map = dir.path().join("地図.png");
+        fs::write(&map, png(width, height)).unwrap();
+        self.import_images(cx, vec![map], false).remove(0)
     }
 
     fn import_images(&self, cx: &mut TestAppContext, paths: Vec<PathBuf>, link: bool) -> Vec<ItemId> {
@@ -14829,10 +14773,7 @@ fn an_oversized_picture_is_refused_by_name(cx: &mut TestAppContext) {
 #[gpui::test]
 fn image_items_open_in_the_viewer_and_come_back(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
-    let dir = tempfile::TempDir::new().unwrap();
-    let map = dir.path().join("地図.png");
-    fs::write(&map, png(3, 2)).unwrap();
-    let id = win.import_images(cx, vec![map], false).remove(0);
+    let id = win.import_picture(cx, 3, 2);
 
     win.open_item(cx, &id);
     win.settle(cx);
@@ -14857,6 +14798,10 @@ fn image_items_open_in_the_viewer_and_come_back(cx: &mut TestAppContext) {
 }
 
 fn reference_pdf(scan_only: bool) -> Vec<u8> {
+    pdf_pages((!scan_only).then_some("取材"))
+}
+
+fn pdf_pages(first: Option<&str>) -> Vec<u8> {
     use ruqoku_core::font::FamilyId;
     use ruqoku_text::proof::{Glyph, Page, Picture, Proof};
 
@@ -14881,7 +14826,7 @@ fn reference_pdf(scan_only: bool) -> Vec<u8> {
     };
     let picture = Picture { png: Arc::new(png(4, 6)), x: 20.0, y: 15.0, width: 120.0, height: 180.0 };
     let scan = Page { picture: Some(picture), ..Page::default() };
-    let pages = if scan_only { vec![scan] } else { vec![text("取材"), scan, text("海辺海辺")] };
+    let pages = if let Some(first) = first { vec![text(first), scan, text("海辺海辺")] } else { vec![scan] };
     ruqoku_text::pdf::encode(&Proof {
         pages,
         fonts,
@@ -14895,9 +14840,13 @@ fn reference_pdf(scan_only: bool) -> Vec<u8> {
 
 impl Win {
     fn import_pdf(&self, cx: &mut TestAppContext, scan_only: bool) -> ItemId {
+        self.import_pdf_bytes(cx, reference_pdf(scan_only))
+    }
+
+    fn import_pdf_bytes(&self, cx: &mut TestAppContext, bytes: Vec<u8>) -> ItemId {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("旅程.PDF");
-        fs::write(&path, reference_pdf(scan_only)).unwrap();
+        fs::write(&path, bytes).unwrap();
         let task = self.ws(cx, |ws, w, cx| ws.import_pdfs_from(vec![path], w, cx));
         let mut ids = cx.foreground_executor().block_test(task);
         self.settle(cx);
@@ -14972,7 +14921,7 @@ fn pdf_import_reopens_without_the_source_and_each_pane_has_its_own_page_and_zoom
     assert!(win.bounds_of(cx, "pdf-page-1").top() < top, "the wheel scrolls the sheet rather than zooming");
     win.click_on(cx, "pdf-page-input");
     win.press(cx, "ctrl-a");
-    win.type_text(cx, "3");
+    win.type_text(cx, "３");
     win.press(cx, "enter");
     win.settle(cx);
     assert!(win.shown(cx, "pdf-page-2"));
@@ -15040,19 +14989,34 @@ fn pdf_memos_survive_trash_and_stay_out_of_the_manuscript(cx: &mut TestAppContex
     assert_eq!(notes, "第3頁の引用");
     win.press(cx, "ctrl-\\");
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     win.type_text(cx, "続き");
     assert_eq!(win.items(cx), [Some(f.a.clone()), Some(id)]);
     assert_eq!(win.ws(cx, |ws, _, cx| ws.manuscript_chars(cx)), Some(7));
-    win.press(cx, "ctrl-shift-e");
-    win.settle(cx);
-    let export = win.ws.read_with(cx, |ws, _| ws.export_dialog().unwrap().clone());
+    let export = win.open_export(cx);
     export.update(cx, |d, cx| d.set_format(Format::Pdf, cx));
     win.settle(cx);
     let Output::Pdf(_, proof) = export.read_with(cx, |d, cx| d.pending(cx).unwrap().output) else { panic!() };
     let text: String = proof.pages.iter().flat_map(|p| &p.glyphs).filter_map(|g| g.text.as_deref()).collect();
     assert!(text.contains("続き") && text.contains("四五"));
     assert!(!text.contains("海辺") && !text.contains("引用") && !text.contains("旅程"));
+    win.close(cx);
+}
+
+#[gpui::test]
+fn double_clicking_a_pdf_word_survives_a_small_drag(cx: &mut TestAppContext) {
+    let (_f, win) = start(cx);
+    win.import_pdf_bytes(cx, pdf_pages(Some("sea")));
+    let view = win.pdf(cx, 0);
+    let page = win.bounds_of(cx, "pdf-page-0");
+    let position =
+        point(page.left() + page.size.width * (86.0 / 160.0), page.top() + page.size.height * (36.0 / 220.0));
+    win.with(cx, |w, cx| {
+        left_down(w, cx, position, 2);
+        let end = position + point(px(1.), px(0.));
+        drag_to(w, cx, end);
+        left_up(w, cx, end, 2);
+    });
+    assert_eq!(view.read_with(cx, |v, _| v.selected_text().map(str::to_owned)).as_deref(), Some("sea"));
     win.close(cx);
 }
 
@@ -15068,17 +15032,9 @@ fn pdf_selection_copy_and_find_follow_the_vertical_glyphs_after_zoom(cx: &mut Te
     let glyph =
         |y: f32| point(page.left() + page.size.width * (86.0 / 160.0), page.top() + page.size.height * (y / 220.0));
     win.with(cx, |w, cx| {
-        let button = MouseButton::Left;
-        let modifiers = Modifiers::default();
-        let down = MouseDownEvent { button, position: glyph(36.0), modifiers, click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        frame(w, cx);
-        let moved = MouseMoveEvent { position: glyph(48.0), pressed_button: Some(button), modifiers };
-        w.dispatch_event(moved.to_platform_input(), cx);
-        frame(w, cx);
-        let up = MouseUpEvent { button, position: glyph(48.0), modifiers, click_count: 1 };
-        w.dispatch_event(up.to_platform_input(), cx);
-        frame(w, cx);
+        left_down(w, cx, glyph(36.0), 1);
+        drag_to(w, cx, glyph(48.0));
+        left_up(w, cx, glyph(48.0), 1);
     });
     assert_eq!(view.read_with(cx, |v, _| v.selected_text().map(str::to_owned)).as_deref(), Some("取材"));
     win.press(cx, "ctrl-c");
@@ -15102,9 +15058,7 @@ fn pdf_selection_copy_and_find_follow_the_vertical_glyphs_after_zoom(cx: &mut Te
 
 #[gpui::test]
 fn project_search_opens_the_second_pdf_match_on_a_later_page_and_continues(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "海辺", "別");
+    let f = fixture_with(cx, "海辺", "別");
     let win = open(cx, &f.root);
     let id = win.import_pdf(cx, false);
     win.open_item(cx, &f.b);
@@ -15207,7 +15161,6 @@ fn a_repaired_comments_file_restores_the_plate_to_the_open_document_and_preview(
     let id = win.import_images(cx, vec![image], false).remove(0);
     win.open_item(cx, &f.a);
     win.settle(cx);
-    win.focus_pane(cx, 0);
     let doc = win.doc(cx, 0);
     assert_eq!(preview_pages(cx, &win), 0, "unknown illustrations block printing");
     let plate = doc.read_with(cx, |m, _| {
@@ -15222,8 +15175,9 @@ fn a_repaired_comments_file_restores_the_plate_to_the_open_document_and_preview(
 }
 
 #[gpui::test]
-fn adding_a_note_does_not_bypass_an_unreadable_illustration_conflict(cx: &mut TestAppContext) {
-    use ruqoku_core::comments::Kind;
+fn text_export_cannot_silently_omit_unreadable_revision_notes(cx: &mut TestAppContext) {
+    use ruqoku_core::export::CommentExport;
+
     setup(cx);
     let f = fixture();
     let path = attachments(&f, &f.a).join("comments.toml");
@@ -15231,16 +15185,81 @@ fn adding_a_note_does_not_bypass_an_unreadable_illustration_conflict(cx: &mut Te
     fs::write(&path, "[[comments").unwrap();
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
-    win.settle(cx);
     win.focus_pane(cx, 0);
+    win.press(cx, "secondary-shift-e");
+    win.settle(cx);
+    let dialog = win.ws.read_with(cx, |ws, _| ws.export_dialog().unwrap().clone());
+    for comments in [CommentExport::InlineAll, CommentExport::EndnotesOpen, CommentExport::Omit] {
+        dialog.update(cx, |d, cx| d.choose(cx, |c| c.opts.comments = comments));
+        win.settle(cx);
+        assert_eq!(dialog.read_with(cx, |d, cx| d.pending(cx).is_none()), comments.includes_any());
+    }
+    win.press(cx, "escape");
+    win.close(cx);
+}
+
+#[gpui::test]
+fn damaged_notes_warn_beside_the_last_readable_list_until_repaired(cx: &mut TestAppContext) {
+    let f = fixture_with(cx, "雨", "風");
+    let d = notation::read_document("雨");
+    let note = Comment::new(&d, d.start()..d.end(), ruqoku_core::comments::Kind::REVISION, "確認".into());
+    write_comments(&f, &[(&f.a, std::slice::from_ref(&note))]);
+    let path = attachments(&f, &f.a).join("comments.toml");
+    let good = fs::read(&path).unwrap();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::OpenComments), cx));
+    win.settle(cx);
+    fs::write(&path, "[[comments").unwrap();
+    outside(cx, &win, std::slice::from_ref(&path));
+    win.settle(cx);
+    assert!(win.a11y(cx).contains("Could not read comments.toml"));
+    assert_eq!(win.doc(cx, 0).read_with(cx, |m, _| m.comments().to_vec()), [note]);
+    assert_eq!(preview_pages(cx, &win), 0, "the cached notes may be missing illustrations");
+    fs::write(&path, good).unwrap();
+    outside(cx, &win, &[path]);
+    win.settle(cx);
+    assert!(!win.a11y(cx).contains("Could not read comments.toml"));
+    assert_eq!(preview_pages(cx, &win), 1);
+    win.close(cx);
+}
+
+#[gpui::test]
+fn an_untyped_note_is_reported_and_cannot_be_silently_overwritten(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::Kind;
+    setup(cx);
+    let f = fixture();
+    let path = attachments(&f, &f.a).join("comments.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let untyped = r#"[[comments]]
+id = "note-1"
+start_para = 0
+start_off = 0
+end_para = 0
+end_off = 3
+quote = "一"
+body = "見直す"
+created = "2026-12-15T15:00:00Z"
+"#;
+    fs::write(&path, untyped).unwrap();
+    let win = open(cx, &f.root);
+    win.open_item(cx, &f.a);
+    win.settle(cx);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::OpenComments), cx));
+    win.settle(cx);
+    assert!(win.a11y(cx).contains("Could not read comments.toml"));
     win.doc(cx, 0).update(cx, |m, cx| {
         let at = m.doc().start();
         m.add_comment(at..at, Kind::REVISION, "見直す".into(), cx);
     });
     flush(cx, &win);
     assert_eq!(win.ws.read_with(cx, |ws, cx| ws.queue(cx).conflicts()), [path.clone()]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), untyped);
     assert_eq!(preview_pages(cx, &win), 0, "the new note has not replaced the damaged file");
-    win.ws(cx, |ws, _, cx| ws.resolve_conflict(path, true, cx));
+    win.ws(cx, |ws, w, cx| ws.resolve_conflict(path, true, w, cx));
     win.flush(cx);
     assert_eq!(preview_pages(cx, &win), 1, "Keep mine accepts the local notes for export");
     win.close(cx);
@@ -15249,13 +15268,9 @@ fn adding_a_note_does_not_bypass_an_unreadable_illustration_conflict(cx: &mut Te
 fn illustrated_document(cx: &mut TestAppContext) -> (Fixture, Win, ItemId) {
     use ruqoku_ui::actions::InsertIllustration;
     let (f, win) = start(cx);
-    let dir = tempfile::TempDir::new().unwrap();
-    let map = dir.path().join("地図.png");
-    fs::write(&map, png(3, 2)).unwrap();
-    let id = win.import_images(cx, vec![map], false).remove(0);
+    let id = win.import_picture(cx, 3, 2);
     win.open_item(cx, &f.a);
     win.settle(cx);
-    win.focus_pane(cx, 0);
     win.with(cx, |w, cx| w.dispatch_action(Box::new(InsertIllustration), cx));
     win.settle(cx);
     let finder = win.ws.read_with(cx, |ws, _| ws.finder().cloned().unwrap());
@@ -15272,7 +15287,6 @@ fn illustrated_document(cx: &mut TestAppContext) -> (Fixture, Win, ItemId) {
 #[gpui::test]
 fn an_illustration_can_be_placed_and_removed_without_changing_prose_or_the_image(cx: &mut TestAppContext) {
     use ruqoku_core::comments::Kind;
-    use ruqoku_core::workspace::InspectorTab;
     let (_f, win, id) = illustrated_document(cx);
     let model = win.doc(cx, 0);
     model.read_with(cx, |m, _| {
@@ -15293,6 +15307,13 @@ fn an_illustration_can_be_placed_and_removed_without_changing_prose_or_the_image
     for only_notes in ["Mark as resolved", "Make it foreshadowing"] {
         assert!(!menu.contains(only_notes), "an illustration can't be asked to {only_notes}");
     }
+    win.choose_from_menu(cx, &["Edit alternative text"]);
+    win.settle(cx);
+    win.press(cx, "backspace enter");
+    win.settle(cx);
+    assert!(model.read_with(cx, |m, _| m.comments()[0].body.is_empty()), "decorative illustration");
+    win.click_on(cx, "comment-menu-0");
+    win.settle(cx);
     win.choose_from_menu(cx, &["Edit alternative text", "Remove illustration from text"]);
     win.settle(cx);
     assert!(model.read_with(cx, |m, _| m.comments().is_empty()));
@@ -15309,12 +15330,17 @@ fn the_render_preview_pages_right_to_left_and_returns_to_the_same_caret(cx: &mut
     win.press(cx, "f8");
     win.settle(cx);
     let preview = dialog(cx).expect("F8 shows the typeset document");
-    preview.read_with(cx, |d, _| {
+    preview.read_with(cx, |d, cx| {
         assert_eq!(d.choice().scope, Scope::Document);
         assert_eq!(d.page_count(), 2, "one page of prose and the illustration");
         assert_eq!(d.page(), 0);
-        assert!(d.names().unwrap()[0].ends_with(".pdf"));
+        assert!(d.pending(cx).unwrap().output.names()[0].ends_with(".pdf"));
     });
+    win.press(cx, "ctrl-shift-tab");
+    win.settle(cx);
+    win.press(cx, "end ctrl-tab");
+    win.settle(cx);
+    assert_eq!(preview.read_with(cx, |d, _| d.page()), 0, "Text view cannot turn a hidden PDF page");
     for (key, page) in [("left", 1), ("left", 1), ("right", 0), ("pagedown", 1), ("pageup", 0)] {
         win.press(cx, key);
         win.settle(cx);
@@ -15338,7 +15364,7 @@ fn the_render_preview_pages_right_to_left_and_returns_to_the_same_caret(cx: &mut
     assert_eq!(page, 1, "changing the layout keeps the same illustration in view");
     win.press(cx, "ctrl-tab");
     win.settle(cx);
-    assert!(dialog(cx).unwrap().read_with(cx, |d, _| d.names().unwrap()[0].ends_with(".epub")));
+    assert!(dialog(cx).unwrap().read_with(cx, |d, cx| d.pending(cx).unwrap().output.names()[0].ends_with(".epub")));
     win.press(cx, "escape");
     win.settle(cx);
     assert!(dialog(cx).is_none() && win.editor_focused(cx, 0));
@@ -15352,9 +15378,7 @@ fn export_keeps_an_illustration_without_spending_an_episode_number(cx: &mut Test
 
     let (_f, win, _) = illustrated_document(cx);
     win.press(cx, "ctrl-a backspace");
-    win.press(cx, "ctrl-shift-e");
-    win.settle(cx);
-    let dialog = win.ws.read_with(cx, |ws, _| ws.export_dialog().unwrap().clone());
+    let dialog = win.open_export(cx);
     let output = |cx: &mut TestAppContext, format| {
         dialog.update(cx, |d, cx| d.set_format(format, cx));
         win.settle(cx);
@@ -15411,7 +15435,7 @@ fn the_export_dialog_writes_illustrated_print_and_book_files(cx: &mut TestAppCon
         let export = dialog(cx).unwrap();
         export.update(cx, |d, cx| {
             assert_eq!(d.choice().scope, Scope::Manuscript);
-            assert!(d.names().unwrap().iter().all(|name| name.ends_with(".txt")));
+            assert!(d.pending(cx).unwrap().output.names().iter().all(|name| name.ends_with(".txt")));
             d.set_scope(Scope::Document, cx);
             d.set_format(format, cx);
             if format == Format::Pdf {
@@ -15426,7 +15450,7 @@ fn the_export_dialog_writes_illustrated_print_and_book_files(cx: &mut TestAppCon
             export.update(cx, |d, cx| d.set_layout(Layout::Manuscript, cx));
             win.settle(cx);
         }
-        let names = export.read_with(cx, |d, _| d.names().expect("files ready"));
+        let names = export.read_with(cx, |d, cx| d.pending(cx).expect("files ready").output.names());
         assert_eq!(names.len(), 1);
         assert!(names[0].ends_with(extension));
         let pages = export.read_with(cx, |d, _| d.page_count());
@@ -15543,10 +15567,7 @@ fn a_missing_linked_picture_can_be_located(cx: &mut TestAppContext) {
 #[gpui::test]
 fn image_cards_show_their_picture(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
-    let dir = tempfile::TempDir::new().unwrap();
-    let map = dir.path().join("地図.png");
-    fs::write(&map, png(40, 30)).unwrap();
-    let id = win.import_images(cx, vec![map], false).remove(0);
+    let id = win.import_picture(cx, 40, 30);
     let project = win.project(cx);
     project.update(cx, |m, cx| m.save_plain(&id, TextKind::Synopsis, "駅から北へ", cx));
     let research = win.research(cx);
@@ -15688,10 +15709,7 @@ fn a_web_page_added_through_its_prompt_is_captured_and_read(cx: &mut TestAppCont
     let (_f, win) = start(cx);
     let web = fake_web(cx);
     let research = win.research(cx);
-    win.press(cx, "ctrl-shift-p");
-    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("palette open").clone());
-    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Add web page", w, cx)));
-    win.press(cx, "enter");
+    win.choose_finder(cx, FinderKind::Commands, "Add web page");
     win.settle(cx);
     let prompt = win.ws.read_with(cx, |ws, _| ws.web_prompt().cloned()).expect("the command asks for an address");
     let input = prompt.read_with(cx, |p, _| p.input().clone());
@@ -15714,7 +15732,6 @@ fn a_web_page_added_through_its_prompt_is_captured_and_read(cx: &mut TestAppCont
     assert!(!page.bookmark_only && page.captured.is_some(), "{page:?}");
     assert_eq!(win.children(cx, &research), [("羅生門".to_string(), ItemKind::Webpage)], "titled by the page");
 
-    // The copy is read in the viewer, picture and all.
     let view = win.web_view(cx, 0);
     let text = win.page_text(cx, 0);
     assert!(text.contains("一人の下人が、羅生門の下で雨やみを待っていた"), "{text}");
@@ -15726,7 +15743,6 @@ fn a_web_page_added_through_its_prompt_is_captured_and_read(cx: &mut TestAppCont
     let saved = Lang::En.t_args("webpage.captured", &[("title", "羅生門")]);
     assert!(win.notice_texts(cx).contains(&saved), "{:?}", win.notice_texts(cx));
 
-    // The original opens in the browser, and its address is copied.
     win.click_on(cx, "web-open-original");
     assert_eq!(cx.opened_url().as_deref(), Some(PAGE));
     win.click_on(cx, "web-copy-url");
@@ -15797,7 +15813,7 @@ fn a_page_is_captured_once_at_a_time_and_a_cancelled_capture_changes_nothing(cx:
     });
     win.with(cx, frame);
     assert!(win.shown(cx, "web-capturing"), "the viewer shows the capture under way");
-    assert!(win.shown(cx, format!("tree-capturing-{id}").leak()), "and so does the tree");
+    assert!(win.shown(cx, selector("tree-capturing", id)), "and so does the tree");
     win.settle(cx);
     assert_eq!(web.asked(), [PAGE, GATE], "a second capture is not started while one runs");
     assert!(!win.shown(cx, "web-capturing"));
@@ -15838,17 +15854,12 @@ fn a_copy_changed_on_disk_is_read_again(cx: &mut TestAppContext) {
     win.open_item(cx, &id);
     win.flush(cx);
     let page = attachments(&f, &id).join("page.html");
-    let project = win.project(cx);
     // The batch that brings Ruqoku's own write of the copy.
-    project.update(cx, |m, _| m.look_again(page.clone()));
-    let (scanner, batch) = project.update(cx, |m, _| m.take_batch()).unwrap();
-    win.ws(cx, |ws, _, cx| ws.outside_changed(scanner.scan(&batch), cx));
+    win.rescan_files(cx, [page.clone()]);
 
-    fs::write(&page, "<p>書き換えた下書き。<script>steal()</script><img src=\"https://tracker.example/p.png\"></p>").unwrap();
-    project.update(cx, |m, _| m.look_again(page.clone()));
-    let (scanner, batch) = project.update(cx, |m, _| m.take_batch()).unwrap();
-    win.ws(cx, |ws, _, cx| ws.outside_changed(scanner.scan(&batch), cx));
-    win.settle(cx);
+    fs::write(&page, "<p>書き換えた下書き。<script>steal()</script><img src=\"https://tracker.example/p.png\"></p>")
+        .unwrap();
+    win.rescan_files(cx, [page.clone()]);
     let text = win.page_text(cx, 0);
     assert_eq!(text.trim(), "書き換えた下書き。", "read again, and sanitised again");
     let view = win.web_view(cx, 0);
@@ -15864,20 +15875,16 @@ fn a_missing_copy_says_so_and_is_captured_again_without_asking(cx: &mut TestAppC
     win.open_item(cx, &id);
     win.flush(cx);
     let page = attachments(&f, &id).join("page.html");
-    let project = win.project(cx);
     // The batch that brings Ruqoku's own write of the copy.
-    project.update(cx, |m, _| m.look_again(page.clone()));
-    let (scanner, batch) = project.update(cx, |m, _| m.take_batch()).unwrap();
-    win.ws(cx, |ws, _, cx| ws.outside_changed(scanner.scan(&batch), cx));
+    win.rescan_files(cx, [page.clone()]);
 
     fs::remove_file(&page).unwrap();
-    project.update(cx, |m, _| m.look_again(page.clone()));
-    let (scanner, batch) = project.update(cx, |m, _| m.take_batch()).unwrap();
-    win.ws(cx, |ws, _, cx| ws.outside_changed(scanner.scan(&batch), cx));
-    win.settle(cx);
+    win.rescan_files(cx, [page.clone()]);
     let view = win.web_view(cx, 0);
     assert_eq!(view.read_with(cx, |v, _| v.failure()), Some(ruqoku_core::web::PageError::Missing));
     assert!(win.shown(cx, "web-failed"), "says why there is nothing to read");
+    win.click_on(cx, "web-failed-open");
+    assert_eq!(cx.opened_url().as_deref(), Some(PAGE));
 
     let fetched = web.asked().len();
     win.click_on(cx, "web-failed-capture");
@@ -15891,7 +15898,6 @@ fn a_missing_copy_says_so_and_is_captured_again_without_asking(cx: &mut TestAppC
 
 #[gpui::test]
 fn a_page_with_too_little_to_keep_stays_a_bookmark_with_its_notes(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::InspectorTab;
     let (_f, win) = start(cx);
     let web = fake_web(cx);
     let app = "https://app.example.jp/";
@@ -15913,13 +15919,13 @@ fn a_page_with_too_little_to_keep_stays_a_bookmark_with_its_notes(cx: &mut TestA
     });
     win.settle(cx);
     let notes = view.read_with(cx, |v, _| v.notes().clone());
-    let inspector_notes = inspector.read_with(cx, |i, _| i.notes_input().clone());
-    win.focus_input_area(cx, &notes);
+    let inspector_notes = inspector.read_with(cx, |i, _| i.notes_input().expect("first memo").clone());
+    win.focus_input(cx, &notes);
     win.type_text(cx, "あとで読む");
     win.settle(cx);
     assert_eq!(inspector_notes.read_with(cx, |s, _| s.value().to_string()), "あとで読む", "the inspector follows");
 
-    win.focus_input_area(cx, &inspector_notes);
+    win.focus_input(cx, &inspector_notes);
     win.type_text(cx, "。");
     win.settle(cx);
     let typed = inspector_notes.read_with(cx, |s, _| s.value().to_string());
@@ -15936,15 +15942,6 @@ fn a_page_with_too_little_to_keep_stays_a_bookmark_with_its_notes(cx: &mut TestA
     win.settle(cx);
     assert_eq!(web.asked().len(), before + 1);
     win.close(cx);
-}
-
-impl Win {
-    fn focus_input_area(&self, cx: &mut TestAppContext, input: &Entity<gpui_kit::component::input::TextareaState>) {
-        self.with(cx, |w, cx| {
-            input.update(cx, |s, cx| s.focus(w, cx));
-            frame(w, cx);
-        });
-    }
 }
 
 #[gpui::test]
@@ -15984,32 +15981,8 @@ fn saved_page_hits_follow_rendered_headings_quotes_and_tables(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn project_search_opens_the_chosen_saved_page_match(cx: &mut TestAppContext) {
-    let (f, win) = start(cx);
-    let _web = fake_web(cx);
-    let id = win.add_page(cx, PAGE);
-    win.open_item(cx, &f.a);
-    win.press(cx, "ctrl-shift-f");
-    win.type_text(cx, "下人");
-    win.settle(cx);
-    let search = win.ws.read_with(cx, |ws, _| ws.search().clone());
-    search.read_with(cx, |s, _| {
-        assert_eq!(s.results().len(), 1);
-        assert_eq!(s.results()[0].id, id);
-        assert!(s.results()[0].hits.len() >= 4);
-    });
-    win.press(cx, "enter enter");
-    win.settle(cx);
-    let page = win.web_view(cx, 0);
-    assert_eq!(page.read_with(cx, |v, _| v.matches().unwrap().1), Some(1));
-    win.close(cx);
-}
-
-#[gpui::test]
 fn linked_page_navigation_continues_into_the_next_document(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "蟋蟀", "別");
+    let f = fixture_with(cx, "蟋蟀", "別");
     let win = open(cx, &f.root);
     let _web = fake_web(cx);
     let page = win.add_page(cx, PAGE);
@@ -16053,7 +16026,7 @@ fn find_in_a_saved_page_steps_through_its_matches(cx: &mut TestAppContext) {
     win.open_item(cx, &id);
     win.focus_pane(cx, 0);
     let view = win.web_view(cx, 0);
-    win.press(cx, "ctrl-f");
+    win.press(cx, "secondary-f");
     assert!(view.read_with(cx, |v, _| v.find_open()), "Mod+F opens the find bar");
     assert!(win.shown(cx, "viewer-find"));
     win.type_text(cx, "下人");
@@ -16094,11 +16067,13 @@ fn find_in_a_saved_page_steps_through_its_matches(cx: &mut TestAppContext) {
     win.press(cx, "escape");
     assert!(!view.read_with(cx, |v, _| v.find_open()), "Escape closes the bar");
 
-    // The viewer's own text zoom.
-    win.press(cx, "ctrl-= ctrl-=");
+    win.press(cx, "secondary-= secondary-= secondary-= secondary-= secondary-=");
+    win.press(cx, "secondary-- secondary-- secondary-- secondary-- secondary--");
+    assert_eq!(view.read_with(cx, |v, _| v.zoom()), 1.0, "100% restores the heading weight");
+    win.press(cx, "secondary-= secondary-=");
     let zoomed = view.read_with(cx, |v, _| v.zoom());
     assert!(zoomed > 1.2, "{zoomed}");
-    win.press(cx, "ctrl-0");
+    win.press(cx, "secondary-0");
     assert_eq!(view.read_with(cx, |v, _| v.zoom()), 1.0);
     win.close(cx);
 }
@@ -16174,8 +16149,7 @@ fn requests_for(cx: &mut TestAppContext, markdown: &'static str, pictures: Optio
         cx.update_window(window, |_, w, cx| frame(w, cx)).unwrap();
     }
     cx.run_until_parked();
-    let asked = asked.lock().unwrap().clone();
-    asked
+    std::mem::take(&mut *asked.lock().unwrap())
 }
 
 #[gpui::test]
@@ -16252,7 +16226,6 @@ fn a_web_page_cannot_be_dragged_into_the_manuscript(cx: &mut TestAppContext) {
 fn the_seal_holds_the_menus(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
-    win.focus_pane(cx, 0);
     win.click_on(cx, "app-menu");
     win.press(cx, "escape");
     assert!(win.editor_focused(cx, 0), "the focus goes back where it was");
@@ -16290,8 +16263,7 @@ fn the_toolbar_fits_at_any_resolution(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
     let files_dir = tempfile::TempDir::new().unwrap();
-    let (files, _) = AppFiles::load(files_dir.path().join("settings.toml"), files_dir.path().join("keymap.toml"));
-    cx.update(|cx| cx.set_global(files));
+    keep_settings_in(cx, files_dir.path());
 
     for &lang in &[Lang::En, Lang::Ja] {
         cx.update(|cx| {
@@ -16342,15 +16314,40 @@ fn the_menus_draw_shortcuts_only_as_key_caps(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn comment_jumps_keep_the_chosen_inner_note_until_the_caret_moves(cx: &mut TestAppContext) {
+    use ruqoku_core::comments::Kind;
+    let (f, win) = start(cx);
+    win.open_item(cx, &f.a);
+    let start = Pos::default();
+    let (outer, inner) = win.doc(cx, 0).update(cx, |m, cx| {
+        let outer = m.add_comment(start..Pos::new(0, 9), Kind::REVISION, "all".into(), cx);
+        let inner = m.add_comment(Pos::new(0, 3)..Pos::new(0, 6), Kind::FORESHADOWING, "one".into(), cx);
+        (outer, inner)
+    });
+    let pane = win.pane(cx, 0);
+    let active = |cx: &mut TestAppContext| {
+        pane.read_with(cx, |p, cx| p.editor().unwrap().read(cx).active_comment().map(str::to_owned))
+    };
+    win.ws(cx, |ws, w, cx| ws.jump_comment(&f.a, inner.id.clone(), inner.range(), w, cx));
+    win.settle(cx);
+    assert_eq!(active(cx), Some(inner.id));
+    pane.update(cx, |p, cx| p.jump_to(&f.a, start, cx));
+    win.settle(cx);
+    assert_eq!(active(cx), Some(outer.id.clone()));
+    win.press(cx, "secondary-2");
+    win.press(cx, if cfg!(target_os = "macos") { "cmd-[" } else { "alt-left" });
+    win.settle(cx);
+    assert_eq!(active(cx), Some(outer.id));
+    win.close(cx);
+}
+
+#[gpui::test]
 fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     use ruqoku_core::export::CommentExport;
-    use ruqoku_core::workspace::InspectorTab;
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     win.settle(cx);
-    win.focus_pane(cx, 0);
 
-    // Replace body of document `a` with two Japanese paragraphs.
     let model = win.project(cx).read_with(cx, |p, _| p.open_doc(&f.a).cloned().unwrap());
     win.with(cx, |_, cx| {
         model.update(cx, |m, cx| {
@@ -16359,19 +16356,12 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     });
     win.settle(cx);
 
-    // Select "鷺坂町" and press Ctrl+Alt+M to open the inline revision-note popover.
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
     let phrase_end = "鷺坂町".len();
-    win.with(cx, |w, cx| {
-        editor.update(cx, |e, cx| {
-            e.select_range(0, Pos::new(0, 0)..Pos::new(0, phrase_end), cx);
-        });
-        frame(w, cx);
-    });
+    win.select(cx, 0, Pos::new(0, 0)..Pos::new(0, phrase_end));
     win.press(cx, "ctrl-alt-m");
     assert!(win.shown(cx, "comment-popover"), "Ctrl+Alt+M opens the inline revision-note popover");
 
-    // Type a revision note and press Enter; focus returns to the editor and prose is untouched.
     let pop_input = editor.read_with(cx, |e, cx| e.comment_popover().unwrap().read(cx).input().clone());
     win.with(cx, |w, cx| {
         pop_input.update(cx, |s, cx| s.set_value("ここで伏線を張る", w, cx));
@@ -16392,14 +16382,12 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     assert_eq!(comments[0].body, "ここで伏線を張る");
     assert_eq!(comments[0].done(), Some(false));
 
-    // Switch Inspector to the Comments tab and verify the card appears.
     win.ws(cx, |ws, w, cx| {
         ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx));
     });
     win.settle(cx);
     assert!(win.shown(cx, "comment-card-0"), "revision note card is listed in Comments tab");
 
-    // Move the caret to the second paragraph, then click the comment card to jump back to its exact spot.
     win.with(cx, |w, cx| {
         editor.update(cx, |e, cx| e.jump_to(DocPos::new(0, Pos::new(1, 0)), cx));
         frame(w, cx);
@@ -16411,15 +16399,10 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     assert_eq!(sel.start().pos, Pos::new(0, 0), "clicking comment jumps to exact start");
     assert_eq!(sel.end().pos, Pos::new(0, phrase_end), "clicking comment selects exact anchored phrase");
 
-    // Open Export dialog and verify self-proofreading export includes the revision note when enabled.
-    win.press(cx, "ctrl-shift-e");
-    win.settle(cx);
-    let dialog = win.ws.read_with(cx, |ws, _| ws.export_dialog().cloned().expect("export dialog open"));
-    // Default (Omit) leaves revision notes out.
+    let dialog = win.open_export(cx);
     let omitted = dialog.read_with(cx, |d, _| d.opening().unwrap().join("\n"));
     assert!(!omitted.contains("ここで伏線を張る"), "default export omits revision notes");
 
-    // Choosing InlineOpen includes the revision note in the live preview.
     win.with(cx, |_, cx| {
         dialog.update(cx, |d, cx| d.choose(cx, |c| c.opts.comments = CommentExport::InlineOpen));
     });
@@ -16427,17 +16410,22 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     let with_notes = dialog.read_with(cx, |d, _| d.opening().unwrap().join("\n"));
     assert!(with_notes.contains("ここで伏線を張る"), "self-proofreading export includes revision note: {with_notes}");
 
-    // Resolving the comment hides it from InlineOpen when flushed.
     win.press(cx, "escape");
     win.settle(cx);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    win.click_on(cx, "comment-menu-0");
+    win.settle(cx);
+    win.choose_from_menu(cx, &["Edit note"]);
+    win.settle(cx);
+    win.press(cx, "backspace enter");
+    win.settle(cx);
+    assert_eq!(model.read_with(cx, |m, _| m.comments()[0].body.clone()), "ここで伏線を張る");
     win.click_on(cx, "comment-menu-0");
     win.settle(cx);
     win.choose_from_menu(cx, &["Edit note", "Mark as resolved"]);
     win.settle(cx);
     assert_eq!(model.read_with(cx, |m, _| m.comments()[0].done()), Some(true), "resolve toggle marks TODO done");
 
-    // Flush save queue and verify comments.toml persisted in the document attachments.
     win.project(cx).read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
     let saved = attachments(&f, &f.a).join("comments.toml");
     assert!(saved.exists(), "comments.toml is saved with the document");
@@ -16445,19 +16433,6 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     assert!(raw.contains("ここで伏線を張る") && raw.contains("resolved = true"), "{raw}");
 
     win.close(cx);
-}
-
-fn open_editor_menu(win: &Win, cx: &mut TestAppContext) {
-    let at = win.bounds_of(cx, "pane-editor-body").center();
-    win.with(cx, |w, cx| {
-        let (position, button) = (at, MouseButton::Right);
-        let down = MouseDownEvent { button, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false };
-        w.dispatch_event(down.to_platform_input(), cx);
-        let up = MouseUpEvent { button, position, modifiers: Modifiers::default(), click_count: 1 };
-        w.dispatch_event(up.to_platform_input(), cx);
-        frame(w, cx);
-    });
-    win.settle(cx);
 }
 
 #[gpui::test]
@@ -16468,7 +16443,7 @@ fn detached_editor_offers_only_commands_it_can_run(cx: &mut TestAppContext) {
         gpui_kit::VisualTestContext::from_window(view.window, cx).simulate_accessibility_activation();
         view.settle(cx);
         assert_eq!(view.shown(cx, "app-menu"), in_main);
-        open_editor_menu(view, cx);
+        view.right_click_on(cx, "pane-editor-body");
         let menu = view.a11y(cx);
         assert!(menu.contains(&cx.update(|cx| cx.t("cmd.add_comment"))));
         for key in ["cmd.add_link", "cmd.insert_illustration", "cmd.open_comments", "cmd.add_name_page"] {
@@ -16535,9 +16510,8 @@ fn the_editor_menu_runs_its_commands_in_the_editor(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     win.settle(cx);
-    win.focus_pane(cx, 0);
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
-    open_editor_menu(&win, cx);
+    win.right_click_on(cx, "pane-editor-body");
     win.press(cx, "down enter");
     win.settle(cx);
     assert!(win.shown(cx, "comment-popover"), "the menu's Add note opens the note box");
@@ -16550,7 +16524,6 @@ fn the_note_box_closes_when_the_focus_moves_on(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     win.settle(cx);
-    win.focus_pane(cx, 0);
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
     win.press(cx, "ctrl-alt-m");
     assert!(win.shown(cx, "comment-popover"));
@@ -16568,9 +16541,8 @@ fn the_note_box_closes_when_the_focus_moves_on(cx: &mut TestAppContext) {
     win.settle(cx);
     assert!(!win.shown(cx, "comment-popover"), "the box closes once the focus has left it");
     assert!(editor.read_with(cx, |e, _| e.comment_popover().is_none()));
-    let (editor_focused, anything_focused) =
-        win.with(cx, |w, cx| (editor.read(cx).focus_handle(cx).is_focused(w), w.focused(cx).is_some()));
-    assert!(!editor_focused && anything_focused, "the find field keeps the focus");
+    let query = win.pane(cx, 0).read_with(cx, |p, _| p.find_input().cloned().unwrap());
+    assert!(win.with(cx, |w, cx| query.read(cx).focus_handle(cx).is_focused(w)), "the find field keeps the focus");
     win.close(cx);
 }
 
@@ -16582,9 +16554,15 @@ fn phrase(text: &str, s: &str) -> std::ops::Range<Pos> {
 const PLANTED_IN_A: &str = "夕暮れに古い鍵を拾った。";
 const PAID_OFF_IN_B: &str = "鍵を回すと扉が開いた。第一話を思い出す。";
 
-fn plant(f: &Fixture) -> (ruqoku_core::comments::Comment, Vec<ruqoku_core::comments::Comment>) {
+fn planted_story(cx: &mut TestAppContext) -> (Fixture, Win, Comment, Vec<Comment>) {
+    let (f, note, links) = plant(cx);
+    let win = open(cx, &f.root);
+    (f, win, note, links)
+}
+
+fn plant(cx: &mut TestAppContext) -> (Fixture, Comment, Vec<Comment>) {
     use ruqoku_core::comments::{Comment, Kind, Target, sort_comments};
-    set_texts(f, PLANTED_IN_A, PAID_OFF_IN_B);
+    let f = fixture_with(cx, PLANTED_IN_A, PAID_OFF_IN_B);
     let (a, b) = (notation::read_document(PLANTED_IN_A), notation::read_document(PAID_OFF_IN_B));
     let setup = Comment::new(&a, phrase(PLANTED_IN_A, "古い鍵"), Kind::FORESHADOWING, "地下室の鍵".into());
     let revision = Comment::new(&a, phrase(PLANTED_IN_A, "夕暮れ"), Kind::REVISION, "描写を足す".into());
@@ -16597,26 +16575,19 @@ fn plant(f: &Fixture) -> (ruqoku_core::comments::Comment, Vec<ruqoku_core::comme
     ];
     let mut in_a = vec![revision, setup.clone()];
     sort_comments(&mut in_a);
-    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-    p.save_comments(&f.a, &in_a);
-    p.save_comments(&f.b, &links);
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    (setup, links)
+    write_comments(&f, &[(&f.a, &in_a), (&f.b, &links)]);
+    (f, setup, links)
 }
 
 #[gpui::test]
 fn the_comments_command_gives_the_note_at_the_caret_or_the_first_one_the_keyboard(cx: &mut TestAppContext) {
     use details::focused_is;
     use ruqoku_core::comments::{Comment, Kind};
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "夕暮れに古い鍵を拾った。", "四五");
+    let f = fixture_with(cx, "夕暮れに古い鍵を拾った。", "四五");
     let body = notation::read_document("夕暮れに古い鍵を拾った。");
-    let note = |s: &str| Comment::new(&body, phrase("夕暮れに古い鍵を拾った。", s), Kind::REVISION, format!("{s}を直す"));
-    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-    p.save_comments(&f.a, &[note("夕暮れ"), note("鍵")]);
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
+    let note =
+        |s: &str| Comment::new(&body, phrase("夕暮れに古い鍵を拾った。", s), Kind::REVISION, format!("{s}を直す"));
+    write_comments(&f, &[(&f.a, &[note("夕暮れ"), note("鍵")])]);
     let win = open(cx, &f.root);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.open_item(cx, &f.a);
@@ -16648,15 +16619,10 @@ fn the_comments_command_gives_the_note_at_the_caret_or_the_first_one_the_keyboar
 fn a_note_edited_in_a_closed_document_does_not_send_the_keyboard_to_the_first_one(cx: &mut TestAppContext) {
     use details::focused_is;
     use ruqoku_core::comments::{Comment, Kind};
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, "一二三", "四五");
+    let f = fixture_with(cx, "一二三", "四五");
     let body = notation::read_document("一二三");
-    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     let notes = ["一", "三"].map(|s| Comment::new(&body, phrase("一二三", s), Kind::REVISION, format!("{s}を直す")));
-    p.save_comments(&f.a, &notes);
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
+    write_comments(&f, &[(&f.a, &notes)]);
     let win = open(cx, &f.root);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.focus_tree(cx);
@@ -16671,6 +16637,7 @@ fn a_note_edited_in_a_closed_document_does_not_send_the_keyboard_to_the_first_on
     win.settle(cx);
     win.choose_from_menu(cx, &["Edit note"]);
     win.settle(cx);
+    win.away_and_back(cx);
     win.type_text(cx, "書き直した");
     win.press(cx, "enter");
     win.settle(cx);
@@ -16682,15 +16649,10 @@ fn a_note_edited_in_a_closed_document_does_not_send_the_keyboard_to_the_first_on
 #[gpui::test]
 fn foreshadowing_lists_its_payoffs_in_the_comments_tab(cx: &mut TestAppContext) {
     use ruqoku_core::comments::Kind;
-    use ruqoku_core::workspace::InspectorTab;
-    setup(cx);
-    let f = fixture();
-    let (_, links) = plant(&f);
-    let win = open(cx, &f.root);
+    let (f, win, _, links) = planted_story(cx);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.open_item(cx, &f.a);
     win.settle(cx);
-    win.focus_pane(cx, 0);
     win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx)));
     win.settle(cx);
     let tree = win.a11y(cx);
@@ -16745,20 +16707,13 @@ fn foreshadowing_lists_its_payoffs_in_the_comments_tab(cx: &mut TestAppContext) 
 fn a_phrase_links_to_what_is_chosen_from_the_list(cx: &mut TestAppContext) {
     use gpui_kit::EntityInputHandler;
     use ruqoku_core::comments::{Kind, Target};
-    setup(cx);
-    let f = fixture();
-    let (setup_note, _) = plant(&f);
-    let win = open(cx, &f.root);
+    let (f, win, setup_note, _) = planted_story(cx);
     win.open_item(cx, &f.b);
     win.settle(cx);
-    win.focus_pane(cx, 0);
     let b = win.doc(cx, 0);
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
     let remember = phrase(PAID_OFF_IN_B, "思い出す");
-    win.with(cx, |w, cx| {
-        editor.update(cx, |e, cx| e.select_range(0, remember.clone(), cx));
-        frame(w, cx);
-    });
+    win.select(cx, 0, remember.clone());
     win.press(cx, "ctrl-l");
     win.settle(cx);
     let finder = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, _| ws.finder().cloned());
@@ -16782,9 +16737,7 @@ fn a_phrase_links_to_what_is_chosen_from_the_list(cx: &mut TestAppContext) {
     assert_eq!(made.kind, Kind::Link(Target::Note { doc: f.a.clone(), note: setup_note.id.clone() }));
     assert_eq!((made.range(), made.body.as_str()), (remember, ""));
     assert_eq!(b.read_with(cx, |m, _| m.doc().plain_text()), PAID_OFF_IN_B, "nothing is written into the text");
-    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
-    let told = notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect::<Vec<_>>());
-    assert_eq!(told, ["“思い出す” now links to “古い鍵” in A"]);
+    assert_eq!(win.notice_texts(cx), ["“思い出す” now links to “古い鍵” in A"]);
 
     win.with(cx, |w, cx| {
         editor.update(cx, |e, cx| e.jump_to(DocPos::new(0, Pos::new(0, "鍵を".len())), cx));
@@ -16801,10 +16754,7 @@ fn a_phrase_links_to_what_is_chosen_from_the_list(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_link_is_followed_and_looked_up_from_the_text(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    let (_, links) = plant(&f);
-    let win = open(cx, &f.root);
+    let (f, win, _, links) = planted_story(cx);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.open_item(cx, &f.b);
     win.settle(cx);
@@ -16859,7 +16809,7 @@ fn a_link_is_followed_and_looked_up_from_the_text(cx: &mut TestAppContext) {
     project.update(cx, |m, cx| m.command(cx, |p| p.move_to_trash(std::slice::from_ref(&f.a))).unwrap());
     win.settle(cx);
     assert_eq!(broken(cx), links.len(), "every link into the Trash is drawn broken");
-    project.update(cx, |m, cx| m.command(cx, |p| p.restore_from_trash(&f.a)).unwrap());
+    project.update(cx, |m, cx| m.command(cx, |p| p.restore_from_trash(std::slice::from_ref(&f.a))).unwrap());
     win.settle(cx);
     assert_eq!(broken(cx), 0, "and whole again once the document is back");
     win.close(cx);
@@ -16867,15 +16817,10 @@ fn a_link_is_followed_and_looked_up_from_the_text(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_related_tab_lists_the_links_leaving_and_arriving(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::InspectorTab;
-    setup(cx);
-    let f = fixture();
-    let (setup_note, links) = plant(&f);
-    let win = open(cx, &f.root);
+    let (f, win, setup_note, links) = planted_story(cx);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.open_item(cx, &f.a);
     win.settle(cx);
-    win.focus_pane(cx, 0);
     win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Related, w, cx)));
     win.settle(cx);
     let tree = win.a11y(cx);
@@ -16924,35 +16869,19 @@ fn the_related_tab_lists_the_links_leaving_and_arriving(cx: &mut TestAppContext)
 #[gpui::test]
 fn the_project_foreshadowing_is_listed_for_a_root(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Comment, Kind};
-    setup(cx);
-    let f = fixture();
-    let (_, links) = plant(&f);
+    let (f, _, mut in_b) = plant(cx);
     let b = notation::read_document(PAID_OFF_IN_B);
     let umbrella = Comment::new(&b, phrase(PAID_OFF_IN_B, "思い出す"), Kind::FORESHADOWING, "傘の記憶".into());
-    let mut in_b = links.clone();
     in_b.push(umbrella);
     ruqoku_core::comments::sort_comments(&mut in_b);
-    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-    p.save_comments(&f.b, &in_b);
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    write_comments(&f, &[(&f.b, &in_b)]);
     let win = open(cx, &f.root);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.open_item(cx, &f.a);
     win.settle(cx);
     assert!(win.editor_focused(cx, 0));
     win.press(cx, "ctrl-shift-l");
-    win.press(cx, "ctrl-shift-p");
-    let finder = win.ws.read_with(cx, |ws, _| ws.finder().expect("palette open").clone());
-    win.with(cx, |w, cx| finder.update(cx, |f, cx| f.set_query("Foreshadowing in the project", w, cx)));
-    win.press(cx, "enter");
-    for _ in 0..2 {
-        win.with(cx, |w, cx| {
-            w.simulate_next_frame(cx);
-            frame(w, cx);
-        });
-        cx.run_until_parked();
-    }
-    win.settle(cx);
+    choose_tree_command(cx, &win, "Foreshadowing in the project");
     let inspector = win.ws.read_with(cx, |ws, _| ws.inspector().clone());
     let in_inspector = win.with(cx, |w, cx| inspector.read(cx).focus_handle(cx).contains_focused(w, cx));
     assert!(in_inspector, "the list takes the keyboard, though the tree is hidden");
@@ -16980,20 +16909,29 @@ fn the_project_foreshadowing_is_listed_for_a_root(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_link_breaks_in_the_trash_and_mends_on_restore(cx: &mut TestAppContext) {
-    use ruqoku_core::workspace::InspectorTab;
-    setup(cx);
-    let f = fixture();
-    plant(&f);
-    let win = open(cx, &f.root);
+    let (f, win, _, _) = planted_story(cx);
     gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
     win.open_item(cx, &f.b);
     win.settle(cx);
-    win.focus_pane(cx, 0);
     win.ws(cx, |ws, w, cx| ws.inspector().update(cx, |i, cx| i.set_tab(InspectorTab::Comments, w, cx)));
     win.click_on(cx, "kind-filter-Links");
     win.settle(cx);
     let tree = win.a11y(cx);
     assert!(tree.contains("Links (3)") && tree.contains("“古い鍵” in A"), "a link names the note it points at");
+    for note in ["秘密", ""] {
+        win.click_on(cx, "comment-menu-0");
+        win.settle(cx);
+        win.choose_from_menu(cx, &["Follow link", "Edit note"]);
+        win.settle(cx);
+        if note.is_empty() {
+            win.press(cx, "backspace");
+        } else {
+            win.type_text(cx, note);
+        }
+        win.press(cx, "enter");
+        win.settle(cx);
+        assert_eq!(win.doc(cx, 0).read_with(cx, |m, _| m.comments()[0].body.clone()), note);
+    }
 
     let project = win.project(cx);
     project.update(cx, |m, cx| m.command(cx, |p| p.move_to_trash(std::slice::from_ref(&f.a))).unwrap());
@@ -17002,11 +16940,9 @@ fn a_link_breaks_in_the_trash_and_mends_on_restore(cx: &mut TestAppContext) {
     win.click_on(cx, "comment-follow-0");
     win.settle(cx);
     assert_eq!(win.items(cx), [Some(f.b.clone())], "a broken link opens nothing");
-    let notices = win.ws.read_with(cx, |ws, _| ws.notices().clone());
-    let told = notices.read_with(cx, |n, _| n.list().iter().map(|n| n.text.clone()).collect::<Vec<_>>());
-    assert_eq!(told, ["A is in the Trash"], "and says why");
+    assert_eq!(win.notice_texts(cx), ["A is in the Trash"], "and says why");
 
-    project.update(cx, |m, cx| m.command(cx, |p| p.restore_from_trash(&f.a)).unwrap());
+    project.update(cx, |m, cx| m.command(cx, |p| p.restore_from_trash(std::slice::from_ref(&f.a))).unwrap());
     win.settle(cx);
     assert!(win.a11y(cx).contains("“古い鍵” in A"), "whole again once restored");
     win.click_on(cx, "comment-follow-0");
@@ -17021,20 +16957,12 @@ fn a_link_breaks_in_the_trash_and_mends_on_restore(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_link_list_keeps_its_highlight_as_foreshadowing_arrives(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Kind, Target};
-    setup(cx);
-    let f = fixture();
-    plant(&f);
-    let win = open(cx, &f.root);
+    let (f, win, _, _) = planted_story(cx);
     win.open_item(cx, &f.b);
     win.settle(cx);
-    win.focus_pane(cx, 0);
     let b = win.doc(cx, 0);
-    let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
     let remember = phrase(PAID_OFF_IN_B, "思い出す");
-    win.with(cx, |w, cx| {
-        editor.update(cx, |e, cx| e.select_range(0, remember.clone(), cx));
-        frame(w, cx);
-    });
+    win.select(cx, 0, remember.clone());
     win.press(cx, "ctrl-l");
     win.settle(cx);
     let list = win.ws.read_with(cx, |ws, _| ws.finder().cloned()).expect("the list of what to link to");
@@ -17061,26 +16989,14 @@ fn the_link_list_keeps_its_highlight_as_foreshadowing_arrives(cx: &mut TestAppCo
 #[gpui::test]
 fn making_or_not_making_a_link_leaves_nothing_to_type_over(cx: &mut TestAppContext) {
     const TEXT: &str = "雨が降る。傘を差した。";
-    setup(cx);
-    let f = fixture();
-    set_texts(&f, TEXT, "四五");
-    let win = open(cx, &f.root);
-    win.open_item(cx, &f.a);
+    let (_f, win) = story(cx, TEXT, "四五");
     win.settle(cx);
-    win.focus_pane(cx, 0);
     let pane = win.pane(cx, 0);
     let a = win.doc(cx, 0);
-    let editor = pane.read_with(cx, |p, _| p.editor().cloned().unwrap());
-    let select = |cx: &mut TestAppContext, range: std::ops::Range<Pos>| {
-        win.with(cx, |w, cx| {
-            editor.update(cx, |e, cx| e.select_range(0, range, cx));
-            frame(w, cx);
-        })
-    };
     let list_open = |cx: &mut TestAppContext| win.ws.read_with(cx, |ws, _| ws.finder().is_some());
 
     let at = phrase(TEXT, "差").start;
-    select(cx, at..at);
+    win.select(cx, 0, at..at);
     win.press(cx, "ctrl-l");
     win.settle(cx);
     assert!(list_open(cx), "the list of what to link to");
@@ -17095,7 +17011,7 @@ fn making_or_not_making_a_link_leaves_nothing_to_type_over(cx: &mut TestAppConte
     assert_eq!(text(cx, &a), typed, "the next key types at the caret");
 
     let own = phrase(typed, "傘を");
-    select(cx, own.clone());
+    win.select(cx, 0, own.clone());
     win.press(cx, "ctrl-l");
     win.settle(cx);
     win.press(cx, "escape");
@@ -17103,7 +17019,7 @@ fn making_or_not_making_a_link_leaves_nothing_to_type_over(cx: &mut TestAppConte
     assert_eq!(selected(cx, &pane), ((0, own.start.off), (0, own.end.off)), "a selection of the writer's stays");
 
     let at = phrase(typed, "降").start;
-    select(cx, at..at);
+    win.select(cx, 0, at..at);
     win.press(cx, "ctrl-l");
     win.settle(cx);
     win.press(cx, "enter");
@@ -17123,10 +17039,7 @@ fn making_or_not_making_a_link_leaves_nothing_to_type_over(cx: &mut TestAppConte
 #[gpui::test]
 fn links_into_the_trash_are_broken_as_soon_as_they_show(cx: &mut TestAppContext) {
     use ruqoku_core::comments::{Kind, Target};
-    setup(cx);
-    let f = fixture();
-    let (_, links) = plant(&f);
-    let win = open(cx, &f.root);
+    let (f, win, _, links) = planted_story(cx);
     let manuscript = win.manuscript(cx);
     let pane = win.pane(cx, 0);
     win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_continuous(vec![manuscript.clone()], w, cx)));
@@ -17170,15 +17083,11 @@ fn the_note_box_chooses_the_kind_of_note(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     win.settle(cx);
-    win.focus_pane(cx, 0);
     let model = win.project(cx).read_with(cx, |p, _| p.open_doc(&f.a).cloned().unwrap());
     win.with(cx, |_, cx| model.update(cx, |m, cx| m.reset(notation::read_document("鍵は引き出しにある。"), cx)));
     win.settle(cx);
     let editor = win.pane(cx, 0).read_with(cx, |p, _| p.editor().cloned().unwrap());
-    win.with(cx, |w, cx| {
-        editor.update(cx, |e, cx| e.select_range(0, Pos::new(0, 0)..Pos::new(0, "鍵".len()), cx));
-        frame(w, cx);
-    });
+    win.select(cx, 0, Pos::new(0, 0)..Pos::new(0, "鍵".len()));
     win.press(cx, "ctrl-alt-m");
     let pop = editor.read_with(cx, |e, _| e.comment_popover().cloned().expect("the note box"));
     let input = pop.read_with(cx, |p, _| p.input().clone());

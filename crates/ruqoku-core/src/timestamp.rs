@@ -34,9 +34,7 @@ pub fn month_grid(year: i32, month: Month) -> Vec<[Option<Day>; 7]> {
     let mut row = [None; 7];
     let mut col = start_col;
     for d in 1..=days {
-        if let Ok(day) = Day::from_calendar_date(year, month, d) {
-            row[col] = Some(day);
-        }
+        row[col] = Day::from_calendar_date(year, month, d).ok();
         col += 1;
         if col == 7 {
             weeks.push(row);
@@ -75,7 +73,7 @@ pub(crate) fn stamp_micros(s: &str) -> Option<i64> {
 }
 
 pub fn format_day(day: Day) -> String {
-    day.format(DAY_FMT).unwrap_or_else(|_| format!("{:04}-{:02}-{:02}", day.year(), u8::from(day.month()), day.day()))
+    day.to_string()
 }
 
 pub fn parse_day(s: &str) -> Option<Day> {
@@ -83,19 +81,14 @@ pub fn parse_day(s: &str) -> Option<Day> {
 }
 
 pub fn day_to_toml(day: Day) -> toml_edit::Item {
-    let s = format_day(day);
-    match toml_edit::Datetime::from_str(&s) {
-        Ok(dt) => toml_edit::value(dt),
-        Err(_) => toml_edit::value(s),
-    }
+    datetime_to_toml(format_day(day))
 }
 
 /// Reads a TOML local date (`YYYY-MM-DD`) or a string holding one.
 pub fn day_from_toml(item: Option<&toml_edit::Item>) -> Option<Day> {
     let v = item?;
     match v.as_datetime() {
-        Some(dt) if dt.date.is_some() && dt.time.is_none() && dt.offset.is_none() => parse_day(&dt.to_string()),
-        Some(_) => None,
+        Some(dt) => parse_day(&dt.to_string()),
         None => parse_day(v.as_str()?),
     }
 }
@@ -129,11 +122,11 @@ impl Timestamp {
     }
 
     pub fn at_offset(self, offset: time::UtcOffset) -> OffsetDateTime {
-        self.0.to_offset(offset)
+        self.0.checked_to_offset(offset).unwrap_or(self.0)
     }
 
     pub fn to_local(self) -> OffsetDateTime {
-        self.0.to_offset(local_offset())
+        self.at_offset(local_offset_at(self.0))
     }
 
     /// The calendar day it falls on where the writer is, or in UTC when the
@@ -144,9 +137,8 @@ impl Timestamp {
 
     /// The writer's calendar day now, and the Unix second it ends at.
     pub fn local_day() -> (Day, i64) {
-        let off = local_offset();
-        let day = OffsetDateTime::now_utc().to_offset(off).date();
-        let ends = day.next_day().map_or(i64::MAX, |d| d.midnight().assume_offset(off).unix_timestamp());
+        let day = Self::now().local_date();
+        let ends = day.next_day().map_or(i64::MAX, |d| local_hour_start(d, 0));
         (day, ends)
     }
 
@@ -183,17 +175,37 @@ fn datetime_to_toml(s: String) -> toml_edit::Item {
     }
 }
 
-pub fn local_offset() -> time::UtcOffset {
-    time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)
+pub(crate) fn local_offset_at(t: OffsetDateTime) -> time::UtcOffset {
+    time::UtcOffset::local_offset_at(t).unwrap_or(time::UtcOffset::UTC)
+}
+
+pub(crate) fn local_hour_start(day: Day, hour: u8) -> i64 {
+    let wall = day.midnight() + time::Duration::hours(i64::from(hour));
+    let before = local_offset_at(wall.assume_utc().saturating_sub(time::Duration::DAY));
+    let mut end = wall.assume_offset(before);
+    let after = local_offset_at(end);
+    if after == before {
+        return end.unix_timestamp();
+    }
+    let mut start = wall.assume_offset(after);
+    if local_offset_at(start) == after {
+        return start.unix_timestamp();
+    }
+    while end.unix_timestamp() - start.unix_timestamp() > 1 {
+        let mid = start + (end - start) / 2;
+        if local_offset_at(mid) == before {
+            start = mid;
+        } else {
+            end = mid;
+        }
+    }
+    end.unix_timestamp()
 }
 
 impl fmt::Display for Timestamp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let utc = self.0.to_offset(time::UtcOffset::UTC);
-        match utc.format(&Rfc3339) {
-            Ok(s) => f.write_str(&s),
-            Err(_) => Err(fmt::Error),
-        }
+        let utc = self.at_offset(time::UtcOffset::UTC);
+        f.write_str(&utc.format(&Rfc3339).map_err(|_| fmt::Error)?)
     }
 }
 
@@ -258,7 +270,32 @@ mod tests {
         assert_eq!((read, read.with_offset()), (t, t.with_offset()));
         assert_eq!(Timestamp::parse("2026-12-20T12:21:08Z").unwrap().with_offset(), "2026-12-20T12:21:08Z");
         let here = Timestamp::here();
-        assert_eq!((here.datetime().offset(), here.datetime().nanosecond()), (local_offset(), 0));
+        assert_eq!((here.datetime().offset(), here.datetime().nanosecond()), (local_offset_at(here.datetime()), 0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_times_follow_the_offset_at_each_instant() {
+        // Do not change TZ under the other test threads.
+        const ZONE: &str = "EST5EDT,M3.2.0/2,M11.1.0/2";
+        if std::env::var("TZ").as_deref() != Ok(ZONE) {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("TZ", ZONE)
+                .args(["--exact", "timestamp::tests::local_times_follow_the_offset_at_each_instant"])
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+            return;
+        }
+        let at = |s| Timestamp::parse(s).unwrap().to_local();
+        assert_eq!(at("2026-01-15T04:30:00Z").day(), 14);
+        assert_eq!(at("2026-07-15T04:30:00Z").day(), 15);
+        let spring = parse_day("2026-03-08").unwrap();
+        let fall = parse_day("2026-11-01").unwrap();
+        assert_eq!(local_hour_start(spring, 2), local_hour_start(spring, 3));
+        assert_eq!(local_hour_start(spring, 4) - local_hour_start(spring, 0), 3 * 3600);
+        assert_eq!(local_hour_start(fall, 1) - local_hour_start(fall, 0), 3600);
+        assert_eq!(local_hour_start(fall, 4) - local_hour_start(fall, 0), 5 * 3600);
     }
 
     #[test]
@@ -274,6 +311,10 @@ mod tests {
     fn day_toml_round_trip() {
         let day = Day::from_calendar_date(2027, time::Month::March, 31).unwrap();
         assert_eq!(format_day(day), "2027-03-31");
+        for year in [-12, 0, 1, 9999] {
+            let date = Day::from_calendar_date(year, Month::January, 5).unwrap();
+            assert_eq!(parse_day(&format_day(date)), Some(date));
+        }
         assert_eq!(parse_day("2027-03-31"), Some(day));
         assert_eq!(parse_day("2027-02-29"), None);
         assert_eq!(parse_day("2027/03/31"), None);

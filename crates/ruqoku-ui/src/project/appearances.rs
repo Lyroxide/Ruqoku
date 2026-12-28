@@ -1,4 +1,3 @@
-
 mod lines;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -9,11 +8,10 @@ use gpui_kit::{AppContext, Context, Task};
 use ruqoku_core::appearances::Cast;
 use ruqoku_core::band::Lines;
 use ruqoku_core::buffer::Delta;
-use ruqoku_core::doc::Document;
 use ruqoku_core::names::NameIndex;
-use ruqoku_core::project::{BodyFile, ItemId};
+use ruqoku_core::project::ItemId;
 
-use super::{ProjectModel, par_map};
+use super::{BodySource, ProjectModel, par_map};
 
 const QUIET: Duration = Duration::from_millis(400);
 
@@ -41,11 +39,6 @@ pub(super) struct Appearances {
 struct Found {
     stamp: u64,
     cast: Arc<Cast>,
-}
-
-enum Source {
-    Open(Document),
-    File(BodyFile),
 }
 
 impl ProjectModel {
@@ -167,11 +160,7 @@ impl ProjectModel {
         {
             return order.clone();
         }
-        let p = &self.project;
-        let m = p.manifest();
-        let roots = std::iter::once(m.manuscript.clone())
-            .chain(p.roots().into_iter().filter(|r| *r != m.manuscript && *r != m.trash));
-        let order: Arc<[ItemId]> = roots.flat_map(|r| p.subtree(&r)).filter(|id| p.is_document(id)).collect();
+        let order: Arc<[ItemId]> = self.project.documents_in_order().collect();
         self.doc_order = Some((rev, order.clone()));
         order
     }
@@ -208,24 +197,18 @@ impl ProjectModel {
                 let stamp = names.stamp();
                 let found = cx
                     .background_spawn(async move {
-                        par_map(jobs, |(id, edit, source): (ItemId, u64, Source)| {
-                            let doc = match source {
-                                Source::Open(doc) => Ok(doc),
-                                Source::File(file) => file.read().map(|b| b.doc),
-                            };
-                            let cast = doc.map(|d| Cast::find(&names, &id, &d)).unwrap_or_default();
+                        par_map(jobs, |(id, edit, source)| {
+                            let cast = source.read().map(|d| Cast::find(&names, &id, &d)).unwrap_or_default();
                             (id, edit, cast)
                         })
                     })
                     .await;
-                if this.update(cx, |m, cx| m.take_casts(stamp, found, cx)).is_err() {
-                    break;
-                }
+                let _ = this.update(cx, |m, cx| m.take_casts(stamp, found, cx));
             }
         }));
     }
 
-    fn next_batch(&mut self, cx: &mut Context<Self>) -> Option<(Arc<NameIndex>, Vec<(ItemId, u64, Source)>)> {
+    fn next_batch(&mut self, cx: &mut Context<Self>) -> Option<(Arc<NameIndex>, Vec<(ItemId, u64, BodySource)>)> {
         let mut jobs = Vec::new();
         while jobs.len() < BATCH {
             let Some(id) = self.appearances.queue.pop_front() else { break };
@@ -234,10 +217,7 @@ impl ProjectModel {
                 continue;
             }
             let edit = self.appearances.edits.get(&id).copied().unwrap_or(0);
-            let source = match self.docs.get(&id) {
-                Some(m) => Source::Open(m.read(cx).doc().clone()),
-                None => Source::File(self.project.body_file(&id)),
-            };
+            let source = self.text_now(&id, cx);
             jobs.push((id, edit, source));
         }
         if jobs.is_empty() {
@@ -284,12 +264,7 @@ impl ProjectModel {
 }
 
 fn same_page_set(a: &Cast, b: &Cast) -> bool {
-    let mut ap: Vec<&ItemId> = a.pages().map(|(id, _)| id).collect();
-    let mut bp: Vec<&ItemId> = b.pages().map(|(id, _)| id).collect();
-    if ap.len() != bp.len() {
-        return false;
-    }
-    ap.sort_unstable();
-    bp.sort_unstable();
+    let ap: HashSet<_> = a.pages().map(|(id, _)| id).collect();
+    let bp: HashSet<_> = b.pages().map(|(id, _)| id).collect();
     ap == bp
 }

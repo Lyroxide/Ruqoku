@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use ammonia::{Builder, UrlRelative};
+use ammonia::Builder;
 
 use super::WebUrl;
 use crate::project::AssetName;
@@ -23,6 +23,7 @@ const DROPPED_WITH_CONTENT: &[&str] = &[
 
 #[rustfmt::skip]
 const ALLOWED: &[&str] = &[
+    "address", "center", "details", "summary", "fieldset", "legend", "hgroup",
     "a", "abbr", "article", "b", "bdi", "blockquote", "br", "caption", "cite", "code", "col", "colgroup", "dd",
     "del", "dfn", "div", "dl", "dt", "em", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "header",
     "hr", "i", "img", "ins", "kbd", "li", "main", "mark", "ol", "p", "pre", "q", "rb", "rp", "rt", "ruby", "s",
@@ -50,9 +51,7 @@ static BUILDER: LazyLock<Builder<'static>> = LazyLock::new(|| {
         .tag_attributes(attrs)
         .generic_attributes(["lang"].into_iter().collect())
         .url_schemes(["http", "https"].into_iter().collect())
-        .url_relative(UrlRelative::PassThrough)
         .link_rel(None)
-        .strip_comments(true)
         .attribute_filter(|element, attribute, value| match (element, attribute) {
             ("a", "href") => WebUrl::parse(value).is_some().then_some(Cow::Borrowed(value)),
             ("img", "src") => local_asset(value).is_some().then_some(Cow::Borrowed(value)),

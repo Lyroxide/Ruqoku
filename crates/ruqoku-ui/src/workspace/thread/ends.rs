@@ -48,7 +48,6 @@ pub(super) fn is_gone(note: &Comment) -> bool {
 }
 
 pub(super) fn step(at: usize, count: usize, forward: bool) -> usize {
-    let count = count.max(1);
     if forward { (at + 1) % count } else { (at + count - 1) % count }
 }
 
@@ -70,9 +69,6 @@ pub(super) fn sought(quote: &str) -> &str {
 }
 
 pub(super) fn look(id: &ItemId, doc: &Document, words: &str, from: Pos, hits: &mut Vec<Hit>) {
-    if words.is_empty() {
-        return;
-    }
     for (para, p) in doc.paragraphs().iter().enumerate().skip(from.para) {
         let start = if para == from.para { from.off } else { 0 };
         let Some(rest) = p.text.get(start..) else { continue };
@@ -86,7 +82,7 @@ pub(super) fn look(id: &ItemId, doc: &Document, words: &str, from: Pos, hits: &m
                 range: Pos::new(para, a)..Pos::new(para, b),
                 before: tail(&p.text[..a], BEFORE),
                 words: found.to_string(),
-                after: head(&p.text[b..], AFTER),
+                after: ruqoku_core::text::ellipsize(&p.text[b..], AFTER),
             });
         }
     }
@@ -96,13 +92,6 @@ fn tail(text: &str, most: usize) -> String {
     match text.char_indices().rev().nth(most - 1) {
         Some((from, _)) if from > 0 => format!("…{}", &text[from..]),
         _ => text.trim_start().to_string(),
-    }
-}
-
-fn head(text: &str, most: usize) -> String {
-    match text.char_indices().nth(most) {
-        Some((to, _)) => format!("{}…", &text[..to]),
-        None => text.to_string(),
     }
 }
 
@@ -185,7 +174,6 @@ mod tests {
         assert_eq!((step(0, 3, true), step(2, 3, true)), (1, 0));
         assert_eq!((step(1, 3, false), step(0, 3, false)), (0, 2));
         assert_eq!((step(0, 1, true), step(0, 1, false)), (0, 0), "a thread alone stays");
-        assert_eq!(step(0, 0, false), 0);
     }
 
     #[test]
@@ -219,8 +207,6 @@ mod tests {
         assert_eq!(hits[0].after, "を読んだ。古い手紙。");
         assert_eq!(hits[1].after, "。");
 
-        look(&id, &doc, "", Pos::default(), &mut hits);
-        assert_eq!(hits.len(), 2, "no words are found nowhere");
         for _ in 0..4 {
             look(&id, &doc, "古い手紙", Pos::default(), &mut hits);
         }

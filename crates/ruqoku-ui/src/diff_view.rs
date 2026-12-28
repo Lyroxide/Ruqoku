@@ -1,6 +1,6 @@
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, Role, Stateful, Styled, Subscription, Window, canvas, div, prelude::*, px,
+    ParentElement, Pixels, Render, Role, Stateful, Styled, Subscription, Window, div, prelude::*, px,
 };
 
 use std::cell::Cell;
@@ -65,7 +65,6 @@ pub struct DiffView {
     inline: Entity<EditorView>,
     older: Entity<EditorView>,
     newer: Entity<EditorView>,
-    numbered: NumberedTexts,
     side: Side,
     current: Option<usize>,
     width: Rc<Cell<Option<Pixels>>>,
@@ -106,7 +105,6 @@ impl DiffView {
             subs.push(cx.on_focus(&focus, window, move |this: &mut Self, _, _| this.side = side));
         }
         let mut view = DiffView {
-            numbered: NumberedTexts::of(&comparison),
             comparison,
             labels: Box::new(labels),
             presentation,
@@ -206,7 +204,9 @@ impl DiffView {
             return;
         }
         let sel = editor.read(cx).selection();
-        let k = if forward {
+        let k = if let Some(k) = self.current.filter(|&k| sel.is_empty() && text.anchors[k] == sel.head.pos) {
+            if forward { (k + 1) % n } else { (k + n - 1) % n }
+        } else if forward {
             let i = text.anchors.partition_point(|a| *a <= sel.end().pos);
             if i < n { i } else { 0 }
         } else {
@@ -238,7 +238,6 @@ impl DiffView {
             Some(k) => nearest_change(&comparison.old().anchors, self.comparison.old().anchors[k]),
             None => (comparison.changes() > 0).then_some(0),
         };
-        self.numbered = NumberedTexts::of(&comparison);
         (self.comparison, self.current) = (comparison, current);
         for (editor, text) in self.texts() {
             replace_text_keeping_scroll(editor, text, cx);
@@ -325,7 +324,7 @@ fn nearest_change(anchors: &[Pos], at: Pos) -> Option<usize> {
 
 fn reusing_unchanged_paragraphs(shown: &Document, next: &Document) -> Document {
     let (was, now) = (shown.paragraphs(), next.paragraphs());
-    let same = |(a, b): &(&Arc<_>, &Arc<_>)| Arc::ptr_eq(a, b) || a == b;
+    let same = |(a, b): &(&Arc<_>, &Arc<_>)| a == b;
     let head = was.iter().zip(now).take_while(same).count();
     let tail = was[head..].iter().rev().zip(now[head..].iter().rev()).take_while(same).count();
     let mut paras = was[..head].to_vec();
@@ -353,32 +352,16 @@ fn stacked(width: Option<Pixels>) -> bool {
     width.is_some_and(|w| w < px(2.0 * VERSION))
 }
 
-struct NumberedTexts {
-    inline: Arc<Marked>,
-    older: Arc<Marked>,
-    newer: Arc<Marked>,
-}
-
-impl NumberedTexts {
-    fn of(comparison: &Comparison) -> Self {
-        NumberedTexts {
-            inline: Arc::new(comparison.inline().clone()),
-            older: Arc::new(comparison.old().clone()),
-            newer: Arc::new(comparison.new().clone()),
-        }
-    }
-}
-
 struct Version<'a> {
     id: &'static str,
     editor: &'a Entity<EditorView>,
-    text: &'a Arc<Marked>,
+    text: fn(&Comparison) -> &Marked,
     name: String,
     detail: String,
 }
 
 impl Version<'_> {
-    fn render(self, current: Option<usize>, c: &Chrome, cx: &App) -> Stateful<Div> {
+    fn render(self, view: &DiffView, c: &Chrome, cx: &App) -> Stateful<Div> {
         let heading = div()
             .flex_none()
             .pt(px(12.0))
@@ -390,7 +373,7 @@ impl Version<'_> {
             .flex_1()
             .min_h_0()
             .child(self.editor.clone())
-            .child(numbers::laid_over(self.editor, self.text, current, c, cx));
+            .child(numbers::laid_over(self.editor, view.comparison.clone(), self.text, view.current, c, cx));
         div()
             .id(self.id)
             .debug_selector(|| self.id.into())
@@ -412,29 +395,28 @@ impl DiffView {
     fn render_texts(&self, cx: &App) -> Div {
         let (lang, c) = (cx.lang(), chrome(cx));
         let Labels { older, newer, by_age } = (self.labels)(lang);
-        let NumberedTexts { inline: inline_text, older: older_text, newer: newer_text } = &self.numbered;
         let body = div().flex_1().min_h_0().flex();
         if self.presentation == ComparePresentation::Inline {
             let both = Version {
                 id: "compare-inline-text",
                 editor: &self.inline,
-                text: inline_text,
+                text: Comparison::inline,
                 name: lang.t_args("compare.between", &[("older", &older), ("newer", &newer)]),
                 detail: self.total(lang),
             };
-            return body.child(both.render(self.current, &c, cx));
+            return body.child(both.render(self, &c, cx));
         }
         let older = Version {
             id: "compare-older",
             editor: &self.older,
-            text: older_text,
+            text: Comparison::old,
             name: older,
             detail: lang.t(if by_age { "compare.older_detail" } else { "compare.removed_detail" }),
         };
         let newer = Version {
             id: "compare-newer",
             editor: &self.newer,
-            text: newer_text,
+            text: Comparison::new,
             name: newer,
             detail: lang.t(if by_age { "compare.newer_detail" } else { "compare.added_detail" }),
         };
@@ -446,27 +428,17 @@ impl DiffView {
         })
         .gap_px()
         .bg(c.border)
-        .child(older.render(self.current, &c, cx))
-        .child(newer.render(self.current, &c, cx))
+        .child(older.render(self, &c, cx))
+        .child(newer.render(self, &c, cx))
     }
 }
 
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (width, weak) = (self.width.clone(), cx.weak_entity());
-        let probe = canvas(
-            move |bounds, window, _| {
-                let was = stacked(width.replace(Some(bounds.size.width)));
-                if was != stacked(width.get()) {
-                    window.on_next_frame(move |_, cx| {
-                        let _ = weak.update(cx, |_, cx| cx.notify());
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
+        let width = self.width.clone();
+        let probe = crate::widgets::measure(cx.entity_id(), move |bounds, _| {
+            stacked(width.replace(Some(bounds.size.width))) != stacked(width.get())
+        });
         div()
             .key_context(COMPARE)
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step(true, cx)))

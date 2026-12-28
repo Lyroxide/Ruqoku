@@ -6,23 +6,19 @@ impl Ed {
     fn boxes(&self, cx: &mut TestAppContext, mode: WritingMode, bytes: std::ops::Range<usize>) -> Vec<LineBox> {
         let range = Pos::new(0, bytes.start)..Pos::new(0, bytes.end);
         let boxes = self.view.update(cx, |v, cx| v.boxes_in_view(0, &range, cx));
-        boxes.into_iter().map(|b| line_box(mode, b)).collect()
+        boxes.into_iter().map(|b| LineBox::new(mode, b)).collect()
     }
 
     fn cell(&self, cx: &mut TestAppContext, mode: WritingMode, off: usize) -> Option<(LineBox, Vec<LineBox>)> {
         let at = DocPos::new(0, Pos::new(0, off));
         let (cell, beside) = self.view.update(cx, |v, cx| v.cell_in_view(at, cx))?;
-        Some((line_box(mode, cell), beside.into_iter().map(|b| line_box(mode, b)).collect()))
+        Some((LineBox::new(mode, cell), beside.into_iter().map(|b| LineBox::new(mode, b)).collect()))
     }
 
     fn line_length(&self, cx: &mut TestAppContext, mode: WritingMode) -> usize {
-        let (text, caret) = (line_box(mode, self.page(cx).text), line_box(mode, self.caret_rect(cx)));
+        let (text, caret) = (LineBox::new(mode, self.page(cx).text), LineBox::new(mode, self.caret_rect(cx)));
         ((text.i1 - text.i0) / (caret.i1 - caret.i0)).round() as usize
     }
-}
-
-fn line_box(mode: WritingMode, b: Bounds<Pixels>) -> LineBox {
-    LineBox::new(mode, (b.left().as_f32(), b.top().as_f32(), b.right().as_f32(), b.bottom().as_f32()))
 }
 
 #[gpui::test]
@@ -59,12 +55,12 @@ fn of_a_long_paragraph_only_the_lines_in_view_have_boxes(cx: &mut TestAppContext
         assert_eq!(ed.cell(cx, mode, end - 3), None, "{mode:?}: its end is not in view");
         ed.select(cx, (0, 0, end - 3), (0, 0, end - 3));
         let (cell, _) = ed.cell(cx, mode, end - 3).expect("the last character");
-        let caret = line_box(mode, ed.caret_rect(cx));
+        let caret = LineBox::new(mode, ed.caret_rect(cx));
         assert!(near(cell.i0, caret.i0) && near(cell.b0, caret.b0), "{mode:?}: {cell:?} is where {caret:?} is");
         assert_eq!(ed.cell(cx, mode, 0), None, "{mode:?}: and its start no longer is");
 
         let page = ed.page(cx);
-        let (text, boxes) = (line_box(mode, page.text), ed.boxes(cx, mode, 0..end));
+        let (text, boxes) = (LineBox::new(mode, page.text), ed.boxes(cx, mode, 0..end));
         let most = (text.b1 - text.b0) / page.pitch;
         assert!(boxes.len() > 5 && boxes.len() as f32 <= most + 0.1, "{mode:?}: {} boxes on {most} lines", boxes.len());
         assert!(boxes.windows(2).all(|w| near(w[1].b0 - w[0].b0, page.pitch)), "{mode:?}: one for each: {boxes:?}");

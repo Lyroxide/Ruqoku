@@ -4,9 +4,6 @@
 //! Matching folds case, full-width and half-width forms, and hiragana and
 //! katakana. The score favours consecutive characters and matches at
 //! the start of words, so the most likely candidate comes first.
-//!
-//! [`contains`] is the plainer test of the side panel's filter: the query
-//! as one run of characters, folded the same way.
 
 use crate::search::{fold_kana, fold_width, voiced};
 
@@ -52,12 +49,6 @@ pub struct Match {
     pub positions: Vec<usize>,
 }
 
-/// Matches `query` against `candidate`. An empty query matches everything
-/// with score 0. Spaces in the query are ignored.
-pub fn score(query: &str, candidate: &str) -> Option<Match> {
-    score_folded(&fold_query(query), candidate, &mut Scratch::default())
-}
-
 fn fold_query(query: &str) -> Vec<char> {
     folded(query.chars().filter(|c| !c.is_whitespace())).map(|(c, _)| c).collect()
 }
@@ -70,9 +61,6 @@ struct Scratch {
 }
 
 fn score_folded(q: &[char], candidate: &str, scratch: &mut Scratch) -> Option<Match> {
-    if q.is_empty() {
-        return Some(Match { score: 0, positions: Vec::new() });
-    }
     let Scratch { chars: cand, folded: letters, hits } = scratch;
     cand.clear();
     cand.extend(candidate.chars());
@@ -123,6 +111,7 @@ fn score_folded(q: &[char], candidate: &str, scratch: &mut Scratch) -> Option<Ma
 }
 
 /// The indices of the candidates that match, best first; ties keep their order.
+/// Spaces in the query are ignored. An empty query keeps every candidate.
 pub fn rank<T>(query: &str, items: &[T], text: impl Fn(&T) -> &str) -> Vec<(usize, Match)> {
     let q = fold_query(query);
     if q.is_empty() {
@@ -136,7 +125,7 @@ pub fn rank<T>(query: &str, items: &[T], text: impl Fn(&T) -> &str) -> Vec<(usiz
 }
 
 /// Whether `candidate` holds `query` as one run of characters, folding as
-/// [`score`] does. Spaces at either end of the query are ignored; an empty
+/// [`rank`] does. Spaces at either end of the query are ignored; an empty
 /// query is in everything.
 pub fn contains(query: &str, candidate: &str) -> bool {
     let q = fold_str(query.trim());
@@ -161,6 +150,7 @@ mod tests {
 
     #[test]
     fn subsequences_with_folding() {
+        let score = |q: &str, c: &str| rank(q, &[c], |s| s).pop().map(|(_, m)| m);
         assert!(score("tsp", "Take snapshot").is_some());
         assert!(score("ｔｓ", "Take snapshot").is_some());
         assert!(score("ねこ", "ネコの章").is_some());

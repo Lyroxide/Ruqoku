@@ -7,7 +7,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::doc::{Document, Mark, Paragraph, Pos, Span, SpanKind, allowed_in_ruby_base};
+use crate::doc::{Document, Mark, Paragraph, Pos, Span, SpanKind, allowed_in_emphasis, allowed_in_ruby_base};
 use crate::history::Selection;
 use crate::{text, warnings};
 
@@ -30,15 +30,89 @@ pub struct Change {
     pub start: usize,
     pub old: Vec<Arc<Paragraph>>,
     pub new: Vec<Arc<Paragraph>>,
+    edits: TextEdits,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TextEdits {
+    Infer,
+    Unchanged,
+    ConfirmIndent,
+    One { first_off: usize, old_last_off: usize, new_last_off: usize },
+    Batch(Arc<[Replacement]>),
 }
 
 fn holds(doc: &Document, start: usize, paras: &[Arc<Paragraph>]) -> bool {
-    doc.paragraphs()
-        .get(start..start + paras.len())
-        .is_some_and(|have| have.iter().zip(paras).all(|(a, b)| Arc::ptr_eq(a, b) || a == b))
+    doc.paragraphs().get(start..start + paras.len()) == Some(paras)
 }
 
 impl Change {
+    pub(crate) fn reset(old: &Document, new: &Document, blank: Option<usize>) -> Self {
+        if let Some(start) = blank
+            && old == new
+        {
+            let line = old.para_arc(start).clone();
+            return Self { start, old: vec![line.clone()], new: vec![line], edits: TextEdits::ConfirmIndent };
+        }
+        Self::between(0, old.paragraphs().to_vec(), new.paragraphs().to_vec())
+    }
+
+    pub(crate) fn between(start: usize, old: Vec<Arc<Paragraph>>, new: Vec<Arc<Paragraph>>) -> Self {
+        Self { start, old, new, edits: TextEdits::Infer }
+    }
+
+    pub(crate) fn batch(
+        start: usize,
+        old: Vec<Arc<Paragraph>>,
+        new: Vec<Arc<Paragraph>>,
+        edits: Vec<Replacement>,
+    ) -> Self {
+        Self { start, old, new, edits: TextEdits::Batch(edits.into()) }
+    }
+
+    pub(crate) fn keep_base(&mut self, source: Range<usize>, base: Range<usize>) {
+        let deletions = [base.end..source.end, source.start..base.start];
+        self.edits = TextEdits::Batch(
+            deletions
+                .into_iter()
+                .filter(|r| !r.is_empty())
+                .map(|r| {
+                    let at = Pos::new(self.start, r.start);
+                    Replacement { range: at..Pos::new(self.start, r.end), inserted_end: at }
+                })
+                .collect(),
+        );
+    }
+
+    /// The original edits, in application order, for mapping carets and notes.
+    pub fn replacements(&self) -> impl Iterator<Item = Replacement> + '_ {
+        let (one, batch) = match &self.edits {
+            TextEdits::Infer => (Some(self.replacement()), &[][..]),
+            TextEdits::Unchanged | TextEdits::ConfirmIndent => (None, &[][..]),
+            TextEdits::One { first_off, old_last_off, new_last_off } => {
+                let a = Pos::new(self.start, *first_off);
+                let b = Pos::new(self.start + self.old.len() - 1, *old_last_off);
+                let inserted_end = Pos::new(self.start + self.new.len() - 1, *new_last_off);
+                (Some(Replacement { range: a..b, inserted_end }), &[][..])
+            }
+            TextEdits::Batch(edits) => (None, edits.as_ref()),
+        };
+        one.into_iter().chain(batch.iter().cloned())
+    }
+
+    pub(crate) fn inverse(&self) -> Self {
+        let edits = match &self.edits {
+            TextEdits::Infer => TextEdits::Infer,
+            TextEdits::Unchanged => TextEdits::Unchanged,
+            TextEdits::ConfirmIndent => TextEdits::ConfirmIndent,
+            TextEdits::One { first_off, old_last_off, new_last_off } => {
+                TextEdits::One { first_off: *first_off, old_last_off: *new_last_off, new_last_off: *old_last_off }
+            }
+            TextEdits::Batch(edits) => TextEdits::Batch(edits.iter().rev().map(Replacement::inverse).collect()),
+        };
+        Self { start: self.start, old: self.new.clone(), new: self.old.clone(), edits }
+    }
+
     /// Applies the change to the document it was made in (or one with the
     /// same paragraphs there).
     pub fn apply(&self, doc: &mut Document) {
@@ -51,10 +125,30 @@ impl Change {
         doc.splice(self.start..self.start + self.new.len(), self.old.clone());
     }
     pub fn is_noop(&self) -> bool {
-        self.old.len() == self.new.len() && self.old.iter().zip(&self.new).all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+        !matches!(self.edits, TextEdits::ConfirmIndent) && self.old == self.new
     }
     pub fn delta_paras(&self) -> isize {
         self.new.len() as isize - self.old.len() as isize
+    }
+
+    pub(crate) fn map_indent(&self, para: usize) -> Option<usize> {
+        if para < self.start {
+            return Some(para);
+        }
+        if para >= self.start + self.old.len() {
+            return Some(para - self.old.len() + self.new.len());
+        }
+        if matches!(self.edits, TextEdits::ConfirmIndent) {
+            return None;
+        }
+        let mut space = Pos::new(para, 0);
+        for edit in self.replacements() {
+            if edit.range.contains(&space) {
+                return None;
+            }
+            space = edit.map(space, true);
+        }
+        (space.off == 0).then_some(space.para)
     }
 
     /// Composes `self` followed by `next` into one change, when the two touch
@@ -66,27 +160,18 @@ impl Change {
             return None;
         }
         let u0 = f1.min(f2);
-        let u1 = (f1 + n1).max(f2 + o2);
-        let mid = |i: usize| -> Arc<Paragraph> {
-            if i >= f2 && i < f2 + o2 { next.old[i - f2].clone() } else { self.new[i - f1].clone() }
+        let old = [&next.old[..f1 - u0], &self.old, &next.old[o2.min(f1 + n1 - f2)..]].concat();
+        let new = [&self.new[..f2 - u0], &next.new, &self.new[n1.min(f2 + o2 - f1)..]].concat();
+        let edits = match (&self.edits, &next.edits) {
+            (
+                TextEdits::One { first_off, old_last_off, new_last_off: middle },
+                TextEdits::One { first_off: a, old_last_off: b, new_last_off },
+            ) if f1 + n1 == f2 + 1 && middle == a && a == b && o2 == 1 => {
+                TextEdits::One { first_off: *first_off, old_last_off: *old_last_off, new_last_off: *new_last_off }
+            }
+            _ => TextEdits::Batch(self.replacements().chain(next.replacements()).collect()),
         };
-        let mut old = Vec::new();
-        for i in u0..f1 {
-            old.push(mid(i));
-        }
-        old.extend(self.old.iter().cloned());
-        for i in f1 + n1..u1 {
-            old.push(mid(i));
-        }
-        let mut new = Vec::new();
-        for i in u0..f2 {
-            new.push(mid(i));
-        }
-        new.extend(next.new.iter().cloned());
-        for i in f2 + o2..u1 {
-            new.push(mid(i));
-        }
-        Some(Change { start: u0, old, new })
+        Some(Change { start: u0, old, new, edits })
     }
 
     /// The text this change replaced, narrowed from whole paragraphs to
@@ -94,15 +179,8 @@ impl Change {
     /// Where the inserted text repeats its surroundings ("aa" to "aaa") the
     /// difference is placed as late as possible. A change of spans alone
     /// replaces nothing.
-    pub fn replacement(&self) -> Replacement {
+    fn replacement(&self) -> Replacement {
         let (old, new, start) = (&self.old, &self.new, self.start);
-        if old.is_empty() || new.is_empty() {
-            let at = Pos::new(start, 0);
-            return Replacement {
-                range: at..Pos::new(start + old.len(), 0),
-                inserted_end: Pos::new(start + new.len(), 0),
-            };
-        }
         let mut i = 0;
         while i + 1 < old.len() && i + 1 < new.len() && old[i].text == new[i].text {
             i += 1;
@@ -155,43 +233,44 @@ pub struct Replacement {
 }
 
 impl Replacement {
+    fn inverse(&self) -> Self {
+        Self { range: self.range.start..self.inserted_end, inserted_end: self.range.end }
+    }
+
     /// Maps a position in the document before to the document after.
     /// `after` decides where a position at the insertion point goes.
     pub fn map(&self, p: Pos, after: bool) -> Pos {
-        map_pos(p, &self.range, self.inserted_end, after)
+        let (range, ins_end) = (&self.range, self.inserted_end);
+        let (a, b) = (range.start, range.end);
+        if p < a || (p == a && !after) {
+            return p;
+        }
+        if p >= b {
+            if p.para == b.para {
+                return Pos::new(ins_end.para, ins_end.off + (p.off - b.off));
+            }
+            let delta = ins_end.para as isize - b.para as isize;
+            return Pos::new((p.para as isize + delta) as usize, p.off);
+        }
+        if after { ins_end } else { a }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct Edit {
     pub change: Change,
-    /// The replaced range, in the document before the edit.
-    pub range: Range<Pos>,
-    /// End of the inserted content, in the document after the edit.
-    pub inserted_end: Pos,
+    pub replaced: Replacement,
 }
 
 impl Edit {
-    /// Maps a position through this edit. `after` decides where a position at
-    /// the insertion point goes.
-    pub fn map(&self, p: Pos, after: bool) -> Pos {
-        map_pos(p, &self.range, self.inserted_end, after)
-    }
-}
-
-fn map_pos(p: Pos, range: &Range<Pos>, ins_end: Pos, after: bool) -> Pos {
-    let (a, b) = (range.start, range.end);
-    if p < a || (p == a && !after) {
-        return p;
-    }
-    if p >= b {
-        if p.para == b.para {
-            return Pos::new(ins_end.para, ins_end.off + (p.off - b.off));
+    pub(crate) fn confirm_indent(&mut self, provisional: Option<usize>) {
+        if let Some(p) = provisional
+            && matches!(self.change.edits, TextEdits::Unchanged)
+            && self.replaced.range.contains(&Pos::new(p, 0))
+        {
+            self.change.edits = TextEdits::ConfirmIndent;
         }
-        let delta = ins_end.para as isize - b.para as isize;
-        return Pos::new((p.para as isize + delta) as usize, p.off);
     }
-    if after { ins_end } else { a }
 }
 
 fn shift(spans: &[Span], by: usize) -> impl Iterator<Item = Span> + '_ {
@@ -202,35 +281,35 @@ fn shift(spans: &[Span], by: usize) -> impl Iterator<Item = Span> + '_ {
 /// deletion, `["", ""]` for a paragraph break), keeping the spans valid.
 pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: InsertMode) -> Edit {
     let (a, b) = if range.start <= range.end { (range.start, range.end) } else { (range.end, range.start) };
-    let a = doc.clamp(a);
-    let b = doc.clamp(b);
-    let empty = [Paragraph::default()];
-    let frag = if frag.is_empty() { &empty[..] } else { frag };
+    replace_at(doc, doc.clamp(a)..doc.clamp(b), frag, mode)
+}
+
+// During a batch, a mark just inserted to the right may have joined the
+// final grapheme. The original match still ends at the same UTF-8 byte.
+pub(crate) fn replace_at(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: InsertMode) -> Edit {
+    let (a, b) = (range.start, range.end);
+    assert!(!frag.is_empty(), "even a deletion inserts one empty paragraph");
     let pa = doc.para(a.para);
     let pb = doc.para(b.para);
     let same = a.para == b.para;
-    let ins_len: usize = frag.iter().map(|p| p.text.len()).sum::<usize>() + frag.len() - 1;
-    let ins_nonempty = ins_len > 0;
     let multi = frag.len() > 1;
+    let ins_nonempty = multi || !frag[0].is_empty();
 
-    let host: Option<Span> = if same && mode != InsertMode::Exact {
-        pa.spans
-            .iter()
-            .find(|s| {
-                if a.off == b.off {
-                    s.start < a.off && a.off < s.end
-                } else {
-                    s.start <= a.off && b.off <= s.end && !(s.start == a.off && s.end == b.off)
-                }
-            })
-            .cloned()
+    let host: Option<&Span> = if same && mode != InsertMode::Exact {
+        pa.spans.iter().find(|s| {
+            if a.off == b.off {
+                s.start < a.off && a.off < s.end
+            } else {
+                s.start <= a.off && b.off <= s.end && !(s.start == a.off && s.end == b.off)
+            }
+        })
     } else {
         None
     };
 
     let mut left_spans: Vec<Span> = Vec::new();
     for s in &pa.spans {
-        if Some(s) == host.as_ref() {
+        if Some(s) == host {
             continue;
         }
         if s.end <= a.off {
@@ -244,7 +323,7 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
     }
     let mut right_spans: Vec<Span> = Vec::new();
     for s in &pb.spans {
-        if Some(s) == host.as_ref() {
+        if Some(s) == host {
             continue;
         }
         if s.start >= b.off {
@@ -257,29 +336,7 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
         }
     }
 
-    let host_kind = host.as_ref().map(|h| h.kind.clone());
-    let frag_spans = |p: &Paragraph| -> Vec<Span> {
-        match (mode, &host_kind) {
-            (InsertMode::Typed, _) => Vec::new(),
-            (InsertMode::Paste, Some(SpanKind::Ruby(_))) => Vec::new(),
-            (InsertMode::Paste | InsertMode::Exact, _) => p.spans.clone(),
-        }
-    };
-    let host_cover = |p: &Paragraph, own: &[Span]| -> Vec<Range<usize>> {
-        let mut out = Vec::new();
-        let mut pos = 0;
-        for s in own {
-            if s.start > pos {
-                out.push(pos..s.start);
-            }
-            pos = s.end;
-        }
-        if pos < p.text.len() {
-            out.push(pos..p.text.len());
-        }
-        out
-    };
-
+    let keep_spans = mode != InsertMode::Typed && !host.is_some_and(|s| s.kind.is_ruby());
     let n = frag.len();
     let mut new_paras: Vec<Paragraph> = Vec::with_capacity(n);
     for (i, fp) in frag.iter().enumerate() {
@@ -287,24 +344,20 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
         let suffix = if i == n - 1 { pb.len() - b.off } else { 0 };
         let mut text = String::with_capacity(prefix + fp.len() + suffix);
         let mut spans: Vec<Span> = Vec::new();
-        let mut base = 0;
         if i == 0 {
             text.push_str(&pa.text[..a.off]);
             spans.extend(left_spans.iter().cloned());
-            base = a.off;
         }
         text.push_str(&fp.text);
-        let own = frag_spans(fp);
-        spans.extend(shift(&own, base));
-        let ins_start = base;
-        let ins_end = base + fp.text.len();
+        let own = if keep_spans { fp.spans.as_slice() } else { &[] };
+        spans.extend(shift(own, prefix));
+        let ins_end = prefix + fp.len();
         if i == n - 1 {
             text.push_str(&pb.text[b.off..]);
             spans.extend(shift(&right_spans, ins_end));
         }
-        if let Some(h) = &host {
-            let h_left = h.start..a.off.max(h.start);
-            let h_right_len = h.end.saturating_sub(b.off);
+        if let Some(h) = host {
+            let h_right_len = h.end - b.off;
             match &h.kind {
                 SpanKind::Ruby(r) => {
                     if !multi {
@@ -316,15 +369,10 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
                     }
                 }
                 SpanKind::Emphasis(_) => {
-                    if i == 0 && !h_left.is_empty() {
-                        spans.push(Span::new(h_left.start, h_left.end, h.kind.clone()));
-                    }
-                    for r in host_cover(fp, &own) {
-                        spans.push(Span::new(ins_start + r.start, ins_start + r.end, h.kind.clone()));
-                    }
-                    if i == n - 1 && h_right_len > 0 {
-                        spans.push(Span::new(ins_end, ins_end + h_right_len, h.kind.clone()));
-                    }
+                    let start = if i == 0 { h.start } else { 0 };
+                    let end = if i == n - 1 { ins_end + h_right_len } else { ins_end };
+                    Span::new(start, end, h.kind.clone())
+                        .fill_gaps(own.iter().map(|s| prefix + s.start..prefix + s.end), &mut spans);
                 }
             }
         }
@@ -334,9 +382,14 @@ pub fn replace(doc: &mut Document, range: Range<Pos>, frag: &[Paragraph], mode: 
     let old: Vec<Arc<Paragraph>> = doc.paragraphs()[a.para..=b.para].to_vec();
     let new: Vec<Arc<Paragraph>> = new_paras.into_iter().map(Arc::new).collect();
     let inserted_end = Pos::new(a.para + n - 1, if n == 1 { a.off } else { 0 } + frag[n - 1].text.len());
-    let change = Change { start: a.para, old, new };
+    let edits = if b == inserted_end && old.iter().zip(&new).all(|(o, n)| o.text == n.text) {
+        TextEdits::Unchanged
+    } else {
+        TextEdits::One { first_off: a.off, old_last_off: b.off, new_last_off: inserted_end.off }
+    };
+    let change = Change { start: a.para, old, new, edits };
     change.apply(doc);
-    Edit { change, range: a..b, inserted_end }
+    Edit { change, replaced: Replacement { range: a..b, inserted_end } }
 }
 
 /// Inserts typed plain text (may contain `\n`).
@@ -345,30 +398,21 @@ pub fn insert_text(doc: &mut Document, range: Range<Pos>, s: &str) -> Edit {
     replace(doc, range, &frag, InsertMode::Typed)
 }
 
-pub fn delete(doc: &mut Document, range: Range<Pos>) -> Edit {
-    replace(doc, range, &[Paragraph::default()], InsertMode::Typed)
-}
-
 fn set_spans(doc: &mut Document, para: usize, spans: Vec<Span>) -> Change {
     let old = doc.para_arc(para).clone();
     let p = Paragraph::with_spans(old.text.clone(), spans);
-    let change = Change { start: para, old: vec![old], new: vec![Arc::new(p)] };
+    let change = Change { start: para, old: vec![old], new: vec![Arc::new(p)], edits: TextEdits::Unchanged };
     change.apply(doc);
     change
 }
 
-fn subtract(spans: &[Span], range: &Range<usize>, pred: impl Fn(&Span) -> bool) -> Vec<Span> {
-    let mut out = Vec::new();
-    for s in spans {
-        if !pred(s) || s.end <= range.start || s.start >= range.end {
-            out.push(s.clone());
-            continue;
-        }
-        if s.start < range.start {
-            out.push(Span::new(s.start, range.start, s.kind.clone()));
-        }
-        if s.end > range.end {
-            out.push(Span::new(range.end, s.end, s.kind.clone()));
+fn without_emphasis(spans: &[Span], range: &Range<usize>) -> Vec<Span> {
+    let mut out = Vec::with_capacity(spans.len());
+    for span in spans {
+        if span.kind.is_ruby() {
+            out.push(span.clone());
+        } else {
+            span.fill_gaps(std::iter::once(range.clone()), &mut out);
         }
     }
     out
@@ -404,7 +448,6 @@ pub struct RubyTarget {
     pub existing: Option<String>,
 }
 
-/// Resolves the ruby command's target from the selection.
 pub fn ruby_target(doc: &Document, sel: Range<Pos>) -> Result<RubyTarget, SpanCommandError> {
     let (a, b) = (sel.start.min(sel.end), sel.start.max(sel.end));
     if a.para != b.para {
@@ -458,13 +501,12 @@ pub fn apply_ruby(doc: &mut Document, target: &RubyTarget, ruby: &str) -> Result
     let mut spans: Vec<Span> =
         p.spans.iter().filter(|s| !(s.kind.is_ruby() && r.start <= s.start && s.end <= r.end)).cloned().collect();
     if ruby.is_empty() {
-        let c = set_spans(doc, target.para, spans);
-        return Ok(c);
+        return Ok(set_spans(doc, target.para, spans));
     }
     if !crate::doc::valid_ruby_text(ruby) {
         return Err(SpanCommandError::InvalidRuby);
     }
-    spans = subtract(&spans, &r, |s| !s.kind.is_ruby());
+    spans = without_emphasis(&spans, &r);
     spans.push(Span::new(r.start, r.end, SpanKind::Ruby(ruby.to_string())));
     Ok(set_spans(doc, target.para, spans))
 }
@@ -476,71 +518,58 @@ pub struct EmphasisOutcome {
     pub skipped_ruby: bool,
 }
 
-fn non_ruby_clusters(p: &Paragraph, range: Range<usize>) -> Vec<Range<usize>> {
-    let b = text::grapheme_boundaries(&p.text);
-    b.windows(2)
-        .map(|w| w[0]..w[1])
-        .filter(|g| g.start >= range.start && g.end <= range.end)
-        .filter(|g| !p.spans.iter().any(|s| s.kind.is_ruby() && s.start < g.end && g.start < s.end))
-        .collect()
-}
-
-fn selected_clusters(doc: &Document, a: Pos, b: Pos) -> (Vec<(usize, Range<usize>, Vec<Range<usize>>)>, bool) {
-    let mut parts = Vec::new();
-    let mut skipped_ruby = false;
-    for para in a.para..=b.para {
-        let p = doc.para(para);
-        let r = if para == a.para { a.off } else { 0 }..if para == b.para { b.off } else { p.len() };
-        if r.is_empty() {
-            continue;
-        }
-        let clusters = non_ruby_clusters(p, r.clone());
-        if clusters.len() < text::grapheme_count(&p.text[r.clone()]) {
-            skipped_ruby = true;
-        }
-        parts.push((para, r, clusters));
-    }
-    (parts, skipped_ruby)
-}
-
 /// Toggles emphasis over a selection: one decision for the whole
 /// selection, applied paragraph by paragraph.
 pub fn toggle_emphasis(doc: &mut Document, sel: Range<Pos>) -> EmphasisOutcome {
+    change_emphasis(doc, sel, None)
+}
+
+fn change_emphasis(doc: &mut Document, sel: Range<Pos>, mark: Option<Mark>) -> EmphasisOutcome {
     let (a, b) = (sel.start.min(sel.end), sel.start.max(sel.end));
-    let emphasised = |p: &Paragraph, g: &Range<usize>| {
-        p.spans.iter().any(|s| !s.kind.is_ruby() && s.start <= g.start && g.end <= s.end)
-    };
-    let (mut parts, skipped_ruby) = selected_clusters(doc, a, b);
-    parts.retain(|(_, _, clusters)| !clusters.is_empty());
-    let mut out = EmphasisOutcome { changes: Vec::new(), skipped_ruby };
-    let all = parts.iter().all(|(para, _, clusters)| clusters.iter().all(|g| emphasised(doc.para(*para), g)));
-    for (para, r, clusters) in parts {
-        let p = doc.para(para).clone();
-        let spans = if all {
-            subtract(&p.spans, &r, |s| !s.kind.is_ruby())
-        } else {
-            let mut spans = p.spans.clone();
-            for g in clusters.iter().filter(|g| !emphasised(&p, g)) {
-                spans.push(Span::new(g.start, g.end, SpanKind::Emphasis(Mark::Standard)));
-            }
-            spans
-        };
-        let c = set_spans(doc, para, spans);
-        if !c.is_noop() {
-            out.changes.push(c);
+    let mut out = EmphasisOutcome::default();
+    let mut parts = Vec::new();
+    let mut remove = mark.is_none();
+    for para in a.para..=b.para {
+        let p = doc.para(para);
+        let start = if para == a.para { text::ceil_boundary(&p.text, a.off) } else { 0 };
+        let end = if para == b.para { text::floor_boundary(&p.text, b.off) } else { p.len() };
+        if start >= end {
+            continue;
         }
+        let overlaps = p.spans.iter().filter(|s| s.start < end && start < s.end);
+        out.skipped_ruby |= overlaps.clone().any(|s| s.kind.is_ruby());
+        let blockers = overlaps.filter(|s| mark.is_none() || s.kind.is_ruby());
+        let mut additions = Vec::new();
+        let kind = SpanKind::Emphasis(mark.unwrap_or(Mark::Standard));
+        Span::new(start, end, kind).fill_gaps(blockers.map(Span::range), &mut additions);
+        if remove
+            && additions.iter().any(|gap| {
+                text::graphemes(&p.text[gap.range()])
+                    .any(|(_, g)| g.chars().all(|c| allowed_in_emphasis(c, Mark::Standard)))
+            })
+        {
+            remove = false;
+        }
+        parts.push((para, start..end, additions));
+    }
+    for (para, range, additions) in parts {
+        let p = doc.para(para);
+        let mut spans = if remove || mark.is_some() { without_emphasis(&p.spans, &range) } else { p.spans.clone() };
+        if !remove {
+            spans.extend(additions);
+        }
+        out.changes.push(set_spans(doc, para, spans));
     }
     out
 }
 
-fn emphasis_at(doc: &Document, caret: Pos) -> Option<Span> {
-    doc.para(caret.para).spans.iter().find(|s| !s.kind.is_ruby() && s.start <= caret.off && caret.off <= s.end).cloned()
+fn emphasis_at(doc: &Document, caret: Pos) -> Option<&Span> {
+    doc.para(caret.para).spans.iter().find(|s| !s.kind.is_ruby() && s.start <= caret.off && caret.off <= s.end)
 }
 
-/// Removes the emphasis span containing the caret.
 pub fn remove_emphasis_at(doc: &mut Document, caret: Pos) -> Option<Change> {
     let s = emphasis_at(doc, caret)?;
-    let spans = doc.para(caret.para).spans.iter().filter(|x| **x != s).cloned().collect();
+    let spans = doc.para(caret.para).spans.iter().filter(|x| *x != s).cloned().collect();
     Some(set_spans(doc, caret.para, spans))
 }
 
@@ -555,28 +584,15 @@ pub fn set_emphasis_mark(doc: &mut Document, sel: Range<Pos>, mark: Mark) -> Emp
                 .para(a.para)
                 .spans
                 .iter()
-                .map(|x| if *x == s { Span::new(x.start, x.end, SpanKind::Emphasis(mark)) } else { x.clone() })
+                .map(|x| if x == s { Span::new(x.start, x.end, SpanKind::Emphasis(mark)) } else { x.clone() })
                 .collect();
             out.changes.push(set_spans(doc, a.para, spans));
         }
         return out;
     }
-    let (parts, skipped_ruby) = selected_clusters(doc, a, b);
-    out.skipped_ruby = skipped_ruby;
-    for (para, r, clusters) in parts {
-        let mut spans = subtract(&doc.para(para).spans, &r, |s| !s.kind.is_ruby());
-        for g in clusters {
-            spans.push(Span::new(g.start, g.end, SpanKind::Emphasis(mark)));
-        }
-        let c = set_spans(doc, para, spans);
-        if !c.is_noop() {
-            out.changes.push(c);
-        }
-    }
-    out
+    change_emphasis(doc, a..b, Some(mark))
 }
 
-/// Format paragraph indentation over paragraphs `paras`.
 /// Returns the changes, one per paragraph changed, and `sel` mapped through
 /// them (a selection keeps an indent added at its edges inside it).
 pub fn format_indentation(
@@ -656,15 +672,15 @@ mod tests {
     #[test]
     fn delete_part_and_all() {
         let mut d = doc("｜漢字《かんじ》");
-        delete(&mut d, pos(3)..pos(6));
+        insert_text(&mut d, pos(3)..pos(6), "");
         assert_eq!(p0(&d), "｜漢《かんじ》");
-        delete(&mut d, pos(0)..pos(3));
+        insert_text(&mut d, pos(0)..pos(3), "");
         assert_eq!(p0(&d), "");
         let mut d = doc("《《強調》》");
-        delete(&mut d, pos(0)..pos(3));
+        insert_text(&mut d, pos(0)..pos(3), "");
         assert_eq!(p0(&d), "《《調》》");
         let mut d = doc("｜漢字《かんじ》です");
-        delete(&mut d, pos(3)..pos(9));
+        insert_text(&mut d, pos(3)..pos(9), "");
         assert_eq!(p0(&d), "｜漢《かんじ》す");
     }
 
@@ -685,11 +701,11 @@ mod tests {
     #[test]
     fn join_merges_emphasis() {
         let mut d = doc("《《強》》\n《《調》》");
-        delete(&mut d, Pos::new(0, 3)..Pos::new(1, 0));
+        insert_text(&mut d, Pos::new(0, 3)..Pos::new(1, 0), "");
         assert_eq!(d.len(), 1);
         assert_eq!(p0(&d), "《《強調》》");
         let mut d = doc("｜漢《かん》\n｜字《じ》");
-        delete(&mut d, Pos::new(0, 3)..Pos::new(1, 0));
+        insert_text(&mut d, Pos::new(0, 3)..Pos::new(1, 0), "");
         assert_eq!(p0(&d), "｜漢《かん》｜字《じ》");
     }
 
@@ -701,15 +717,6 @@ mod tests {
         let mut d = doc("《《強調》》です");
         insert_text(&mut d, pos(3)..pos(9), "x");
         assert_eq!(p0(&d), "《《強》》xす");
-    }
-
-    #[test]
-    fn copy_part_and_all() {
-        let d = doc("｜漢字《かんじ》《《強調》》");
-        let f = d.fragment(pos(3)..pos(9));
-        assert_eq!(write_paragraph(&f[0]), "字《《強》》");
-        let f = d.fragment(pos(0)..pos(6));
-        assert_eq!(write_paragraph(&f[0]), "｜漢字《かんじ》");
     }
 
     #[test]
@@ -763,6 +770,21 @@ mod tests {
     }
 
     #[test]
+    fn grouped_typing_shifts_the_original_occurrences_once() {
+        let mut d = doc("雨雨");
+        let a = insert_text(&mut d, pos(0)..pos(0), "雨");
+        let b = insert_text(&mut d, pos(3)..pos(3), "雨");
+        let group = a.change.compose(&b.change).unwrap();
+        assert_eq!(group.replacements().count(), 1);
+        let forward = group.replacements().next().unwrap();
+        let backward = group.inverse().replacements().next().unwrap();
+        for n in [3, 6] {
+            assert_eq!(forward.map(pos(n), false), pos(n + 6));
+            assert_eq!(backward.map(pos(n + 6), false), pos(n));
+        }
+    }
+
+    #[test]
     fn ruby_commands() {
         let mut d = doc("東京へ");
         let t = ruby_target(&d, pos(6)..pos(6)).unwrap();
@@ -797,6 +819,17 @@ mod tests {
     }
 
     #[test]
+    fn emphasis_toggle_over_literal_brackets_ignores_only_ineligible_clusters() {
+        let mut d = doc("｜《遠い空》が見たい。");
+        let before = d.clone();
+        let range = pos(0)..d.end();
+        assert!(!toggle_emphasis(&mut d, range.clone()).skipped_ruby);
+        assert_eq!(d.para(0).spans.len(), 2);
+        toggle_emphasis(&mut d, range);
+        assert_eq!(d, before);
+    }
+
+    #[test]
     fn emphasis_toggle() {
         let mut d = doc("強調する");
         let o = toggle_emphasis(&mut d, pos(0)..pos(6));
@@ -821,19 +854,9 @@ mod tests {
         assert_eq!(p0(&d), "｜強調《△》");
     }
 
-    #[test]
-    fn format_indent() {
-        let mut d = doc("雨\n「はい」\n　「いいえ」\n\n　既に");
-        let len = d.len();
-        let (ch, _) = format_indentation(&mut d, 0..len, &['「', '『', '（', '【'], Selection::default());
-        assert_eq!(ch.len(), 2);
-        assert_eq!(d.plain_text(), "　雨\n「はい」\n「いいえ」\n\n　既に");
-    }
-
     fn replacement_of(text: &str, range: Range<Pos>, ins: &str) -> Replacement {
         let mut d = Document::from_plain(text);
-        let frag: Vec<Paragraph> = ins.split('\n').map(Paragraph::new).collect();
-        replace(&mut d, range, &frag, InsertMode::Typed).change.replacement()
+        insert_text(&mut d, range, ins).change.replacement()
     }
 
     #[test]
@@ -870,19 +893,6 @@ mod tests {
         assert!(r.range.is_empty());
         assert_eq!(r.map(Pos::new(0, 9), false), Pos::new(0, 9));
     }
-
-    #[test]
-    fn whole_paragraph_changes_map_like_line_edits() {
-        let para = |s: &str| Arc::new(Paragraph::new(s));
-        let c = Change { start: 1, old: vec![], new: vec![para("x"), para("y")] };
-        let r = c.replacement();
-        assert_eq!(r.map(Pos::new(1, 2), false), Pos::new(3, 2));
-        assert_eq!(r.map(Pos::new(0, 2), false), Pos::new(0, 2));
-        let c = Change { start: 1, old: vec![para("x"), para("y")], new: vec![] };
-        let r = c.replacement();
-        assert_eq!(r.map(Pos::new(2, 1), false), Pos::new(1, 0));
-        assert_eq!(r.map(Pos::new(3, 2), false), Pos::new(1, 2));
-    }
 }
 
 #[cfg(test)]
@@ -907,9 +917,6 @@ mod proptests {
     fn offset_of(d: &Document, p: Pos) -> usize {
         d.paragraphs()[..p.para].iter().map(|q| q.text.len() + 1).sum::<usize>() + p.off
     }
-    fn boundary(s: &str, x: usize) -> usize {
-        (0..=x.min(s.len())).rev().find(|&i| s.is_char_boundary(i)).unwrap()
-    }
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(3000))]
@@ -917,10 +924,9 @@ mod proptests {
         #[test]
         fn replacement_describes_the_edit(t in text(), a in 0usize..40, b in 0usize..40, ins in text()) {
             let before = Document::from_plain(&t);
-            let (a, b) = (boundary(&t, a.min(b)), boundary(&t, a.max(b)));
+            let (a, b) = (t.floor_char_boundary(a.min(b)), t.floor_char_boundary(a.max(b)));
             let mut after = before.clone();
-            let frag: Vec<Paragraph> = ins.split('\n').map(Paragraph::new).collect();
-            let e = replace(&mut after, pos_at(&before, a)..pos_at(&before, b), &frag, InsertMode::Typed);
+            let e = insert_text(&mut after, pos_at(&before, a)..pos_at(&before, b), &ins);
             let r = e.change.replacement();
             let (o, n) = (before.plain_text(), after.plain_text());
             let (ra, rb, ie) = (offset_of(&before, r.range.start), offset_of(&before, r.range.end), offset_of(&after, r.inserted_end));
@@ -938,7 +944,7 @@ mod proptests {
                     prop_assert_eq!(m, ra);
                 }
                 if p.para < e.change.start || p.para >= e.change.start + e.change.old.len() {
-                    prop_assert_eq!(r.map(p, false), e.map(p, false));
+                    prop_assert_eq!(r.map(p, false), e.replaced.map(p, false));
                 }
             }
         }

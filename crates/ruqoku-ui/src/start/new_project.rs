@@ -4,8 +4,8 @@ use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, IntoElement, ParentElement, PathPromptOptions, Role, SharedString,
-    Stateful, Styled, Subscription, Window, div, prelude::*, px,
+    Context, Div, Entity, ParentElement, PathPromptOptions, Role, SharedString, Stateful, Styled, Subscription, Window,
+    div, prelude::*, px,
 };
 
 use ruqoku_core::project::{CreateError, DocumentTarget, Project, ProjectBlueprint, Template, WritingMode, sample};
@@ -42,6 +42,13 @@ pub(super) struct NewForm {
     _subs: Vec<Subscription>,
 }
 
+impl NewForm {
+    pub(super) fn height(&self) -> f32 {
+        let extra = usize::from(!self.library.is_empty()) + usize::from(self.library_incomplete);
+        356.0 + (ROW + 8.0) * extra as f32
+    }
+}
+
 impl StartScreen {
     pub fn show_new_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.form.is_some() {
@@ -68,9 +75,17 @@ impl StartScreen {
         let custom = cx.new(|cx| InputState::new(window, cx));
         let mut subs = vec![widgets::placeholder(&title, "new.title_placeholder", window, cx)];
         subs.extend([&title, &custom].map(|field| {
-            cx.subscribe_in(field, window, |s: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+            cx.subscribe_in(field, window, |s: &mut Self, field, ev: &InputEvent, window, cx| match ev {
                 InputEvent::PressEnter { .. } => s.create(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    if let Some(f) = &mut s.form
+                        && let Some((key, _)) = &f.error
+                        && (*key == "sheet.episode_invalid") == (field.entity_id() == f.custom.entity_id())
+                    {
+                        f.error = None;
+                    }
+                    cx.notify();
+                }
                 _ => {}
             })
         }));
@@ -101,21 +116,14 @@ impl StartScreen {
 
     fn choose_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = Some(cx.t("new.choose").into());
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut v))) = rx.await
-                && let Some(p) = v.pop()
-            {
-                let _ = this.update(cx, |s: &mut StartScreen, cx| {
-                    if let Some(f) = &mut s.form {
-                        f.parent = p;
-                        f.error = None;
-                    }
-                    cx.notify();
-                });
+        let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt };
+        widgets::ask_path(options, window, cx, |s, parent, _, cx| {
+            if let Some(f) = &mut s.form {
+                f.parent = parent;
+                f.error = None;
+                cx.notify();
             }
-        })
-        .detach();
+        });
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -160,7 +168,7 @@ impl StartScreen {
     }
 }
 
-pub(super) fn form(f: &NewForm, room: &Room, j: &Jacket, cx: &mut Context<StartScreen>) -> AnyElement {
+pub(super) fn form(f: &NewForm, room: &Room, j: &Jacket, cx: &mut Context<StartScreen>) -> Stateful<Div> {
     let c = chrome(cx);
     let lang = cx.lang();
     let names = Some(NAME_WIDTH.of(lang));
@@ -227,7 +235,7 @@ pub(super) fn form(f: &NewForm, room: &Room, j: &Jacket, cx: &mut Context<StartS
         .gap_y(room.px(8.0))
         .children(target)
         .child(div().flex_none().ml_auto().flex().gap(room.px(12.0)).child(cancel).child(create));
-    let error = f.error.as_ref().filter(|(key, _)| blank || *key != "new.error_title").map(|(key, error)| {
+    let error = f.error.as_ref().map(|(key, error)| {
         let text = lang.t_args(key, &[("error", error)]);
         warning().mb(room.px(4.0)).child(widgets::readout("new-error", text, true))
     });
@@ -235,7 +243,7 @@ pub(super) fn form(f: &NewForm, room: &Room, j: &Jacket, cx: &mut Context<StartS
         .id("new-project")
         .debug_selector(|| "new-project".into())
         .role(Role::Dialog)
-        .aria_label(lang.t("start.new"))
+        .aria_label(lang.t("cmd.new_project"))
         .size_full()
         .px(room.px(room.margin()))
         .pt(room.px(room.obi_top()))
@@ -261,7 +269,6 @@ pub(super) fn form(f: &NewForm, room: &Room, j: &Jacket, cx: &mut Context<StartS
         )
         .children(error)
         .child(last)
-        .into_any_element()
 }
 
 fn gap_after_last_row() -> Div {
@@ -269,12 +276,8 @@ fn gap_after_last_row() -> Div {
 }
 
 fn row(name: String, wide: Option<f32>, room: &Room) -> Div {
-    let name = div()
-        .flex_none()
-        .text_size(room.type_size(15.0))
-        .line_height(room.px(24.0))
-        .whitespace_nowrap()
-        .child(name);
+    let name =
+        div().flex_none().text_size(room.type_size(15.0)).line_height(room.px(24.0)).whitespace_nowrap().child(name);
     let name = match wide {
         Some(wide) => name.min_w(room.px(wide)),
         None => name,
@@ -362,6 +365,7 @@ fn library_row(f: &NewForm, names: Option<f32>, room: &Room, cx: &mut Context<St
         about.child(f.library[i].description.clone())
     });
     row(lang.t("sheet.library"), names, room)
+        .debug_selector(|| "new-personal".into())
         .child(div().flex_none().w(room.px(220.0)).child(choice))
         .children(about)
 }
@@ -375,21 +379,23 @@ fn target_row(f: &NewForm, names: Option<f32>, room: &Room, c: &Chrome, cx: &mut
         (3000, "3,000".to_owned()),
         (CUSTOM, lang.t("sheet.custom")),
     ];
-    let choice =
-        segments("episode-target", name.clone(), targets, Some(f.preset), room, cx, |f, v, window, cx| {
-            f.preset = v;
-            if v == CUSTOM {
-                f.custom.update(cx, |s, cx| s.focus(window, cx));
-            }
-        });
-    row(lang.t("cover.episode"), names, room).min_w_0().flex_shrink_1().flex_wrap().child(choice).when(
-        f.preset == CUSTOM,
-        |d| {
+    let choice = segments("episode-target", name.clone(), targets, Some(f.preset), room, cx, |f, v, window, cx| {
+        f.preset = v;
+        if v == CUSTOM {
+            f.custom.update(cx, |s, cx| s.focus(window, cx));
+        }
+    });
+    row(lang.t("cover.episode"), names, room)
+        .debug_selector(|| "new-episode".into())
+        .min_w_0()
+        .flex_shrink_1()
+        .flex_wrap()
+        .child(choice)
+        .when(f.preset == CUSTOM, |d| {
             let input = widgets::input(&f.custom).aria_label(name).text_size(room.type_size(15.0));
             let input = field(input.line_height(room.px(20.0)), 32.0, room, c);
             d.child(input.debug_selector(|| "episode-custom".into()).flex_none().w(room.px(76.0)))
-        },
-    )
+        })
 }
 
 fn segments<T: Copy + PartialEq + 'static>(
@@ -434,7 +440,6 @@ fn segments<T: Copy + PartialEq + 'static>(
                 }
             }))
     });
-    let options: Vec<_> = options.collect();
     div()
         .id(id)
         .role(Role::RadioGroup)
@@ -456,12 +461,10 @@ mod tests {
     use std::time::Duration;
 
     use gpui_kit::{TestAppContext, VisualTestContext, WindowHandle, point, size};
+    use ruqoku_core::i18n::Lang;
     use ruqoku_core::project::{CaptureOptions, ItemKind, Place};
     use ruqoku_core::recent::{MAX_RECENT, RecentList};
     use ruqoku_core::settings::AppSettings;
-    use ruqoku_core::i18n::Lang;
-    use ruqoku_editor::{EditorConfig, keymap};
-    use ruqoku_text::FontRegistry;
 
     use super::*;
     use crate::menus;
@@ -469,10 +472,7 @@ mod tests {
 
     fn install(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            gpui_kit::init(cx);
-            let settings = AppSettings { language: Some(Lang::En), ..AppSettings::default() };
-            cx.set_global(EditorConfig::new(settings, FontRegistry::bundled().unwrap().into()));
-            keymap::install_defaults(cx);
+            crate::app::install_test_ui(cx, Some(Lang::En));
             cx.set_reduce_motion(true);
         });
     }
@@ -504,6 +504,7 @@ mod tests {
             view.simulate_click(point(x, bounds.center().y), Default::default());
             cx.run_until_parked();
             assert_eq!(cx.update(|cx| cx.lang()), lang);
+            assert_eq!(&*gpui_kit::component::locale(), lang.code(), "text field context menus");
         };
         choose(cx, Lang::Ja);
         let title = window
@@ -531,13 +532,38 @@ mod tests {
         choose(cx, Lang::Ja);
         queue.flush(Duration::from_secs(5)).unwrap();
         assert_eq!(AppSettings::load_from(&path).0.language, Some(Lang::Ja));
+
+        #[cfg(target_os = "linux")]
+        {
+            let screen = window
+                .update(cx, |s, w, cx| {
+                    s.show_new_form(w, cx);
+                    cx.entity()
+                })
+                .unwrap();
+            let mut view = VisualTestContext::from_window(window.into(), cx);
+            view.update(|w, cx| w.replace_root(cx, |w, cx| gpui_kit::base::Root::new(screen, w, cx)));
+            view.simulate_accessibility_activation();
+            view.update(|w, cx| w.draw(cx).clear(cx));
+            let at = view.debug_bounds("new-title").unwrap().center();
+            view.simulate_mouse_down(at, gpui_kit::MouseButton::Right, Default::default());
+            view.simulate_mouse_up(at, gpui_kit::MouseButton::Right, Default::default());
+            view.run_until_parked();
+            let menu = view.update(|w, cx| {
+                w.draw(cx).clear(cx);
+                w.debug_a11y_tree_json().unwrap()
+            });
+            for label in ["切り取り", "コピー", "貼り付け", "すべて選択"] {
+                assert!(menu.contains(label), "missing {label} from the text input menu");
+            }
+        }
     }
 
     #[gpui_kit::test]
     fn the_form_creates_episodes_and_independent_personal_projects(cx: &mut TestAppContext) {
         install(cx);
         let dir = tempfile::TempDir::new().unwrap();
-        let window = start(900., 800., cx);
+        let window = start(1280., 820., cx);
         let begun = Timestamp::parse("2026-12-20T21:21:08+09:00").unwrap();
         window
             .update(cx, |s, w, cx| {
@@ -550,7 +576,15 @@ mod tests {
                 s.create(w, cx);
                 let f = s.form.as_mut().unwrap();
                 assert_eq!(f.error.as_ref().unwrap().0, "sheet.episode_invalid");
-                f.custom.update(cx, |i, cx| i.set_value("２５００", w, cx));
+                f.custom.update(cx, |i, cx| {
+                    i.set_value("２５００", w, cx);
+                    cx.emit(InputEvent::Change);
+                });
+            })
+            .unwrap();
+        window
+            .update(cx, |s, w, cx| {
+                assert!(s.form.as_ref().unwrap().error.is_none());
                 s.create(w, cx);
                 assert!(s.form.is_none());
             })
@@ -568,9 +602,30 @@ mod tests {
                 s.show_new_form(w, cx);
                 let f = s.form.as_mut().unwrap();
                 f.parent = dir.path().into();
-                f.title.update(cx, |i, cx| i.set_value("Next", w, cx));
+                f.title.update(cx, |i, cx| i.set_value("First", w, cx));
                 f.library = vec![blueprint];
-                f.personal = Some(0);
+                s.create(w, cx);
+                let f = s.form.as_mut().unwrap();
+                assert_eq!(f.error.as_ref().unwrap().0, "new.error_exists");
+                f.title.update(cx, |i, cx| {
+                    i.set_value("Next", w, cx);
+                    cx.emit(InputEvent::Change);
+                });
+            })
+            .unwrap();
+        assert!(window.read_with(cx, |s, _| s.form.as_ref().unwrap().error.is_none()).unwrap());
+        cx.update_window(window.into(), |_, w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        let personal = view.debug_bounds("new-personal").unwrap();
+        let episode = view.debug_bounds("new-episode").unwrap();
+        assert!(personal.size.height >= px(ROW) && personal.bottom() <= episode.top(), "{personal:?} {episode:?}");
+        window
+            .update(cx, |s, w, cx| {
+                s.form.as_mut().unwrap().personal = Some(0);
                 s.create(w, cx);
                 assert!(s.form.is_none());
             })

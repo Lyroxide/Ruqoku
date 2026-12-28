@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use ruqoku_core::font::FamilyId;
 
-use super::face::{FontValidation, face_info_of, named_instances_of, validate_font_ref};
+use super::face::{FontValidation, face_info_of, validate_font_ref};
 use super::mmap::MappedFile;
 use super::system::is_font_extension;
 use super::{FaceSource, Family, FontClass, FontError, FontRegistry};
@@ -54,13 +54,16 @@ impl FaceSelection {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct ImportedManifest {
     /// The face indices imported from each collection file that was not
     /// imported whole. Read it through [`Self::selection`]: a file it does
     /// not list was imported whole, and a file listed with no faces is one
     /// a removal could not delete.
     files: BTreeMap<String, Vec<u32>>,
+    // A variable font can share one face index across several styles.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    preferred: Vec<String>,
 }
 
 impl ImportedManifest {
@@ -77,24 +80,32 @@ impl ImportedManifest {
         };
     }
 
-    fn load(dir: &Path) -> Self {
-        let path = dir.join(MANIFEST_FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(s) => toml::from_str(&s).unwrap_or_default(),
-            Err(_) => Self::default(),
+    fn load(dir: &Path) -> Result<Self, FontError> {
+        let text = match std::fs::read_to_string(dir.join(MANIFEST_FILE)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(_) => return Err(FontError::ImportManifest),
+        };
+        let manifest: Self = toml::from_str(&text).map_err(|_| FontError::ImportManifest)?;
+        if manifest.files.keys().any(|name| {
+            let path = Path::new(name);
+            path.file_name().and_then(|s| s.to_str()) != Some(name) || !is_font_extension(path)
+        }) {
+            return Err(FontError::ImportManifest);
         }
+        Ok(manifest)
     }
 
     fn save(&self, dir: &Path) -> Result<(), FontError> {
         let path = dir.join(MANIFEST_FILE);
-        if self.files.is_empty() {
+        if self.files.is_empty() && self.preferred.is_empty() {
             return match std::fs::remove_file(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(FontError::Unreadable(e.kind())),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(FontError::Unwritable(e.kind())),
                 _ => Ok(()),
             };
         }
         let text = toml::to_string_pretty(self).map_err(|e| FontError::Rewrite(e.to_string()))?;
-        ruqoku_core::fsx::write_atomic(&path, text.as_bytes()).map_err(|e| FontError::Unreadable(e.kind()))
+        ruqoku_core::fsx::write_atomic(&path, text.as_bytes()).map_err(|e| FontError::Unwritable(e.kind()))
     }
 }
 
@@ -108,13 +119,22 @@ pub fn scan_imported_fonts(dir: &Path, registry: &FontRegistry) -> Vec<PathBuf> 
         Err(_) => return vec![dir.to_path_buf()],
     };
     let mut problems = Vec::new();
-    let manifest = ImportedManifest::load(dir);
+    let manifest = match ImportedManifest::load(dir) {
+        Ok(m) => m,
+        Err(error) => {
+            tracing::warn!(path = %dir.display(), %error, "cannot determine which imported fonts are selected");
+            return vec![dir.join(MANIFEST_FILE)];
+        }
+    };
     let mut files: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_file() && is_font_extension(p))
         .collect();
     files.sort();
+    files.sort_by_key(|p| {
+        manifest.preferred.iter().position(|name| p.file_name() == Some(name.as_ref())).unwrap_or(usize::MAX)
+    });
 
     let mut grouped: BTreeMap<String, (FontClass, Vec<FaceSource>)> = BTreeMap::new();
     for path in files {
@@ -127,7 +147,11 @@ pub fn scan_imported_fonts(dir: &Path, registry: &FontRegistry) -> Vec<PathBuf> 
             Ok(items) => {
                 for (name, class, sources, _) in items {
                     let entry = grouped.entry(name).or_insert_with(|| (class, Vec::new()));
-                    entry.1.extend(sources);
+                    for source in sources {
+                        if !entry.1.iter().any(|old| same_style(old, &source)) {
+                            entry.1.push(source);
+                        }
+                    }
                 }
             }
             Err(error) => {
@@ -146,12 +170,10 @@ pub fn scan_imported_fonts(dir: &Path, registry: &FontRegistry) -> Vec<PathBuf> 
     problems
 }
 
-/// Imports a font or collection file `src` into `dir` (`paths::fonts_dir()`).
-///
-/// Validates all selected faces first (refusing files that fail to parse or
-/// contain no outlines), copies the file into `dir`, records collection face
-/// selection in `imported.toml` when a subset of faces is chosen, and
-/// registers the family in `registry` immediately without restarting.
+fn same_style(a: &FaceSource, b: &FaceSource) -> bool {
+    a.weight == b.weight && a.style.eq_ignore_ascii_case(&b.style)
+}
+
 pub fn import_font_file(
     src: &Path,
     dir: &Path,
@@ -172,43 +194,58 @@ pub fn import_font_file(
         }
         _ => (0..total_faces).collect(),
     };
-    let chosen_faces = FaceSelection::Only(chosen.clone());
-
-    // Validate before touching the destination folder.
-    let preview = collect_faces_from_bytes(src, &mapped, &chosen_faces)?;
-    if preview.is_empty() {
-        return Err(FontError::NoFaces);
-    }
-
-    std::fs::create_dir_all(dir).map_err(|e| FontError::Unreadable(e.kind()))?;
+    let preview = collect_faces_from_bytes(src, &mapped, &FaceSelection::Only(chosen.clone()))?;
+    std::fs::create_dir_all(dir).map_err(|e| FontError::Unwritable(e.kind()))?;
+    let mut manifest = ImportedManifest::load(dir)?;
     let (dest, copied) = copy_into_fonts_dir(src, &mapped, dir)?;
-    let dest_name = dest
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| FontError::Rewrite("invalid destination file name".into()))?
-        .to_string();
+    let dest_name = dest.file_name().and_then(|s| s.to_str()).expect("constructed UTF-8 file name");
+    let before = if copied { FaceSelection::NONE } else { manifest.selection(dest_name) };
+    manifest.set_selection(dest_name, before.with(&chosen, total_faces));
 
-    let mut manifest = ImportedManifest::load(dir);
-    let before = if copied { FaceSelection::NONE } else { manifest.selection(&dest_name) };
-    manifest.set_selection(&dest_name, before.with(&chosen, total_faces));
-    manifest.save(dir)?;
-
-    let collected = collect_faces_from_file(&dest, &chosen_faces)?;
-    let mut summaries = Vec::with_capacity(collected.len());
-    for (name, class, mut new_faces, validation) in collected {
+    let mut families = Vec::new();
+    let mut summaries = Vec::new();
+    let mut displaced = HashSet::new();
+    for (name, class, mut faces, validation) in preview {
         let id = FamilyId::Imported(name.clone());
-        // Merge with any existing faces for the same imported family from other files.
-        if let Some(existing) = registry.family(&id) {
-            let mut merged: Vec<FaceSource> = existing
-                .faces
-                .into_iter()
-                .filter(|f| !(f.path == dest && chosen.contains(&f.index)))
-                .collect();
-            merged.append(&mut new_faces);
-            new_faces = merged;
+        for face in &mut faces {
+            face.path = dest.clone();
         }
-        registry.add_family(Family { id, name: name.clone(), class, faces: new_faces })?;
-        summaries.push(ImportedFaceSummary { family: name, validation });
+        if let Some(existing) = registry.family(&id) {
+            for old in existing.faces {
+                if old.path == dest && chosen.contains(&old.index) {
+                    continue;
+                }
+                if old.path != dest && faces.iter().any(|new| same_style(new, &old)) {
+                    displaced.insert(old.path);
+                } else {
+                    faces.push(old);
+                }
+            }
+        }
+        summaries.push(ImportedFaceSummary { family: name.clone(), validation });
+        families.push(Family { id, name, class, faces });
+    }
+    if !displaced.is_empty() {
+        let mut kept = registry.families();
+        kept.retain(|old| !families.iter().any(|new| new.id == old.id));
+        kept.extend(families.iter().cloned());
+        manifest.reselect(dir, &displaced, &kept);
+        if kept.iter().flat_map(|f| &f.faces).any(|f| displaced.contains(&f.path)) {
+            manifest.preferred.retain(|name| name != dest_name);
+            manifest.preferred.insert(0, dest_name.to_owned());
+        }
+    }
+    if let Err(error) = manifest.save(dir) {
+        if copied {
+            let _ = std::fs::remove_file(&dest);
+        }
+        return Err(error);
+    }
+    for family in families {
+        registry.add_family(family)?;
+    }
+    if !displaced.is_empty() {
+        manifest.delete_unused(dir);
     }
     Ok(summaries)
 }
@@ -227,50 +264,63 @@ pub fn remove_imported_family(id: &FamilyId, dir: &Path, registry: &FontRegistry
         return Err(FontError::Bundled);
     }
     let family = registry.family(id).ok_or(FontError::UnknownFamily)?;
-    let others: Vec<FaceSource> = registry
-        .families()
-        .into_iter()
-        .filter(|f| matches!(f.id, FamilyId::Imported(_)) && f.id != *id)
-        .flat_map(|f| f.faces)
-        .collect();
-    let mut manifest = ImportedManifest::load(dir);
-    let paths: HashSet<&Path> = family.faces.iter().map(|s| s.path.as_path()).collect();
-    for path in paths {
-        if path.parent() != Some(dir) {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
-        let kept = others.iter().filter(|s| s.path == path).map(|s| s.index).collect();
-        manifest.set_selection(name, FaceSelection::Only(kept));
-    }
+    let mut others = registry.families();
+    others.retain(|other| other.id != *id);
+    let mut manifest = ImportedManifest::load(dir)?;
+    let paths = family.faces.into_iter().map(|s| s.path).collect();
+    manifest.reselect(dir, &paths, &others);
     manifest.save(dir)?;
     let removed = registry.remove_family(id)?;
+    manifest.delete_unused(dir);
+    Ok(removed)
+}
 
-    let unused: Vec<String> =
-        manifest.files.iter().filter(|(_, faces)| faces.is_empty()).map(|(name, _)| name.clone()).collect();
-    if unused.is_empty() {
-        return Ok(removed);
-    }
-    for name in unused {
-        match std::fs::remove_file(dir.join(&name)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                tracing::warn!(file = %name, error = %e, "removed font file could not be deleted; it stays hidden");
+impl ImportedManifest {
+    fn reselect(&mut self, dir: &Path, paths: &HashSet<PathBuf>, kept: &[Family]) {
+        for path in paths {
+            if path.parent() != Some(dir) {
+                continue;
             }
-            _ => {
-                manifest.files.remove(&name);
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+            let indices = kept
+                .iter()
+                .filter(|f| matches!(f.id, FamilyId::Imported(_)))
+                .flat_map(|f| &f.faces)
+                .filter(|s| s.path == *path)
+                .map(|s| s.index)
+                .collect::<BTreeSet<_>>();
+            if indices.is_empty() {
+                self.preferred.retain(|file| file != name);
             }
+            self.set_selection(name, FaceSelection::Only(indices));
         }
     }
-    if let Err(error) = manifest.save(dir) {
-        tracing::warn!(%error, "could not forget deleted font files in imported.toml");
+
+    fn delete_unused(&mut self, dir: &Path) {
+        let count = self.files.len();
+        self.files.retain(|name, faces| {
+            if !faces.is_empty() {
+                return true;
+            }
+            if let Err(e) = std::fs::remove_file(dir.join(name))
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(file = %name, error = %e, "removed font could not be deleted; it stays hidden");
+                return true;
+            }
+            false
+        });
+        if self.files.len() != count
+            && let Err(error) = self.save(dir)
+        {
+            tracing::warn!(%error, "could not forget deleted font files in imported.toml");
+        }
     }
-    Ok(removed)
 }
 
 /// Copies `src` into `dir` unless a file with the same bytes is there
 /// already. Returns the file's path in `dir` and whether it was copied now.
 fn copy_into_fonts_dir(src: &Path, src_bytes: &[u8], dir: &Path) -> Result<(PathBuf, bool), FontError> {
-    let src_hash = blake3::hash(src_bytes);
     let file_name = src.file_name().and_then(|s| s.to_str()).unwrap_or("font.ttf");
     let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("font");
     let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("ttf");
@@ -278,11 +328,11 @@ fn copy_into_fonts_dir(src: &Path, src_bytes: &[u8], dir: &Path) -> Result<(Path
     let mut candidate = dir.join(file_name);
     for n in 1u32.. {
         if !candidate.exists() {
-            ruqoku_core::fsx::write_atomic(&candidate, src_bytes).map_err(|e| FontError::Unreadable(e.kind()))?;
+            ruqoku_core::fsx::write_atomic(&candidate, src_bytes).map_err(|e| FontError::Unwritable(e.kind()))?;
             return Ok((candidate, true));
         }
         if let Ok(existing) = MappedFile::open(&candidate)
-            && blake3::hash(&existing) == src_hash
+            && &*existing == src_bytes
         {
             return Ok((candidate, false));
         }
@@ -330,42 +380,14 @@ fn collect_faces_from_bytes(
         if info.family.is_empty() {
             info.family = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported Font").to_string();
         }
-        let instances = named_instances_of(&fref);
-        let sources: Vec<FaceSource> = if !instances.is_empty() {
-            instances
-                .into_iter()
-                .map(|inst| FaceSource {
-                    path: path.to_path_buf(),
-                    index,
-                    weight: inst.weight,
-                    style: if inst.style.is_empty() { info.style.clone() } else { inst.style },
-                    named_instance: Some(inst.index),
-                })
-                .collect()
-        } else {
-            vec![FaceSource {
-                path: path.to_path_buf(),
-                index,
-                weight: info.weight,
-                style: if info.style.is_empty() { "Regular".to_string() } else { info.style },
-                named_instance: None,
-            }]
-        };
         let entry = map.entry(info.family.clone()).or_insert_with(|| {
             order.push(info.family.clone());
-            (info.family.clone(), info.class, Vec::new(), validation.clone())
+            (info.family.clone(), info.class, Vec::new(), Vec::new())
         });
-        entry.2.extend(sources);
-        entry.3 = combine_validations(&entry.3, &validation);
+        entry.2.extend(info.sources(path, &fref));
+        entry.3.extend(validation);
+        entry.3.sort_unstable();
+        entry.3.dedup();
     }
     Ok(order.into_iter().filter_map(|k| map.remove(&k)).collect())
-}
-
-fn combine_validations(a: &FontValidation, b: &FontValidation) -> FontValidation {
-    FontValidation {
-        has_jp_coverage: a.has_jp_coverage && b.has_jp_coverage,
-        has_vert: a.has_vert && b.has_vert,
-        has_vmtx: a.has_vmtx && b.has_vmtx,
-        is_variable: a.is_variable || b.is_variable,
-    }
 }

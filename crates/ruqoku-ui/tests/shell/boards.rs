@@ -25,26 +25,14 @@ fn board(cx: &mut TestAppContext, mode: WritingMode, n: usize) -> Board {
         (ms, scenes)
     };
     let win = open_sized(cx, &root, size(px(1520.0), px(990.0)));
-    let cards = show_cards(cx, &win, &ms);
-    Board { _dir: dir, win, scenes, cards }
-}
-
-fn show_cards(cx: &mut TestAppContext, win: &Win, folder: &ItemId) -> Entity<CardsView> {
-    let pane = win.pane(cx, 0);
-    win.with(cx, |w, cx| {
-        pane.update(cx, |p, cx| {
-            p.open_cards(vec![folder.clone()], w, cx);
-            p.focus(w, cx);
-        });
-        frame(w, cx);
-    });
+    let cards = win.show_cards(cx, &ms, None);
     win.settle(cx);
-    pane.read_with(cx, |p, _| p.cards().cloned()).expect("the cards")
+    Board { _dir: dir, win, scenes, cards }
 }
 
 impl Board {
     fn selector(&self, i: usize) -> &'static str {
-        Box::leak(format!("card-{}", self.scenes[i]).into_boxed_str())
+        selector("card", &self.scenes[i])
     }
 
     fn card(&self, cx: &mut TestAppContext, i: usize) -> Bounds<gpui_kit::Pixels> {
@@ -71,7 +59,7 @@ impl Board {
     }
 
     fn title(&self, cx: &mut TestAppContext, i: usize) -> String {
-        self.win.project(cx).read_with(cx, |m, _| m.project().item(&self.scenes[i]).unwrap().title.clone())
+        self.win.title_of(cx, &self.scenes[i])
     }
 
     fn synopsis(&self, cx: &mut TestAppContext, i: usize) -> String {
@@ -87,31 +75,17 @@ impl Board {
 
     fn drag(&self, cx: &mut TestAppContext, i: usize, to: gpui_kit::Point<gpui_kit::Pixels>) {
         self.carry(cx, i, to);
-        self.let_go(cx, to);
+        details::let_go(cx, &self.win, to);
     }
 
     fn carry(&self, cx: &mut TestAppContext, i: usize, to: gpui_kit::Point<gpui_kit::Pixels>) {
         let start = self.card(cx, i).center();
-        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
         self.win.with(cx, |w, cx| {
-            let down = MouseDownEvent { button, position: start, modifiers, click_count: 1, first_mouse: false };
-            w.dispatch_event(down.to_platform_input(), cx);
-            frame(w, cx);
+            left_down(w, cx, start, 1);
             for position in [point(start.x + px(8.0), start.y), point(to.x + px(2.0), to.y), to] {
-                let moved = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
-                w.dispatch_event(moved.to_platform_input(), cx);
-                frame(w, cx);
+                drag_to(w, cx, position);
             }
         });
-    }
-
-    fn let_go(&self, cx: &mut TestAppContext, position: gpui_kit::Point<gpui_kit::Pixels>) {
-        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-        self.win.with(cx, |w, cx| {
-            w.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
-            frame(w, cx);
-        });
-        self.win.settle(cx);
     }
 }
 
@@ -151,11 +125,11 @@ fn a_horizontal_book_s_cards_are_wide_until_the_book_turns(cx: &mut TestAppConte
     assert!(second.left() > first.right());
 
     b.win.open_item(cx, &b.scenes[0]);
-    b.win.focus_pane(cx, 0);
     b.win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_editor::actions::ToggleWritingMode), cx));
     b.win.settle(cx);
     let ms = b.win.manuscript(cx);
-    show_cards(cx, &b.win, &ms);
+    b.win.show_cards(cx, &ms, None);
+    b.win.settle(cx);
     let (first, second) = (b.card(cx, 0), b.card(cx, 1));
     assert!(first.size.height > first.size.width);
     assert!(second.right() < first.left());
@@ -178,11 +152,43 @@ fn a_long_board_draws_only_the_cards_in_sight(cx: &mut TestAppContext) {
     assert!(b.drawn(cx, last), "the board scrolls to the card the keys reach");
     assert!(!b.drawn(cx, 0));
 
+    b.win.press(cx, "enter");
+    b.win.type_text(cx, "new");
+    b.win.press(cx, "enter");
+    assert_eq!(b.writing(cx), (false, true), "a title at the end of the board keeps the keyboard");
+    b.win.press(cx, "escape");
+
     gpui_kit::VisualTestContext::from_window(b.win.window, cx).simulate_accessibility_activation();
     let tree = b.win.a11y(cx);
     assert!(b.drawn(cx, 0) && b.drawn(cx, last));
     assert!(tree.contains("\"S1\"") && tree.contains("\"S60\""));
     b.win.close(cx);
+}
+
+#[gpui::test]
+fn card_run_counts_include_text_under_folders_only_once(cx: &mut TestAppContext) {
+    let (f, win) = start(cx);
+    let ms = win.manuscript(cx);
+    let folder = win.project(cx).update(cx, |m, cx| {
+        let folder =
+            m.command(cx, |p| p.create_item(ItemKind::Folder, "Part one", Place::Before(f.a.clone()))).unwrap();
+        m.command(cx, |p| p.move_items(&[f.a.clone()], Place::LastIn(folder.clone()))).unwrap();
+        folder
+    });
+    let pane = win.pane(cx, 0);
+    win.with(cx, |w, cx| pane.update(cx, |p, cx| p.open_cards(vec![folder, f.a, f.b], w, cx)));
+    win.settle(cx);
+    gpui_kit::VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
+    let tree = win.a11y(cx);
+    let one = Lang::En.t_args("cards.n_cards", &[("n", "1")]);
+    let root = win
+        .project(cx)
+        .read_with(cx, |m, _| ruqoku_core::project::display_title(m.project().item(&ms).unwrap(), Lang::En));
+    for (parent, chars) in [(root.as_str(), 3), ("Part one", 0), (root.as_str(), 2)] {
+        let label = format!("{parent} {one} {}", Lang::En.format_chars(chars));
+        assert!(tree.contains(&label), "missing heading: {label}");
+    }
+    win.close(cx);
 }
 
 #[gpui::test]
@@ -230,9 +236,10 @@ fn all_of_a_wide_card_can_be_seen_between_two_open_panels(cx: &mut TestAppContex
     let f = fixture();
     let win = open_sized(cx, &f.root, size(px(MIN_WINDOW.0), px(MIN_WINDOW.1)));
     let ms = win.manuscript(cx);
-    show_cards(cx, &win, &ms);
+    win.show_cards(cx, &ms, None);
+    win.settle(cx);
     assert!(win.shown(cx, "tree") && win.shown(cx, "inspector"));
-    let first: &'static str = Box::leak(format!("card-{}", f.a).into_boxed_str());
+    let first = selector("card", &f.a);
     for arrangement in [CardArrangement::Grid, CardArrangement::Lanes] {
         win.pane(cx, 0).update(cx, |p, cx| p.set_cards_arrangement(arrangement, cx));
         win.settle(cx);
@@ -363,7 +370,6 @@ fn a_sorted_outline_says_so_and_goes_back_to_the_order_of_the_text(cx: &mut Test
 
 #[gpui::test]
 fn the_fill_of_a_target_under_the_pointer_is_as_wide_as_the_number(cx: &mut TestAppContext) {
-    use ruqoku_core::project::MetaChange;
     setup(cx);
     let b = board(cx, WritingMode::Vertical, 1);
     let (ms, pane) = (b.win.manuscript(cx), b.win.pane(cx, 0));
@@ -400,7 +406,7 @@ fn a_card_carried_along_the_top_of_a_board_stays_on_the_board(cx: &mut TestAppCo
     let top = point(first.right() - px(8.0), area.top() + px(12.0));
     b.carry(cx, 2, top);
     assert!(!b.win.shown(cx, "tile-preview"), "a pane on its own has no header to drop on");
-    b.let_go(cx, top);
+    details::let_go(cx, &b.win, top);
     let pane = b.win.pane(cx, 0);
     assert!(pane.read_with(cx, |p, _| p.is_cards()));
     b.win.close(cx);
@@ -430,7 +436,7 @@ fn a_new_card_lies_clear_of_the_memos_and_the_other_cards(cx: &mut TestAppContex
     b.win.settle(cx);
 
     let new = b.cards.read_with(cx, |v, _| v.selection()[0].clone());
-    let card = b.win.bounds_of(cx, Box::leak(format!("card-{new}").into_boxed_str()));
+    let card = b.win.bounds_of(cx, selector("card", &new));
     let slip = b.win.bounds_of(cx, "slip-0");
     assert!(!card.intersects(&slip), "{card:?} is under {slip:?}");
     assert!(card.left() >= canvas.left() && card.right() <= canvas.right(), "{card:?} in {canvas:?}");

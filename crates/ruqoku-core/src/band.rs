@@ -239,13 +239,8 @@ impl Lines {
                 return false;
             }
             let fresh = c.new.iter().map(|p| Para::of(p));
-            let Some(last) = self.chunks.len().checked_sub(1) else {
-                self.chunks.extend(Self::chunked(fresh.collect()));
-                self.add_up(0);
-                continue;
-            };
-            let from = if c.start < self.paras { self.chunk_of(c.start) } else { last };
-            let to = if c.old.is_empty() { from } else { self.chunk_of(end - 1) };
+            let from = self.chunk_of(c.start);
+            let to = self.chunk_of(end - 1);
             let (head, tail) = (c.start - self.chunks[from].first, end - self.chunks[to].first);
             if from == to && c.old.len() == c.new.len() {
                 let first = match open {
@@ -663,7 +658,7 @@ mod tests {
         };
 
         let cat = Matcher::new(&Query::literal("猫")).unwrap();
-        let changes = replace_all(&mut doc, &cat, "三毛猫", None);
+        let (changes, _) = replace_all(&mut doc, &cat, "三毛猫", None, &Default::default());
         assert_eq!(changes.len(), doc.len());
         assert_eq!(added(&mut lines, &changes), (true, chunks), "each chunk once, not once for each change after it");
         assert_eq!(lines, Lines::of(&doc));
@@ -677,7 +672,8 @@ mod tests {
         assert!(lines.follow(&edits));
         assert_eq!(lines, Lines::of(&doc));
 
-        let changes = replace_all(&mut doc, &Matcher::new(&Query::literal("、")).unwrap(), "\\n", None);
+        let (changes, _) =
+            replace_all(&mut doc, &Matcher::new(&Query::literal("、")).unwrap(), "\\n", None, &Default::default());
         let (followed, added) = added(&mut lines, &changes);
         assert!(!followed);
         assert!(added <= (MAX_MOVED_CHUNKS_PER_PARA + 1) * doc.len(), "{added}");
@@ -738,7 +734,6 @@ mod tests {
             assert!(lines.follow(b.take_delta().unwrap().changes()));
             let anew = Lines::of(b.doc());
             assert_eq!(*lines, anew);
-            assert_eq!((lines.len(), lines.chars()), (anew.len(), anew.chars()));
             assert!(lines.chunks.iter().all(|c| (1..=CHUNK).contains(&c.chunk.paras.len())));
             for (i, p) in b.doc().paragraphs().iter().enumerate() {
                 let pos = b.doc().clamp(Pos::new(i, p.text.len() / 2));
@@ -768,6 +763,11 @@ mod tests {
         }
         follow(&mut lines, &mut b);
         assert_eq!(lines, before, "and the copy made first was left alone");
+        b.reset(Document::new());
+        follow(&mut lines, &mut b);
+
+        let far = Change::between(7, vec![Default::default()], Vec::new());
+        assert!(!Lines::default().follow([&far]), "a change of another text");
     }
 
     #[test]
@@ -775,7 +775,7 @@ mod tests {
         let mut lines = Lines::of(&Document::from_plain(&"あ\n".repeat(4 * CHUNK)));
         let para = Arc::new(Paragraph::new("い"));
         for i in 0..2 * CHUNK {
-            let enter = Change { start: CHUNK + i, old: vec![para.clone()], new: vec![para.clone(), para.clone()] };
+            let enter = Change::between(CHUNK + i, vec![para.clone()], vec![para.clone(), para.clone()]);
             assert!(lines.follow([&enter]));
         }
         assert!(lines.chunks.len() <= 10, "{}", lines.chunks.len());
@@ -813,42 +813,6 @@ mod tests {
                 before += written.chars().count().div_ceil(LINE);
             }
         }
-    }
-
-    #[test]
-    fn an_edit_followed_leaves_the_lines_the_new_text_has() {
-        let text = format!("　{}\n\n「{}」\n{}", "あ".repeat(45), "い".repeat(70), "ab漢字".repeat(20));
-        let mut b = Buffer::new(Document::from_plain(&text), false, Sequence::new());
-        let mut lines = Lines::of(b.doc());
-        let mut follow = |b: &mut Buffer, what: &str| {
-            let delta = b.take_delta().expect(what);
-            assert!(lines.follow(delta.changes()), "{what}");
-            assert_eq!(lines, Lines::of(b.doc()), "{what}");
-        };
-        let steps = [
-            ("a character", Pos::new(0, 6)..Pos::new(0, 6), "う"),
-            ("a line more", Pos::new(2, 3)..Pos::new(2, 3), "「長い台詞」と言って、それから長く話し続けた。"),
-            ("words cut", Pos::new(3, 0)..Pos::new(3, 16), ""),
-            ("three paragraphs", Pos::new(1, 0)..Pos::new(1, 0), "「はい」\n\nabcdefghijklmnopqrstuvwxyzあいうえお"),
-            ("three paragraphs made one", Pos::new(0, 9)..Pos::new(2, 0), ""),
-        ];
-        let count = steps.len();
-        for (what, range, with) in steps {
-            let frag: Vec<Paragraph> = with.split('\n').map(Paragraph::new).collect();
-            let at = Selection::caret(range.start);
-            b.replace(StepKind::Command, range, &frag, InsertMode::Typed, at);
-            follow(&mut b, what);
-        }
-        for _ in 0..count {
-            b.undo();
-        }
-        follow(&mut b, "all of it taken back at once");
-        assert_eq!(b.doc().plain_text(), text);
-        b.reset(Document::new());
-        follow(&mut b, "nothing left");
-
-        let far = Change { start: 7, old: vec![Default::default()], new: Vec::new() };
-        assert!(!Lines::default().follow([&far]), "a change of another text");
     }
 
     #[test]

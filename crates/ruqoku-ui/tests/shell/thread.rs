@@ -5,9 +5,7 @@ use ruqoku_core::comments::{Comment, Kind, Target, sort_comments};
 use ruqoku_ui::actions::FollowForeshadowing;
 
 fn at_the_planting(cx: &mut TestAppContext) -> (Fixture, Win) {
-    setup(cx);
-    let f = fixture();
-    plant(&f);
+    let (f, _, _) = plant(cx);
     let win = open_at_the_planting(cx, &f, 1280.0);
     (f, win)
 }
@@ -36,8 +34,7 @@ fn put_caret(cx: &mut TestAppContext, win: &Win, id: &ItemId, at: Pos) {
 }
 
 fn follow(cx: &mut TestAppContext, win: &Win) {
-    win.with(cx, |w, cx| w.dispatch_action(Box::new(FollowForeshadowing), cx));
-    win.settle(cx);
+    win.dispatch_and_settle(cx, FollowForeshadowing);
 }
 
 fn followed(cx: &mut TestAppContext, win: &Win) {
@@ -77,6 +74,11 @@ fn the_thread_at_the_caret_is_shown_in_place_of_the_panes(cx: &mut TestAppContex
             assert!(win.shown(cx, part), "{part}");
         }
         assert!(!win.shown(cx, "thread-open"));
+        if way == "escape" {
+            win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleTree), cx));
+            win.settle(cx);
+            assert!(!win.shown(cx, "tree") && win.shown(cx, "thread"));
+        }
         assert!(!win.editor_focused(cx, 1), "the keys are in the view");
         match way {
             "escape" => press(cx, &win, "escape"),
@@ -135,9 +137,7 @@ fn one_of_several_payoffs_is_chosen(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_threads_are_gone_through_in_the_order_of_the_book(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    plant(&f);
+    let (f, _, _) = plant(cx);
     plant_another(&f, "鍵", "どこの鍵か");
     let win = open_at_the_planting(cx, &f, 1280.0);
     VisualTestContext::from_window(win.window, cx).simulate_accessibility_activation();
@@ -170,9 +170,7 @@ fn the_threads_are_gone_through_in_the_order_of_the_book(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_memo_makes_way_for_a_passage_and_is_back_in_its_place_afterwards(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    plant(&f);
+    let (f, _, _) = plant(cx);
     let win = wide(cx, &f);
     set_mode(cx, &win, WritingMode::Vertical);
     write_memo(cx, &win, "石段は百十八段");
@@ -201,9 +199,7 @@ fn a_memo_makes_way_for_a_passage_and_is_back_in_its_place_afterwards(cx: &mut T
 
 #[gpui::test]
 fn how_to_pay_a_thread_off_is_said_in_the_text(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    plant(&f);
+    let (f, _, _) = plant(cx);
     plant_another(&f, "拾った", "誰かが見ている");
     let win = open_at_the_planting(cx, &f, 1280.0);
     put_caret(cx, &win, &f.a, phrase(PLANTED_IN_A, "った").start);
@@ -242,7 +238,7 @@ fn a_thread_keeps_up_with_the_trash(cx: &mut TestAppContext) {
     followed(cx, &win);
     trash(cx, &f.b);
     assert!(win.shown(cx, "thread-open"), "nothing outside the trash pays it off");
-    project.update(cx, |m, cx| m.command(cx, |p| p.restore_from_trash(&f.b)).unwrap());
+    project.update(cx, |m, cx| m.command(cx, |p| p.restore_from_trash(std::slice::from_ref(&f.b))).unwrap());
     win.wait(cx, 600);
     win.settle(cx);
     assert!(win.shown(cx, "thread-go-payoff") && !win.shown(cx, "thread-open"));
@@ -336,9 +332,7 @@ fn standing(cx: &mut TestAppContext, win: &Win) -> &'static str {
 
 #[gpui::test]
 fn the_ends_stand_as_the_text_runs(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
-    plant(&f);
+    let (f, _, _) = plant(cx);
     for (width, horizontal) in [(1280.0, "over"), (1900.0, "left")] {
         let win = open_at_the_planting(cx, &f, width);
         followed(cx, &win);
@@ -370,20 +364,14 @@ fn a_thread_is_named_for_assistive_technology(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_arc_on_the_band_opens_its_thread(cx: &mut TestAppContext) {
-    setup(cx);
-    let f = fixture();
     let ten_lines = vec!["あ".repeat(30); 10].join("\n");
-    set_texts(&f, &ten_lines, &ten_lines);
+    let f = fixture_with(cx, &ten_lines, &ten_lines);
     let doc = notation::read_document(&ten_lines);
     let words = |para: usize| Pos::new(para, 0)..Pos::new(para, "ああ".len());
     let planted = Comment::new(&doc, words(2), Kind::FORESHADOWING, "地下室の鍵".into());
     let link = Kind::Link(Target::Note { doc: f.a.clone(), note: planted.id.clone() });
     let payoff = Comment::new(&doc, words(5), link, String::new());
-    let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
-    p.save_comments(&f.a, &[planted]);
-    p.save_comments(&f.b, &[payoff]);
-    p.queue().flush(Duration::from_secs(5)).unwrap();
-    drop(p);
+    write_comments(&f, &[(&f.a, &[planted]), (&f.b, &[payoff])]);
 
     let win = open_sized(cx, &f.root, size(px(1440.0), px(1000.0)));
     win.open_item(cx, &f.a);

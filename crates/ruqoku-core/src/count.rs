@@ -1,5 +1,3 @@
-//! Character counting.
-
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -106,7 +104,7 @@ fn count_str(s: &str) -> (usize, usize) {
             return count_str_slow(s);
         }
         all += 1;
-        if !text::is_space(c) {
+        if !c.is_whitespace() {
             ns += 1;
         }
         i += c.len_utf8();
@@ -144,8 +142,8 @@ pub fn count_document(d: &Document) -> Counts {
 }
 
 /// Counts of a selection. Partial paragraphs count their selected part.
-pub fn count_range(d: &Document, a: Pos, b: Pos) -> Counts {
-    let (a, b) = (a.min(b), a.max(b));
+fn count_range(d: &Document, range: &Range<Pos>) -> Counts {
+    let (a, b) = (range.start, range.end);
     let mut c = Counts::default();
     for i in a.para..=b.para {
         let t = &d.para(i).text;
@@ -178,7 +176,7 @@ impl SelectionCounts {
         for Selected { of, doc, range } in parts {
             let counts = match before.get(&of) {
                 Some((same, counts)) if *same == range => *counts,
-                _ => count_range(doc, range.start, range.end),
+                _ => count_range(doc, &range),
             };
             total.add(&counts);
             self.parts.insert(of, (range, counts));

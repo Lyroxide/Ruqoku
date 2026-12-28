@@ -31,7 +31,20 @@ pub enum ManifestError {
     InvalidTree(String),
 }
 
-/// A label. Items refer to it by `id`, so a rename touches no item file.
+impl ManifestError {
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            Self::InvalidFormat => lang.t("open.invalid_format"),
+            Self::MissingRoot(root) => lang.t_args("open.missing_root", &[("root", root)]),
+            Self::InvalidRoot(root) => lang.t_args("open.invalid_root", &[("root", root)]),
+            Self::NewerFormat { written_by, .. } => lang.t_args("open.newer", &[("version", written_by)]),
+            Self::InvalidTree(detail) => detail.clone(),
+            Self::Syntax(error) => error.to_string(),
+        }
+    }
+}
+
+/// A label. Items refer to it by `id`, so renaming it changes no item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Label {
     pub id: String,
@@ -138,11 +151,7 @@ impl EditorAppearance {
                 }
             }
         }
-        if t.is_empty() {
-            d.remove("editor");
-        } else {
-            d["editor"] = TItem::Table(t);
-        }
+        util::set_opt(d, "editor", (!t.is_empty()).then_some(TItem::Table(t)));
     }
 }
 
@@ -167,11 +176,9 @@ pub struct Manifest {
     pub manuscript: ItemId,
     pub research: ItemId,
     pub trash: ItemId,
-    /// Whether the project uses the application's typing-assist defaults.
     pub use_app_assists: bool,
     /// Project-level typing-assist overrides, applied when `use_app_assists` is false.
     pub assists: Option<AssistSettings>,
-    /// Manuscript and session targets.
     pub targets: ProjectTargets,
     /// Where a name written with ruby is given it.
     pub name_ruby: RubyRule,
@@ -252,9 +259,6 @@ impl Manifest {
         }
     }
 
-    /// The effective typing-assist settings for this project: the
-    /// application's when `use_app_assists` is on, otherwise the project's
-    /// overrides.
     pub fn effective_assists(&self, app: &AssistSettings) -> AssistSettings {
         if self.use_app_assists {
             app.clone()
@@ -279,17 +283,25 @@ impl Manifest {
         self.custom_fields.iter().find(|f| f.id == id)
     }
 
+    pub(super) fn choice_options_mut(&mut self, id: &str) -> Option<&mut Vec<ChoiceOption>> {
+        let field = self.custom_fields.iter_mut().find(|f| f.id == id)?;
+        match &mut field.kind {
+            CustomFieldKind::Choice(options) => Some(options),
+            _ => None,
+        }
+    }
+
     pub fn custom_field_named(&self, name: &str) -> Option<&str> {
         self.custom_fields.iter().find(|f| f.name == name).map(|f| f.id.as_str())
     }
 
     pub fn fresh_custom_field_name(&self, base: &str) -> String {
-        fresh(base, |name| self.custom_field_named(name).is_some())
+        util::fresh(base, |name| self.custom_field_named(name).is_some())
     }
 
     pub fn fresh_choice_option_name(&self, field_id: &str, base: &str) -> String {
         let opts = self.custom_field(field_id).map(|f| f.kind.options()).unwrap_or(&[]);
-        fresh(base, |name| opts.iter().any(|o| o.name == name))
+        util::fresh(base, |name| opts.iter().any(|o| o.name == name))
     }
 
     pub fn fresh_choice_option_color(&self, field_id: &str) -> &'static str {
@@ -325,7 +337,7 @@ impl Manifest {
     /// `base`, or the first of "`base` 2", "`base` 3"… that no value of
     /// `kind` is named.
     pub fn fresh_name(&self, kind: ValueKind, base: &str) -> String {
-        fresh(base, |name| self.value_named(kind, name).is_some())
+        util::fresh(base, |name| self.value_named(kind, name).is_some())
     }
 
     /// The colour a new label or keyword takes: the first of
@@ -335,7 +347,7 @@ impl Manifest {
     }
 
     pub(super) fn to_toml(&self) -> String {
-        self.to_document().to_string()
+        ordered_toml(self.to_document())
     }
 
     pub(super) fn to_document(&self) -> DocumentMut {
@@ -345,11 +357,7 @@ impl Manifest {
         d["id"] = value(&self.id);
         d["title"] = value(&self.title);
         d["author"] = value(&self.author);
-        if let Some(cover) = &self.cover {
-            d["cover"] = value(cover.as_str());
-        } else {
-            d.remove("cover");
-        }
+        util::set_opt(&mut d, "cover", self.cover.as_ref().map(|id| value(id.as_str())));
         if let Some(t) = self.created {
             d["created"] = t.to_toml_with_offset();
         }
@@ -371,9 +379,7 @@ impl Manifest {
         d["export"]["separator_line"] = value(&self.separator_line);
         tbl(&mut d, "assists");
         d["assists"]["use_app_defaults"] = value(self.use_app_assists);
-        if let Some(t) = d.get_mut("assists").and_then(|v| v.as_table_mut()) {
-            write_assists(t, self.assists.as_ref());
-        }
+        write_assists(d["assists"].as_table_mut().expect("made above"), self.assists.as_ref());
         write_targets(&mut d, &self.targets);
         tbl(&mut d, "names");
         d["names"]["ruby"] = value(util::name_of(&self.name_ruby));
@@ -400,8 +406,6 @@ impl Manifest {
     }
 
     pub(super) fn from_document(mut d: DocumentMut, lang: Lang) -> Result<Manifest, ManifestError> {
-        d.remove("items");
-        d.remove("collection");
         d.remove("next_item");
         match d.get("format").and_then(TItem::as_integer) {
             Some(FORMAT) => (),
@@ -441,8 +445,12 @@ impl Manifest {
             manuscript: root("manuscript")?,
             research: root("research")?,
             trash: root("trash")?,
-            label_title: s_of(get("fields", "label_title")).unwrap_or_else(|| lang.t("field.label")),
-            status_title: s_of(get("fields", "status_title")).unwrap_or_else(|| lang.t("field.status")),
+            label_title: s_of(get("fields", "label_title"))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| lang.t("field.label")),
+            status_title: s_of(get("fields", "status_title"))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| lang.t("field.status")),
             labels: rows(&d, "labels")
                 .map(|(id, t)| Label { id, name: row(t, "name"), color: row(t, "color") })
                 .collect(),
@@ -457,14 +465,6 @@ impl Manifest {
     }
 }
 
-/// `base`, or the first of "`base` 2", "`base` 3"… that is not `taken`.
-fn fresh(base: &str, taken: impl Fn(&str) -> bool) -> String {
-    (1..)
-        .map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") })
-        .find(|name| !taken(name))
-        .expect("a free name")
-}
-
 /// The first of `palette` that no colour in `used` matches, else the next in turn.
 fn free_color(palette: &'static [&'static str], used: &[Option<&str>]) -> &'static str {
     let taken = |c: &str| used.iter().any(|u| u.is_some_and(|u| u.eq_ignore_ascii_case(c)));
@@ -475,29 +475,27 @@ fn named<T: serde::de::DeserializeOwned>(v: Option<&TItem>) -> Option<T> {
     v?.as_str().and_then(util::from_name)
 }
 
-fn rows<'a>(d: &'a DocumentMut, key: &str) -> impl Iterator<Item = (String, &'a Table)> {
-    let mut seen = Vec::new();
+pub(crate) fn rows<'a>(d: &'a DocumentMut, key: &str) -> impl Iterator<Item = (String, &'a Table)> {
+    let mut seen = std::collections::HashSet::new();
     d.get(key).and_then(|v| v.as_array_of_tables()).into_iter().flat_map(|a| a.iter()).filter_map(move |t| {
-        let id = t.get("id")?.as_str()?.to_string();
-        if seen.contains(&id) {
-            return None;
-        }
-        seen.push(id.clone());
-        Some((id, t))
+        let id = t.get("id")?.as_str()?;
+        seen.insert(id).then(|| (id.to_string(), t))
     })
 }
 
-/// Puts a table and every table within it at `at`, so that they are
-/// written together, in the order they are held.
-pub(super) fn place(t: &mut Table, at: Option<isize>) {
-    t.set_position(at);
-    for (_, item) in t.iter_mut() {
-        match item {
-            TItem::Table(t) => place(t, at),
-            TItem::ArrayOfTables(a) => a.iter_mut().for_each(|t| place(t, at)),
-            _ => {}
+pub(crate) fn ordered_toml(mut document: DocumentMut) -> String {
+    fn clear_positions(table: &mut Table) {
+        table.set_position(None);
+        for (_, item) in table.iter_mut() {
+            match item {
+                TItem::Table(t) => clear_positions(t),
+                TItem::ArrayOfTables(a) => a.iter_mut().for_each(clear_positions),
+                _ => {}
+            }
         }
     }
+    clear_positions(document.as_table_mut());
+    document.to_string()
 }
 
 fn write_rows<'a>(
@@ -506,14 +504,9 @@ fn write_rows<'a>(
     entries: impl Iterator<Item = (&'a String, Vec<(&'static str, &'a String)>)>,
 ) {
     let old: Vec<(String, Table)> = rows(d, key).map(|(id, t)| (id, t.clone())).collect();
-    // Tables are written in the order of the positions they were read at, so
-    // every row takes the place where the array began and keeps its turn
-    // when the rows were reordered.
-    let at = old.iter().filter_map(|(_, t)| t.position()).min();
     let mut out = ArrayOfTables::new();
     for (id, fields) in entries {
         let mut t = old.iter().find(|(o, _)| o == id).map(|(_, t)| t.clone()).unwrap_or_default();
-        place(&mut t, at);
         t["id"] = value(id);
         for (k, v) in fields {
             t[k] = value(v);
@@ -530,7 +523,7 @@ fn write_rows<'a>(
 fn read_custom_fields(d: &DocumentMut) -> Vec<CustomField> {
     rows(d, "custom_fields")
         .filter_map(|(id, t)| {
-            let field_type = CustomFieldType::from_toml_name(t.get("type")?.as_str()?)?;
+            let field_type = util::from_name::<CustomFieldType>(t.get("type")?.as_str()?)?;
             let name = t.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
             let mut kind = CustomFieldKind::from_type(field_type);
             if let CustomFieldKind::Choice(opts) = &mut kind {
@@ -542,30 +535,14 @@ fn read_custom_fields(d: &DocumentMut) -> Vec<CustomField> {
 }
 
 fn read_choice_options(t: &Table) -> Vec<ChoiceOption> {
-    let mut out = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    let mut push = |tbl: &dyn toml_edit::TableLike| {
-        let Some(id) = tbl.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-            return;
-        };
-        if seen.iter().any(|s| s == id) {
-            return;
+    let mut out: Vec<ChoiceOption> = Vec::new();
+    for (id, tbl) in existing_option_tables(t) {
+        if id.is_empty() || out.iter().any(|o| o.id == id) {
+            continue;
         }
-        seen.push(id.to_string());
         let name = tbl.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
         let color = tbl.get("color").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
-        out.push(ChoiceOption { id: id.to_string(), name, color });
-    };
-    if let Some(arr) = t.get("options").and_then(|v| v.as_array()) {
-        for elem in arr.iter() {
-            if let Some(inline) = elem.as_inline_table() {
-                push(inline);
-            }
-        }
-    } else if let Some(arr) = t.get("options").and_then(|v| v.as_array_of_tables()) {
-        for tbl in arr.iter() {
-            push(tbl);
-        }
+        out.push(ChoiceOption { id, name, color });
     }
     out
 }
@@ -598,14 +575,12 @@ fn existing_option_tables(t: &Table) -> Vec<(String, toml_edit::InlineTable)> {
 
 fn write_custom_fields(d: &mut DocumentMut, fields: &[CustomField]) {
     let old: Vec<(String, Table)> = rows(d, "custom_fields").map(|(id, t)| (id, t.clone())).collect();
-    let at = old.iter().filter_map(|(_, t)| t.position()).min();
     let mut out = ArrayOfTables::new();
     for field in fields {
         let mut t = old.iter().find(|(o, _)| o == &field.id).map(|(_, t)| t.clone()).unwrap_or_default();
-        place(&mut t, at);
         t["id"] = value(&field.id);
         t["name"] = value(&field.name);
-        t["type"] = value(field.kind.field_type().toml_name());
+        t["type"] = value(util::name_of(&field.kind.field_type()));
         if let CustomFieldKind::Choice(opts) = &field.kind {
             let old_opts = existing_option_tables(&t);
             let mut arr = toml_edit::Array::new();
@@ -632,13 +607,12 @@ fn write_custom_fields(d: &mut DocumentMut, fields: &[CustomField]) {
         }
         out.push(t);
     }
-    for (id, mut t) in old {
+    for (id, t) in old {
         let is_unknown_type = t
             .get("type")
             .and_then(|v| v.as_str())
-            .is_some_and(|s| CustomFieldType::from_toml_name(s).is_none());
+            .is_some_and(|s| util::from_name::<CustomFieldType>(s).is_none());
         if is_unknown_type && !fields.iter().any(|f| f.id == id) {
-            place(&mut t, at);
             out.push(t);
         }
     }
@@ -684,12 +658,7 @@ fn write_assists(t: &mut Table, assists: Option<&AssistSettings>) {
     t["space_after_marks"] = value(a.space_after_marks);
     t["indent_manuscript"] = value(a.indent_manuscript);
     t["indent_elsewhere"] = value(a.indent_elsewhere);
-    match &a.indent_suppressing {
-        Some(s) => t["indent_suppressing"] = value(s),
-        None => {
-            t.remove("indent_suppressing");
-        }
-    }
+    util::set_opt(t, "indent_suppressing", a.indent_suppressing.as_ref().map(value));
     t["indent_pasted"] = value(a.indent_pasted);
     t["warn_period"] = value(a.warn_period);
     t["warn_closing"] = value(&a.warn_closing);
@@ -732,18 +701,8 @@ fn read_assists(t: &dyn toml_edit::TableLike) -> Option<AssistSettings> {
 
 fn write_targets(d: &mut DocumentMut, targets: &ProjectTargets) {
     let mut tbl = d.get("targets").cloned().and_then(|t| t.into_table().ok()).unwrap_or_default();
-    match targets.manuscript {
-        Some(n) => tbl["manuscript"] = value(n.get() as i64),
-        None => {
-            tbl.remove("manuscript");
-        }
-    }
-    match targets.deadline {
-        Some(day) => tbl["deadline"] = timestamp::day_to_toml(day),
-        None => {
-            tbl.remove("deadline");
-        }
-    }
+    util::set_opt(&mut tbl, "manuscript", targets.manuscript.map(|n| value(n.get() as i64)));
+    util::set_opt(&mut tbl, "deadline", targets.deadline.map(timestamp::day_to_toml));
     if targets.writing_days == WeekdaySet::ALL {
         tbl.remove("writing_days");
     } else {
@@ -756,11 +715,7 @@ fn write_targets(d: &mut DocumentMut, targets: &ProjectTargets) {
             tbl.remove("session");
         }
     }
-    if tbl.is_empty() {
-        d.remove("targets");
-    } else {
-        d["targets"] = TItem::Table(tbl);
-    }
+    util::set_opt(d, "targets", (!tbl.is_empty()).then_some(TItem::Table(tbl)));
 }
 
 fn read_targets(t: &dyn toml_edit::TableLike) -> ProjectTargets {
@@ -787,6 +742,19 @@ fn read_targets(t: &dyn toml_edit::TableLike) -> ProjectTargets {
 mod tests {
     use super::*;
     use crate::settings::TabInserts;
+
+    #[test]
+    fn a_bad_format_or_root_is_explained_in_the_writers_language() {
+        for (error, word) in [
+            (ManifestError::InvalidFormat, "形式"),
+            (ManifestError::MissingRoot("manuscript"), "manuscript"),
+            (ManifestError::InvalidRoot("research"), "research"),
+        ] {
+            let detail = error.message(Lang::Ja);
+            assert!(detail.contains(word), "{detail}");
+            assert_ne!(detail, error.message(Lang::En));
+        }
+    }
 
     #[test]
     fn the_regular_editor_keeps_only_the_current_backdrop() {
@@ -835,6 +803,17 @@ mod tests {
     }
 
     #[test]
+    fn blank_field_titles_fall_back_to_the_readers_language() {
+        let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
+        let mut m = Manifest::new("work", WritingMode::Vertical, roots, Lang::En);
+        m.label_title = "　".into();
+        m.status_title.clear();
+        let read = Manifest::from_toml(&m.to_toml(), Lang::Ja).unwrap();
+        assert_eq!(read.label_title, Lang::Ja.t("field.label"));
+        assert_eq!(read.status_title, Lang::Ja.t("field.status"));
+    }
+
+    #[test]
     fn project_assists_override_round_trips() {
         let roots = [ItemId::generate(), ItemId::generate(), ItemId::generate()];
         let mut m = Manifest::new("作品", WritingMode::Vertical, roots, Lang::Ja);
@@ -847,7 +826,6 @@ mod tests {
         let back = Manifest::from_toml(&toml, Lang::Ja).unwrap();
         assert!(back.use_app_assists && back.assists.is_none());
 
-        // Project overrides replace app defaults when use_app_assists is off.
         m.use_app_assists = false;
         m.assists = Some(AssistSettings {
             bracket_pairing: false,

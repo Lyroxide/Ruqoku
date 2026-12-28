@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use gpui_kit::base::animation::cubic_bezier;
 use gpui_kit::component::Theme;
 use gpui_kit::component::input::CursorBlink;
 use gpui_kit::{Animation, App, Global, Styled, Window, px};
@@ -13,12 +14,7 @@ pub const PAGE: Duration = Duration::from_millis(250);
 pub const PANEL: Duration = Duration::from_millis(180);
 
 fn ease_out(x: f32) -> f32 {
-    let mut t = x;
-    for _ in 0..5 {
-        let error = ((0.58 * t - 0.06) * t + 0.48) * t - x;
-        t -= error / ((1.74 * t - 0.12) * t + 0.48);
-    }
-    1.0 - (1.0 - t).powi(3)
+    cubic_bezier(0.16, 1.0, 0.3, 1.0)(x)
 }
 
 pub fn popover() -> Animation {
@@ -124,20 +120,13 @@ pub fn follow_system(cx: &mut App) {
         system_asks(!on, cx);
     }
     #[cfg(target_os = "linux")]
-    ask_portal(cx);
-}
-
-/// GNOME and KDE publish their animation setting through the desktop portal.
-#[cfg(target_os = "linux")]
-fn ask_portal(cx: &mut App) {
-    use ashpd::desktop::settings::Settings;
     cx.spawn(async |cx| {
-        let Ok(settings) = Settings::new().await else { return };
-        let gnome = settings.read::<bool>("org.gnome.desktop.interface", "enable-animations").await.ok();
-        let kde = settings.read::<f64>("org.kde.kdeglobals.KDE", "AnimationDurationFactor").await.ok();
-        let reduce = gnome == Some(false) || kde.is_some_and(|factor| factor <= 0.0);
-        tracing::debug!(reduce, "reduced motion from the desktop portal");
-        cx.update(|cx| system_asks(reduce, cx));
+        use ashpd::desktop::settings::{ReducedMotion, Settings};
+
+        let Ok(portal) = Settings::new().await else { return };
+        if let Ok(preference) = portal.reduced_motion().await {
+            cx.update(|cx| system_asks(preference == ReducedMotion::ReducedMotion, cx));
+        }
     })
     .detach();
 }

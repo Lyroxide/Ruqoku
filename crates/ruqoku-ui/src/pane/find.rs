@@ -1,29 +1,24 @@
-use std::ops::Range;
-
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
-use gpui_kit::component::{Disableable, IconName, Selectable};
+use gpui_kit::component::{Disableable, IconName};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Styled, Subscription, Window, div, prelude::*, px,
+    ScrollHandle, Styled, Subscription, Window, div, point, prelude::*, px, relative,
 };
 
 use ruqoku_core::i18n;
-use ruqoku_core::project::Reason;
 use ruqoku_core::search::{Matcher, Query, QueryError, QueryOptions};
 use ruqoku_editor::{DocPos, FindQuery, Translate};
 
 use super::{Pane, PaneEvent, Viewer};
 use crate::scale::TypeScale;
 use crate::search::{
-    HistoryField, TextScope, history_input, remember, selection_query, tab_replacement_right_after_query, track_history,
+    HistoryField, TextScope, history_input, option_button, option_buttons, remember, selection_query,
+    tab_replacement_right_after_query, track_history,
 };
 use crate::theme::chrome;
 use crate::viewer_find::{BAR_COUNT, BAR_GAP, FindTarget, bar_field, bar_field_box};
 use crate::widgets::{self, IconButton, Named};
-
-const OPTION: f32 = 26.0;
 
 enum Link {
     Alone,
@@ -34,9 +29,9 @@ pub(super) struct FindBar {
     query: Entity<InputState>,
     with: Entity<InputState>,
     replacing: bool,
+    scroll: ScrollHandle,
     opts: QueryOptions,
     within: bool,
-    scope: Option<Range<DocPos>>,
     link: Link,
     origin: Option<DocPos>,
     error: Option<&'static str>,
@@ -49,7 +44,6 @@ impl FindBar {
         let query = cx.new(|cx| InputState::new(window, cx));
         let with = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
-            track_history(project, &query, false, cx),
             track_history(project, &with, true, cx),
             widgets::placeholder(&query, "find.placeholder", window, cx),
             widgets::placeholder(&with, "find.with", window, cx),
@@ -72,9 +66,9 @@ impl FindBar {
             query,
             with,
             replacing: false,
+            scroll: ScrollHandle::new(),
             opts: QueryOptions::default(),
             within: false,
-            scope: None,
             link: Link::Alone,
             origin: None,
             error: None,
@@ -89,7 +83,6 @@ impl FindBar {
 
     pub(super) fn forget_place(&mut self) {
         self.within = false;
-        self.scope = None;
         if let Link::ProjectSearch { at_memo, .. } = &mut self.link {
             *at_memo = false;
         }
@@ -143,6 +136,9 @@ impl Pane {
         if let Some(pdf) = self.pdf_view() {
             return selection_query([pdf.read(cx).selected_text()?.trim()]);
         }
+        if let Some(page) = self.web_view() {
+            return page.read(cx).selected_phrase(cx);
+        }
         let e = self.editor()?.read(cx);
         let (src, sel) = e.selection().in_one()?;
         let (a, b) = (sel.start(), sel.end());
@@ -158,10 +154,6 @@ impl Pane {
     /// `Mod+F`, or `Mod+H` with the replace field. The bar
     /// takes the selection as its query when it lies within one document,
     /// and its field takes focus with the query selected.
-    pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_find_for(None, None, replace, window, cx);
-    }
-
     pub(crate) fn open_find_for(
         &mut self,
         words: Option<String>,
@@ -171,9 +163,6 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         self.commit_composition(window, cx);
-        if self.find.is_none() {
-            self.find = Some(FindBar::new(&self.project, window, cx));
-        }
         let sel = self.selection(cx);
         let spans_lines = sel.is_some_and(|s| s.start().pos.para != s.end().pos.para);
         let keep_query = replace && spans_lines && self.find_input().is_some_and(|q| !q.read(cx).value().is_empty());
@@ -182,12 +171,16 @@ impl Pane {
             None if keep_query => None,
             None => self.selected_phrase(cx),
         };
-        let Some(bar) = &mut self.find else { return };
+        if self.find.as_ref().is_none_or(|bar| !bar.within)
+            && let Some(e) = self.editor().cloned()
+        {
+            e.update(cx, |e, _| e.remember_find_selection());
+        }
+        let bar = self.find.get_or_insert_with(|| FindBar::new(&self.project, window, cx));
         bar.replacing |= replace;
         bar.link = Link::Alone;
         bar.opts = opts.unwrap_or(bar.opts);
         bar.origin = sel.map(|s| s.start());
-        bar.scope = sel.filter(|s| !s.is_empty()).map(|s| s.start()..s.end());
         let (query, with) = (bar.query.clone(), bar.with.clone());
         if let Some(t) = &phrase {
             query.update(cx, |q, cx| q.set_value(t.clone(), window, cx));
@@ -195,11 +188,8 @@ impl Pane {
         // A selection spanning paragraphs also commonly sets the scope for
         // "Within selection". Keep the query selected so typing narrows it.
         let field = if replace && !spans_lines && !query.read(cx).value().is_empty() { with } else { query };
-        field.update(cx, |f, cx| {
-            f.focus(window, cx);
-            f.select_all(window, cx);
-        });
-        self.find_changed(phrase.is_some(), false, cx);
+        widgets::focus_all(&field, window, cx);
+        self.find_changed(phrase.is_some(), cx);
     }
 
     pub(crate) fn find_linked(
@@ -209,17 +199,13 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.find.is_none() {
-            self.find = Some(FindBar::new(&self.project, window, cx));
-        }
-        let Some(bar) = &mut self.find else { return };
+        let bar = self.find.get_or_insert_with(|| FindBar::new(&self.project, window, cx));
         bar.link = Link::ProjectSearch { texts: texts.clone(), at_memo: false };
         bar.opts = query.opts;
         bar.within = false;
-        bar.scope = None;
         let q = bar.query.clone();
         q.update(cx, |q, cx| q.set_value(query.text.clone(), window, cx));
-        self.find_changed(false, false, cx);
+        self.find_changed(false, cx);
     }
 
     fn left_out(&self, texts: &TextScope, cx: &App) -> bool {
@@ -280,31 +266,26 @@ impl Pane {
         let Some(bar) = &mut self.find else { return };
         if bar.query.read(cx).value().as_ref() != bar.applied {
             bar.link = Link::Alone;
-            self.find_changed(true, false, cx);
+            self.find_changed(true, cx);
         }
     }
 
-    pub(super) fn find_changed(&mut self, select: bool, reset_scope: bool, cx: &mut Context<Self>) {
+    pub(super) fn find_changed(&mut self, select: bool, cx: &mut Context<Self>) {
         let editor = self.editor().cloned();
         let Some(bar) = &mut self.find else { return };
         let text = bar.query.read(cx).value().to_string();
         bar.applied = text.clone();
         let built = Matcher::new(&Query { text, opts: bar.opts });
         bar.error = match &built {
-            Err(e @ QueryError::Invalid(_)) => Some(e.key()),
+            Err(QueryError::Invalid(_)) => Some("find.error.invalid"),
             _ => None,
         };
         let Some(e) = editor else {
             cx.notify();
             return;
         };
-        let within = if !bar.within {
-            None
-        } else if reset_scope {
-            bar.scope.clone()
-        } else {
-            e.read(cx).find_query().and_then(|q| q.within.clone()).or_else(|| bar.scope.clone())
-        };
+        let within = if bar.within { e.read(cx).find_passage() } else { None };
+        bar.within = within.is_some();
         let origin = bar.origin;
         let query = built.ok().map(|matcher| FindQuery { matcher, within });
         e.update(cx, |e, cx| {
@@ -322,9 +303,9 @@ impl Pane {
     /// From project search, past the last match goes on into the next item,
     /// and from a memo, or before a text it doesn't look in, straight away.
     pub fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bar) = &mut self.find else { return self.open_find(false, window, cx) };
+        let Some(bar) = &mut self.find else { return self.open_find_for(None, None, false, window, cx) };
         if bar.query.read(cx).value().is_empty() {
-            return self.open_find(false, window, cx);
+            return self.open_find_for(None, None, false, window, cx);
         }
         let (searched, at_memo) = match &mut bar.link {
             Link::Alone => (None, false),
@@ -401,17 +382,16 @@ impl Pane {
     pub fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition(window, cx);
         let (Some(bar), Some(e)) = (&self.find, self.editor().cloned()) else { return };
+        let bottom = -bar.scroll.max_offset().y;
+        if bar.scroll.offset().y > bottom + px(1.0) {
+            bar.scroll.set_offset(point(px(0.0), bottom));
+            self.notices.update(cx, |n, cx| n.text(cx.t("find.check_replace"), cx));
+            cx.notify();
+            return;
+        }
         let with = bar.with.read(cx).value().to_string();
         remember(&self.project, &bar.query, false, cx);
         remember(&self.project, &bar.with, true, cx);
-        let docs = e.update(cx, |e, cx| e.replaceable(cx));
-        for (src, _) in &docs {
-            let (id, doc) = {
-                let m = e.read(cx).source(*src).read(cx);
-                (m.item().clone(), m.doc().clone())
-            };
-            self.project.update(cx, |p, cx| p.auto_snapshot(&id, &doc, Reason::Replace, cx));
-        }
         let n = e.update(cx, |e, cx| e.replace_all(&with, cx));
         let msg = cx.t_args("find.replaced", &[("n", &i18n::format_int(n))]);
         self.notices.update(cx, |nt, cx| if n > 0 { nt.done(msg, cx) } else { nt.text(msg, cx) });
@@ -434,17 +414,17 @@ impl Pane {
             f(&mut bar.opts);
             bar.link = Link::Alone;
         }
-        self.find_changed(false, false, cx);
+        self.find_changed(false, cx);
     }
 
     /// "Within selection" keeps to the selection the bar was opened
     /// with, or the one there is now.
     pub fn toggle_within(&mut self, cx: &mut Context<Self>) {
-        let sel = self.selection(cx).filter(|s| !s.is_empty()).map(|s| s.start()..s.end());
+        let Some(editor) = self.editor().cloned() else { return };
         let Some(bar) = &mut self.find else { return };
-        if !bar.within {
-            bar.scope = bar.scope.clone().or(sel);
-            if bar.scope.is_none() {
+        if !bar.within && editor.read(cx).find_passage().is_none() {
+            editor.update(cx, |e, _| e.remember_find_selection());
+            if editor.read(cx).find_passage().is_none() {
                 let msg = cx.t("find.within_none");
                 self.notices.update(cx, |n, cx| n.text(msg, cx));
                 return;
@@ -452,7 +432,7 @@ impl Pane {
         }
         bar.within = !bar.within;
         bar.link = Link::Alone;
-        self.find_changed(false, true, cx);
+        self.find_changed(false, cx);
     }
 
     pub(super) fn render_find(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -476,46 +456,17 @@ impl Pane {
             (None, Some((None, n))) => Some((lang.t_args("find.total", &[("total", &i18n::format_int(n))]), c.muted)),
         };
         let o = &bar.opts;
-        let option = |id: &'static str, label: &'static str, tip: &str, on: bool| {
-            widgets::button(id)
-                .ghost()
-                .h(px(OPTION))
-                .w(px(36.0))
-                .px_0()
-                .named(label)
-                .selected(on)
-                .toggled(on)
-                .text_color(if on { widgets::chosen_ink(&c) } else { widgets::off_ink(&c) })
-                .accessibility_label(lang.t(tip))
-        };
-        let toggle =
-            |id: &'static str, label: &'static str, tip: &str, on: bool, f: fn(&mut QueryOptions), cx: &mut Context<Self>| {
-                option(id, label, tip, on)
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(f, cx)))
-                    .tip(lang.t(tip))
-            };
-        let options = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(2.0))
-            .child(toggle("find-case", "Aa", "find.match_case", o.match_case, |q| q.match_case = !q.match_case, cx))
-            .child(toggle("find-width", "Ａa", "find.fold_width", o.fold_width, |q| q.fold_width = !q.fold_width, cx))
-            .child(toggle("find-kana", "あア", "find.fold_kana", o.fold_kana, |q| q.fold_kana = !q.fold_kana, cx))
-            .child(toggle("find-regex", ".*", "find.regex", o.regex, |q| q.regex = !q.regex, cx))
-            .child(toggle(
-                "find-ruby",
-                "《》",
-                "find.include_ruby",
-                o.include_ruby,
-                |q| q.include_ruby = !q.include_ruby,
-                cx,
-            ))
-            .child(
-                option("find-within", "[ ]", "find.within", bar.within)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_within(cx)))
-                    .tip(lang.t("find.within")),
-            );
+        let options = option_buttons(
+            ["find-case", "find-width", "find-kana", "find-regex", "find-ruby"],
+            *o,
+            Self::toggle_option,
+            cx,
+        )
+        .flex_none()
+        .child(option_button(
+            "find-within", "[ ]", lang.t("find.within"), bar.within, &c,
+            cx.listener(|this, _, _, cx| this.toggle_within(cx)),
+        ));
         let nav = |id: &'static str, icon: AssetIcon, tip: &str, cmd_id: &str, forward: bool, cx: &mut Context<Self>| {
             widgets::mini_icon(id)
                 .disabled(empty)
@@ -552,7 +503,7 @@ impl Pane {
                     .child(
                         widgets::mini_icon("find-close")
                             .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))
-                            .icon_key_tip(IconName::Close, cx.t("find.close"), "ruqoku::CloseFind", cx),
+                            .icon_key_tip(IconName::Close, cx.t("common.close"), "ruqoku::CloseFind", cx),
                     ),
             );
         let second = replacing.then(|| {
@@ -580,28 +531,24 @@ impl Pane {
                 )
         });
         Some(
-            div()
+            widgets::strip(&c, 10.0, 7.0)
                 .id("find-bar")
+                .when(self.look.is_none(), |d| d.max_h(relative(0.6)))
+                .overflow_y_scroll()
+                .track_scroll(&bar.scroll)
                 .map(|d| if replacing { tab_replacement_right_after_query(d, &bar.query, &bar.with, cx) } else { d })
                 .debug_selector(|| "find-bar".into())
-                .flex_none()
-                .flex()
                 .items_start()
                 .gap(px(6.0))
-                .px(px(10.0))
-                .py(px(7.0))
-                .border_b_1()
-                .border_color(c.border)
-                .bg(c.bg)
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
                 .on_action(widgets::keep_enter_in_field)
                 .child(
                     div().flex_none().h(crate::scale::CONTROL).flex().items_center().child(
                         widgets::mini_icon("find-toggle-replace")
                             .toggled(replacing)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(b) = &mut this.find {
-                                    b.replacing = !b.replacing;
+                                    crate::search::toggle_replace(&mut b.replacing, &b.query, &b.with, window, cx);
                                 }
                                 cx.notify();
                             }))

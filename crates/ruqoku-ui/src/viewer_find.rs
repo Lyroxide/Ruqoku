@@ -8,7 +8,7 @@ use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Styled, Subscription, Window, div, prelude::*, px,
+    Styled, Subscription, Window, div, px,
 };
 use ruqoku_core::i18n;
 use ruqoku_core::search::{Hit, Matcher, Query, QueryOptions};
@@ -84,6 +84,10 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         Some(Query { text: bar.input.read(cx).value().to_string(), opts: bar.inherited_opts })
     }
 
+    fn typing(&mut self, window: &Window, cx: &App) -> bool {
+        self.find_mut().as_ref().is_some_and(|b| !b.hidden() && b.input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
     fn set_search_beside(&mut self, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bar) = self.find_mut() else { return };
         bar.beside = beside;
@@ -125,10 +129,6 @@ pub(crate) trait FindTarget: Sized + Focusable + EventEmitter<FindBeyond> + 'sta
         });
         self.search(cx);
         cx.notify();
-    }
-
-    fn show_match(&mut self, query: &Query, hit: &Hit, window: &mut Window, cx: &mut Context<Self>) {
-        self.link(query, Some(hit), window, cx);
     }
 
     fn link(&mut self, query: &Query, hit: Option<&Hit>, window: &mut Window, cx: &mut Context<Self>) {
@@ -256,20 +256,18 @@ impl FindBar {
         let c = chrome(cx);
         let empty = self.query.is_empty();
         let n = self.matches.len();
-        let status = match self.current {
-            _ if message.is_some() => message.map(|s| (s, c.muted)),
+        let status = message.or_else(|| match self.current {
             _ if empty => None,
-            _ if n == 0 => Some((lang.t("find.none"), c.muted)),
-            Some(i) => Some((
-                lang.t_args("find.count", &[("n", &i18n::format_int(i + 1)), ("total", &i18n::format_int(n))]),
-                c.muted,
-            )),
-            None => Some((lang.t_args("find.total", &[("total", &i18n::format_int(n))]), c.muted)),
-        };
+            _ if n == 0 => Some(lang.t("find.none")),
+            Some(i) => {
+                Some(lang.t_args("find.count", &[("n", &i18n::format_int(i + 1)), ("total", &i18n::format_int(n))]))
+            }
+            None => Some(lang.t_args("find.total", &[("total", &i18n::format_int(n))])),
+        });
         let nav = |id: &'static str, icon: AssetIcon, tip: &str, cmd: &str, forward: bool, cx: &mut Context<V>| {
             widgets::mini_icon(id)
                 .debug_selector(move || id.into())
-                .disabled(n == 0)
+                .disabled(empty || (n == 0 && self.linked.is_none()))
                 .on_click(cx.listener(move |this, _, _, cx| this.find_step(forward, cx)))
                 .icon_key_tip(icon, cx.t(tip), cmd, cx)
         };
@@ -277,19 +275,11 @@ impl FindBar {
         let scope = widgets::search_scope("viewer-find-scope", self.linked.is_some(), cx, move |project, window, cx| {
             let _ = view.update(cx, |v, cx| v.choose_range(project, window, cx));
         });
-        div()
+        widgets::strip(&c, 10.0, 7.0)
             .id("viewer-find")
             .debug_selector(|| "viewer-find".into())
-            .flex_none()
-            .flex()
             .flex_wrap()
-            .items_center()
             .gap(px(BAR_GAP))
-            .px(px(10.0))
-            .py(px(7.0))
-            .border_b_1()
-            .border_color(c.border)
-            .bg(c.bg)
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
             .on_action(widgets::keep_enter_in_field)
             .child(scope.flex_none())
@@ -300,17 +290,15 @@ impl FindBar {
                 bar_field(&self.input, AssetIcon::Search, &c),
                 cx,
             )))
-            .child(div().min_w(px(BAR_COUNT)).truncate().ui_small().when_some(status, |d, (s, color)| {
-                d.text_color(color).child(
-                    widgets::readout("viewer-find-status", s, n == 0).debug_selector(|| "viewer-find-status".into()),
-                )
-            }))
+            .child(div().min_w(px(BAR_COUNT)).truncate().ui_small().text_color(c.muted).children(status.map(|s| {
+                widgets::readout("viewer-find-status", s, n == 0).debug_selector(|| "viewer-find-status".into())
+            })))
             .child(nav("viewer-find-prev", AssetIcon::ArrowUp, "find.previous", "ruqoku::FindPrevious", false, cx))
             .child(nav("viewer-find-next", AssetIcon::ArrowDown, "find.next", "ruqoku::FindNext", true, cx))
             .child(
                 widgets::mini_icon("viewer-find-close")
                     .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))
-                    .icon_key_tip(IconName::Close, cx.t("find.close"), "ruqoku::CloseFind", cx),
+                    .icon_key_tip(IconName::Close, cx.t("common.close"), "ruqoku::CloseFind", cx),
             )
             .into_any_element()
     }

@@ -122,8 +122,6 @@ pub enum Target {
     Marked(usize),
 }
 
-/// Per-paragraph UTF-16 lengths, supporting O(log P) prefix sums, O(log P)
-/// reverse lookup and O(log P) single-paragraph updates.
 #[derive(Clone, Debug)]
 pub struct Utf16Index {
     /// Each paragraph's length plus its `\n` separator.
@@ -137,10 +135,6 @@ impl Utf16Index {
 
     pub fn len(&self) -> usize {
         self.tree.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.tree.len() == 0
     }
 
     pub fn para_len(&self, i: usize) -> usize {
@@ -160,10 +154,6 @@ impl Utf16Index {
     /// Paragraph containing UTF-16 offset `u` in the uncomposed document.
     pub fn para_at(&self, u: usize) -> usize {
         self.tree.at(isize::try_from(u).unwrap_or(isize::MAX))
-    }
-
-    pub fn set(&mut self, i: usize, new_len: usize) {
-        self.tree.set(i, new_len as isize + 1);
     }
 
     pub fn splice(&mut self, range: Range<usize>, new_lens: impl IntoIterator<Item = usize>) {
@@ -214,7 +204,6 @@ impl<'a> Utf16Map<'a> {
     fn para_start(&self, p: usize) -> usize {
         match self.comp {
             Some(_) if p > self.comp_last => (self.index.start(p) as isize + self.comp_delta) as usize,
-            Some(c) if p > c.para => self.comp_start + self.comp_len + 1,
             _ => self.index.start(p),
         }
     }
@@ -228,17 +217,12 @@ impl<'a> Utf16Map<'a> {
         } else if u <= self.comp_start + self.comp_len {
             c.para
         } else {
-            let orig = (u as isize - self.comp_delta).max(0) as usize;
-            self.index.para_at(orig).max((self.comp_last + 1).min(self.index.len().saturating_sub(1)))
+            self.index.para_at((u as isize - self.comp_delta) as usize)
         }
     }
 
     pub fn len(&self) -> usize {
         self.total
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.total == 0
     }
 
     pub fn pos_to_u16(&self, p: Pos) -> usize {

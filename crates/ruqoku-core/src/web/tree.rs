@@ -4,11 +4,11 @@
 //! asks for.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 
-use html5ever::interface::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
+use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
-use html5ever::{Attribute, LocalName, Namespace, QualName};
+use html5ever::{Attribute, QualName};
 
 pub(super) enum Kind {
     /// The document, a template's contents, a comment or a doctype: read
@@ -30,32 +30,25 @@ pub(super) struct Node {
 
 /// Parses `html` as a whole document. Node 0 is the document.
 pub(super) fn parse(html: &str) -> Vec<Node> {
-    html5ever::parse_document(Sink::default(), Default::default()).one(html)
+    let sink = Sink { nodes: RefCell::new(vec![Node { kind: Kind::Other, parent: None, children: Vec::new() }]) };
+    html5ever::parse_document(sink, Default::default()).one(html)
 }
 
 struct Sink {
     nodes: RefCell<Vec<Node>>,
 }
 
-impl Default for Sink {
-    fn default() -> Self {
-        Sink { nodes: RefCell::new(vec![Node { kind: Kind::Other, parent: None, children: Vec::new() }]) }
+pub(super) fn text(nodes: &[Node], root: usize) -> String {
+    let mut out = String::new();
+    let mut stack = vec![root];
+    while let Some(i) = stack.pop() {
+        match &nodes[i].kind {
+            Kind::Text(t) => out.push_str(t),
+            Kind::Element { name, .. } if &*name.local == "br" => out.push('\n'),
+            _ => stack.extend(nodes[i].children.iter().rev()),
+        }
     }
-}
-
-/// An element's name, owned so that the parser never holds a borrow of
-/// the nodes while it adds to them.
-#[derive(Debug)]
-pub(super) struct Name(QualName);
-
-impl ElemName for Name {
-    fn ns(&self) -> &Namespace {
-        &self.0.ns
-    }
-
-    fn local_name(&self) -> &LocalName {
-        &self.0.local
-    }
+    out
 }
 
 impl Sink {
@@ -101,7 +94,7 @@ impl Sink {
 impl TreeSink for Sink {
     type Handle = usize;
     type Output = Vec<Node>;
-    type ElemName<'a> = Name;
+    type ElemName<'a> = Ref<'a, QualName>;
 
     fn finish(self) -> Vec<Node> {
         self.nodes.into_inner()
@@ -113,12 +106,11 @@ impl TreeSink for Sink {
         0
     }
 
-    fn elem_name(&self, target: &usize) -> Name {
-        match &self.nodes.borrow()[*target].kind {
-            Kind::Element { name, .. } => Name(name.clone()),
-            // The parser asks only about elements.
-            _ => Name(QualName::new(None, Namespace::from(""), LocalName::from(""))),
-        }
+    fn elem_name(&self, target: &usize) -> Self::ElemName<'_> {
+        Ref::map(self.nodes.borrow(), |nodes| match &nodes[*target].kind {
+            Kind::Element { name, .. } => name,
+            _ => unreachable!("html5ever requested a name for a non-element"),
+        })
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> usize {
@@ -162,16 +154,12 @@ impl TreeSink for Sink {
     fn set_quirks_mode(&self, _mode: QuirksMode) {}
 
     fn append_before_sibling(&self, sibling: &usize, new_node: NodeOrText<usize>) {
-        let (parent, at) = {
-            let nodes = self.nodes.borrow();
-            let Some(parent) = nodes[*sibling].parent else { return };
-            (parent, nodes[parent].children.iter().position(|c| c == sibling))
-        };
+        let Some(parent) = self.nodes.borrow()[*sibling].parent else { return };
         // A node moved from just before its sibling shifts it left.
         if let NodeOrText::AppendNode(n) = &new_node {
             Self::detach(&mut self.nodes.borrow_mut(), *n);
         }
-        let at = self.nodes.borrow()[parent].children.iter().position(|c| c == sibling).or(at);
+        let at = self.nodes.borrow()[parent].children.iter().position(|c| c == sibling);
         self.insert(parent, at, new_node);
     }
 

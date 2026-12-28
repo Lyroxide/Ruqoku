@@ -1,18 +1,18 @@
 use std::collections::HashSet;
 
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, canvas, div, point, prelude::*, px,
+    AnyElement, App, Bounds, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled, canvas, div,
+    prelude::*, px,
 };
 
-use ruqoku_core::cards::{self, GridMove, LaneAssignment, LaneDef, LaneId, LanePlace, LanesPlan};
+use ruqoku_core::cards::{self, CardArrangement, LaneAssignment, LaneDef, LaneId, LanePlace, LanesPlan, Rect};
 use ruqoku_core::collections;
 use ruqoku_core::i18n;
 use ruqoku_core::project::{ItemId, Place};
 use ruqoku_editor::{Translate, tategaki};
 
-use super::face::{CardDraw, drawn, drop_bar, label_tone};
+use super::face::{CardDraw, drop_bar};
 use super::grid::flat;
 use super::{CardDrop, CardsView};
 use crate::scale::TypeScale;
@@ -33,32 +33,18 @@ impl CardsView {
         cards::plan_lanes(&lanes.card_lanes, lanes.lanes.len(), self.layout, width, self.rtl)
     }
 
-    fn lanes_plan(&self, cx: &App) -> LanesPlan {
+    pub(super) fn lanes_plan(&self, cx: &App) -> LanesPlan {
         self.plan(&self.build_lanes_assignment(cx))
     }
 
-    pub(super) fn step_lanes_selection(&mut self, dir: GridMove, extend: bool, cx: &mut Context<Self>) {
-        let cur = self.cursor.as_ref().and_then(|c| self.cards.iter().position(|id| id == c));
-        let next_idx = cur.map_or(0, |i| self.lanes_plan(cx).step(i, dir));
-        let id = self.cards[next_idx].clone();
-        self.scroll_lane_card_into_view(next_idx, cx);
-        if extend {
-            self.select_range(&id, cx);
-        } else {
-            self.select_only(&id, cx);
-        }
-    }
-
-    pub(super) fn scroll_lane_card_into_view(&self, index: usize, cx: &App) {
-        let plan = self.lanes_plan(cx);
+    pub(super) fn scroll_lane_card_into_view(&self, index: usize, plan: &LanesPlan) {
         let Some(&(_, y, _, h)) = plan.rects.get(index) else { return };
         let named = plan.lanes.iter().find(|l| l.cards.first() == Some(&index)).map_or(y, |l| l.name.1.min(y));
         self.scroll_vertical_range_into_view(named, y + h - named);
     }
 
-    fn lanes_board_local(&self, window_pos: Point<Pixels>) -> Point<Pixels> {
-        let origin = self.lanes_board_bounds.get().origin;
-        point(window_pos.x - origin.x, window_pos.y - origin.y)
+    pub(super) fn board_rects(&self, cx: &App) -> Vec<Rect> {
+        if self.board.arrangement == CardArrangement::Lanes { self.lanes_plan(cx).rects } else { self.grid_rects() }
     }
 
     fn drag_over_lanes(
@@ -72,7 +58,7 @@ impl CardsView {
             None
         } else {
             let assignment = self.build_lanes_assignment(cx);
-            self.plan(&assignment).place_at(flat(self.lanes_board_local(pos))).map(|(lane, place_in_lane)| {
+            self.plan(&assignment).place_at(flat(self.board_local(pos))).map(|(lane, place_in_lane)| {
                 let manuscript_slot = self.can_reorder(cx).then(|| {
                     let from = items.first().and_then(|id| self.cards.iter().position(|c| c == id));
                     let slot = cards::lane_slot(&assignment.card_lanes, lane, place_in_lane, from);
@@ -114,16 +100,10 @@ impl CardsView {
         if let Some(container) = self.container.clone() {
             let place = slot.and_then(|s| self.lane_container_place(&container, s, items));
             if place.is_some() || !meta_changes.is_empty() {
-                match self
+                let result = self
                     .project
-                    .update(cx, |p, cx| p.command(cx, |s| s.move_and_set_meta(items, place, &meta_changes)))
-                {
-                    Ok(()) => {
-                        self.refresh_cards(cx);
-                        self.select_kept(items, cx);
-                    }
-                    Err(e) => self.refused(e, cx),
-                }
+                    .update(cx, |p, cx| p.command(cx, |s| s.move_and_set_meta(items, place, &meta_changes)));
+                self.dropped(result, items, cx);
             }
         } else if let Some(col_id) = self.manual_collection_id(cx) {
             let order = slot.map_or_else(Vec::new, |s| {
@@ -132,29 +112,17 @@ impl CardsView {
                 let current = self.project.read(cx).project().manual_collection_members(&col_id);
                 collections::drop_order(&current, items, |_| Some(insert_at))
             });
-            match self
+            let result = self
                 .project
-                .update(cx, |p, cx| p.command(cx, |s| s.place_in_collection(&col_id, items, &order, &meta_changes)))
-            {
-                Ok(_) => {
-                    self.refresh_cards(cx);
-                    self.select_kept(items, cx);
-                }
-                Err(e) => self.refused(e, cx),
-            }
+                .update(cx, |p, cx| p.command(cx, |s| s.place_in_collection(&col_id, items, &order, &meta_changes)));
+            self.dropped(result, items, cx);
         } else {
             let on_board: Vec<ItemId> = items.iter().filter(|id| self.cards.contains(id)).cloned().collect();
             if !on_board.is_empty() && !meta_changes.is_empty() {
-                match self
+                let result = self
                     .project
-                    .update(cx, |p, cx| p.command(cx, |s| s.move_and_set_meta(&on_board, None, &meta_changes)))
-                {
-                    Ok(()) => {
-                        self.refresh_cards(cx);
-                        self.select_kept(&on_board, cx);
-                    }
-                    Err(e) => self.refused(e, cx),
-                }
+                    .update(cx, |p, cx| p.command(cx, |s| s.move_and_set_meta(&on_board, None, &meta_changes)));
+                self.dropped(result, &on_board, cx);
             }
         }
         cx.notify();
@@ -168,15 +136,8 @@ impl CardsView {
             .filter(|&i| !moving_set.contains(&self.cards[i]))
             .count();
 
-        if all_on_board {
-            let moving_in_order: Vec<ItemId> =
-                self.cards.iter().filter(|id| moving_set.contains(id)).cloned().collect();
-            let mut proposed: Vec<ItemId> = remaining.iter().map(|id| (*id).clone()).collect();
-            let pos = insert_at.min(proposed.len());
-            proposed.splice(pos..pos, moving_in_order);
-            if proposed == self.cards {
-                return None;
-            }
+        if all_on_board && collections::drop_order(&self.cards, items, |_| Some(insert_at)) == self.cards {
+            return None;
         }
 
         if let Some(target) = remaining.get(insert_at) {
@@ -184,22 +145,6 @@ impl CardsView {
         } else {
             Some(Place::LastIn(container.clone()))
         }
-    }
-
-    fn lanes_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_edit(false, window, cx);
-        self.focus.focus(window, cx);
-        let local = self.lanes_board_local(ev.position);
-        if cards::card_at(&self.lanes_plan(cx).rects, flat(local)).is_none() {
-            self.start_rubber_band(ev, local, cx);
-        }
-    }
-
-    fn lanes_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some((start, current)) = self.drag_rubber_band(ev, self.lanes_board_local(ev.position), cx) else { return };
-        let touched = cards::cards_within(&self.lanes_plan(cx).rects, flat(start), flat(current));
-        self.apply_rubber_band_indices(touched, cx);
-        cx.notify();
     }
 
     fn lane_name(&self, index: usize, lane: &LaneDef, place: &LanePlace, over: bool, c: &Chrome) -> AnyElement {
@@ -212,7 +157,7 @@ impl CardsView {
         let count = i18n::format_int(place.cards.len());
         let label = SharedString::from(format!("{} {count}", lane.name));
         let dot = lane.color.as_deref().and_then(parse_hex).map(|color| {
-            div().flex_none().size(px(DOT)).rounded_full().bg(label_tone(color, c))
+            div().flex_none().size(px(DOT)).rounded_full().bg(c.label(color))
         });
         let name = div()
             .id(SharedString::from(format!("cards-lane-header-{index}")))
@@ -258,7 +203,7 @@ impl CardsView {
         let (view_w, view_h) = (self.effective_viewport().0, self.viewport_h());
         let total_h = plan.height.max(view_h);
         let drop = match &self.drop {
-            Some(CardDrop::Lane { lane, place_in_lane, manuscript_slot }) if cx.has_active_drag() => {
+            Some(CardDrop::Lane { lane, place_in_lane, manuscript_slot }) => {
                 Some((*lane, *place_in_lane, manuscript_slot.is_some()))
             }
             _ => None,
@@ -280,16 +225,15 @@ impl CardsView {
             names.push(self.lane_name(i, lane, place, over, c));
         }
 
-        let keep = self.edited_card().and_then(|id| self.cards.iter().position(|i| i == id));
         let mut shown = Vec::new();
-        for i in drawn(&plan.rects, self.scrolled(total_h), self.viewport_h_or_fallback(), keep, all) {
+        for i in self.drawn_rows(&plan.rects, total_h, all) {
             let draw = CardDraw { rect: plan.rects[i], scale: 1.0, drop_at: None };
             shown.extend(self.render_card(&self.cards[i], draw, c, cx));
         }
         let mark = drop.filter(|&(_, _, placed)| placed).and_then(|(lane, place, _)| plan.mark(lane, place));
         let bar = mark.map(|(x, y, h)| drop_bar(x, y, h, c));
 
-        let measure = self.lanes_board_bounds.clone();
+        let measure = self.board_bounds.clone();
         let probe = canvas(move |bounds, _, _| measure.set(bounds), |_, _, _, _| {}).absolute().inset_0();
         let sheet = self.sheet_over(&plan.rects, 1.0, (0.0, 0.0, view_w, total_h), moves, c, cx);
         let board = div()
@@ -304,8 +248,8 @@ impl CardsView {
             .children(bar)
             .children(self.render_rubber_band(c))
             .children(sheet)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::lanes_mouse_down))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.lanes_mouse_move(ev, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::board_mouse_down))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.board_mouse_move(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_mouse_up(cx)))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
@@ -313,7 +257,6 @@ impl CardsView {
                 this.drag_over_lanes(&items, ev.event.position, ev.bounds, cx);
             }))
             .on_drop(cx.listener(|this, d: &DraggedItems, _, cx| {
-                cx.stop_propagation();
                 if let Some(CardDrop::Lane { lane, manuscript_slot, .. }) = this.drop.clone() {
                     this.drop_in_lanes(lane, manuscript_slot, &d.items, cx);
                 } else {
