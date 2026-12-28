@@ -145,7 +145,7 @@ fn a_document_opens_with_the_text_and_the_notes_its_files_have_by_then(cx: &mut 
         let f = fixture();
         let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         p.save_comments(&f.b, &[note("四五", "前の覚え")]);
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         drop(p);
         let noted = attachments(&f, &f.b).join("comments.toml");
         let win = open(cx, &f.root);
@@ -223,7 +223,7 @@ fn documents_that_were_only_read_are_never_written(cx: &mut TestAppContext) {
         let place = Place::LastIn(all[n - 1].clone());
         all.push(p.create_item(ItemKind::Text, &format!("C{n}"), place).unwrap());
     }
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
     fs::write(p.text_path(&all[4]), "一行目\r\n\r\n二行目").unwrap();
     ruqoku_core::fsx::remove_durable(&p.text_path(&all[5])).unwrap();
     drop(p);

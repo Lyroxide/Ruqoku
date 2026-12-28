@@ -21,7 +21,7 @@ fn board(cx: &mut TestAppContext, mode: WritingMode, n: usize) -> Board {
             .map(|i| p.create_item(ItemKind::Text, &format!("S{i}"), Place::LastIn(ms.clone())).unwrap())
             .collect();
         p.save_workspace_state(&WorkspaceState::default());
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         (ms, scenes)
     };
     let win = open_sized(cx, &root, size(px(1520.0), px(990.0)));
@@ -64,7 +64,7 @@ impl Board {
 
     fn synopsis(&self, cx: &mut TestAppContext, i: usize) -> String {
         self.win.project(cx).read_with(cx, |m, _| {
-            m.queue().flush(Duration::from_secs(5)).unwrap();
+            m.queue().flush(SAVING).unwrap();
             m.project().plain_file(&self.scenes[i], TextKind::Synopsis).read().unwrap()
         })
     }
@@ -419,7 +419,7 @@ fn a_new_card_lies_clear_of_the_memos_and_the_other_cards(cx: &mut TestAppContex
     let b = board(cx, WritingMode::Vertical, 2);
     let project = b.win.project(cx);
     project.update(cx, |m, cx| m.save_plain(&b.scenes[1], TextKind::Notes, "石段は百十八段", cx));
-    project.read_with(cx, |m, _| m.queue().flush(Duration::from_secs(5)).unwrap());
+    project.read_with(cx, |m, _| m.queue().flush(SAVING).unwrap());
     let pane = b.win.pane(cx, 0);
     pane.update(cx, |p, cx| p.set_cards_arrangement(CardArrangement::Freeform, cx));
     b.win.settle(cx);

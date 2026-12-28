@@ -7,7 +7,7 @@ use ruqoku_ui::search::SearchPanel;
 pub(super) fn write_notes(f: &Fixture, id: &ItemId, notes: &str) {
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     p.save_plain(id, TextKind::Notes, notes);
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
 }
 
 fn add_scene(f: &Fixture, title: &str, text: &str) -> ItemId {
@@ -15,7 +15,7 @@ fn add_scene(f: &Fixture, title: &str, text: &str) -> ItemId {
     let manuscript = p.manifest().manuscript.clone();
     let id = p.create_item(ItemKind::Text, title, Place::LastIn(manuscript)).unwrap();
     p.save_text(&id, notation::read_document(text), Vec::new());
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
     id
 }
 
@@ -336,7 +336,7 @@ fn at_the_collections(cx: &mut TestAppContext, width: f32, height: f32) -> (temp
         p.save_text(&id, notation::read_document("石段"), Vec::new());
     }
     let person = p.create_item(ItemKind::Text, "Aki", Place::LastIn(characters)).unwrap();
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
     drop(p);
     let win = open_sized(cx, &root, size(px(width), px(height)));
     win.click_on(cx, "spine-collections");

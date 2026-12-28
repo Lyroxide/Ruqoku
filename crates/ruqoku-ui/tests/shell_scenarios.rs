@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, Focusable,
@@ -28,6 +28,7 @@ use ruqoku_core::project::{
     PageNames, Place, Project, Reason, SnapshotId, SnapshotInfo, SnapshotKind, Template, TextKind, ValueKind,
     WritingMode,
 };
+use ruqoku_core::save_queue::WriteError;
 use ruqoku_core::search::{Matcher, Query, QueryOptions};
 use ruqoku_core::settings::{AppSettings, TreeBadge, TreeLabel};
 use ruqoku_core::workspace::{ComparePresentation, InspectorTab, ViewKind, WindowState, WorkspaceState};
@@ -65,6 +66,8 @@ mod dialogs;
 mod heads;
 #[path = "shell/history.rs"]
 mod history;
+#[path = "shell/keys.rs"]
+mod keys;
 #[path = "shell/outside.rs"]
 mod outside;
 #[path = "shell/panels.rs"]
@@ -83,6 +86,10 @@ mod toolbar;
 mod viewers;
 
 const SPINE: f32 = 62.0;
+/// It opens the menus, but a Mac has those at the top of the screen.
+const SEAL: &str = if cfg!(target_os = "macos") { "app-seal" } else { "app-menu" };
+/// Enough for a slow disk.
+const SAVING: Duration = Duration::from_secs(60);
 
 // GPUI requires static debug selectors, including those with generated IDs.
 fn selector(kind: &str, id: impl std::fmt::Display) -> &'static str {
@@ -93,11 +100,18 @@ fn setup(cx: &mut TestAppContext) {
     install(AppSettings::default(), cx);
 }
 
-/// The shortcuts are those of Linux and Windows on every system.
+/// The shortcuts are those of Linux on every system.
 fn install(settings: AppSettings, cx: &mut TestAppContext) {
-    cx.set_platform_info(PlatformInfo { os: OperatingSystem::Linux, target: PlatformTarget::Native });
+    install_on(OperatingSystem::Linux, settings, cx);
+}
+
+fn install_on(os: OperatingSystem, settings: AppSettings, cx: &mut TestAppContext) {
+    cx.set_platform_info(PlatformInfo { os, target: PlatformTarget::Native });
     cx.update(|cx| {
         gpui_kit::init(cx);
+        if os == OperatingSystem::Linux {
+            keys::as_on_linux(cx);
+        }
         ruqoku_ui::app::install_interface_font(cx);
         let fonts = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"));
         cx.set_global(EditorConfig::new(settings, Arc::new(FontRegistry::new(fonts))));
@@ -216,7 +230,7 @@ fn fixture_texts(first: &str, second: &str) -> Fixture {
     let b = p.create_item(ItemKind::Text, "B", Place::LastIn(ms)).unwrap();
     p.save_text(&a, notation::read_document(first), Vec::new());
     p.save_text(&b, notation::read_document(second), Vec::new());
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
     Fixture { _dir: dir, root, a, b }
 }
 
@@ -263,7 +277,7 @@ fn open_sized(cx: &mut TestAppContext, root: &Path, window_size: gpui_kit::Size<
     if !project.workspace_path().exists() {
         let state = WorkspaceState { tree_visible: true, inspector_visible: true, ..WorkspaceState::default() };
         project.save_workspace_state(&state);
-        project.queue().flush(Duration::from_secs(5)).unwrap();
+        project.queue().flush(SAVING).unwrap();
     }
     let handle = cx.open_window(window_size, move |window, cx| Workspace::new(project, window, cx));
     let ws = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
@@ -647,8 +661,14 @@ impl Win {
     }
 
     fn close(self, cx: &mut TestAppContext) {
-        let flush = self.ws(cx, |ws, w, cx| ws.prepare_close(w, cx));
-        cx.foreground_executor().block_test(flush).unwrap();
+        let began = Instant::now();
+        loop {
+            let saved = self.ws(cx, |ws, w, cx| ws.prepare_close(w, cx));
+            let Err(failed) = cx.foreground_executor().block_test(saved) else { break };
+            // The app gives a slow disk a few seconds, then asks. Here the answer is to try again.
+            let slow = failed.iter().all(|f| matches!(f.error, WriteError::TimedOut));
+            assert!(slow && began.elapsed() < SAVING, "{failed:?}");
+        }
         self.with(cx, |w, _| w.remove_window());
         drop(self.ws);
         cx.run_until_parked();
@@ -1329,8 +1349,7 @@ fn named_layouts_leave_missing_references_empty(cx: &mut TestAppContext) {
     win.press(cx, "secondary-\\");
     win.ws(cx, |ws, w, cx| ws.open_in(1, &f.b, true, w, cx));
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ruqoku_ui::actions::ToggleLockPane), cx));
-    win.open_menu(cx, 5);
-    win.press(cx, "enter");
+    win.choose_finder(cx, FinderKind::Commands, "Save workspace layout");
     win.choose_finder(cx, FinderKind::SaveLayout, "Reference");
     win.press(cx, "secondary-w");
     let research = win.research(cx);
@@ -1659,7 +1678,7 @@ fn the_tree_is_resized_by_its_edge(cx: &mut TestAppContext) {
     assert_eq!(win.tree_width(cx), 304.0);
     win.drag(cx, SPINE + 302.0, &[SPINE + 310.0, SPINE + 320.0, SPINE + 330.0]);
     assert_eq!(win.tree_width(cx), 330.0);
-    win.ws.read_with(cx, |ws, cx| ws.queue(cx)).flush(Duration::from_secs(5)).unwrap();
+    win.ws.read_with(cx, |ws, cx| ws.queue(cx)).flush(SAVING).unwrap();
     assert_eq!(WorkspaceState::load(&WorkspaceState::path_in(&f.root)).tree_width, 330.0);
     win.drag(cx, SPINE + 328.0, &[SPINE + 400.0, SPINE + 900.0]);
     assert_eq!(win.tree_width(cx), 480.0, "no wider than the limit");
@@ -1902,7 +1921,7 @@ fn manuscript_count_follows_the_tree(cx: &mut TestAppContext) {
         let research = p.manifest().research.clone();
         let c = p.create_item(ItemKind::Text, "C", Place::LastIn(research)).unwrap();
         p.save_text(&c, notation::read_document("六七八"), Vec::new());
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         c
     };
     let win = open(cx, &f.root);
@@ -2282,7 +2301,7 @@ fn the_synopsis_is_saved_as_it_is_typed(cx: &mut TestAppContext) {
     {
         let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         p.save_plain(&f.a, TextKind::Synopsis, "雨");
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
     }
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
@@ -2323,7 +2342,7 @@ fn snapshot_all_episodes_marks_only_the_chosen_branch(cx: &mut TestAppContext) {
     let notes = p.create_item(ItemKind::Text, "Notes", Place::LastIn(p.manifest().research.clone())).unwrap();
     p.set_meta(std::slice::from_ref(&nested), MetaChange::IncludeInExport(false)).unwrap();
     p.set_meta(std::slice::from_ref(&nested), MetaChange::Locked(true)).unwrap();
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
     drop(p);
 
     let win = open(cx, &f.root);
@@ -2515,7 +2534,7 @@ fn write_comments(f: &Fixture, notes: &[(&ItemId, &[Comment])]) {
     for (id, comments) in notes {
         p.save_comments(id, comments);
     }
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
 }
 
 fn source_ids(cx: &mut TestAppContext, pane: &Entity<Pane>) -> Vec<ItemId> {
@@ -2710,7 +2729,7 @@ fn replace_all_is_one_undo_step(cx: &mut TestAppContext) {
 fn auto_snapshots(cx: &mut TestAppContext, win: &Win, id: &ItemId) -> Vec<(Option<Reason>, String)> {
     win.ws.read_with(cx, |ws, cx| {
         let p = ws.project().read(cx).project();
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         let s = p.snapshots(id);
         s.list()
             .into_iter()
@@ -3474,7 +3493,7 @@ fn a_synopsis_match_is_selected_in_the_inspector(cx: &mut TestAppContext) {
         p.create_item(ItemKind::Text, "C", Place::LastIn(folder.clone())).unwrap();
         p.save_plain(&f.b, TextKind::Synopsis, "犬\nと猫");
         p.save_plain(&folder, TextKind::Synopsis, &format!("{}猫", "犬\n".repeat(60)));
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         folder
     };
     let win = open(cx, &f.root);
@@ -3692,7 +3711,7 @@ fn replace_in_project_after_a_preview(cx: &mut TestAppContext) {
     {
         let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         p.save_plain(&f.b, TextKind::Synopsis, "猫の話");
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
     }
     let win = open(cx, &f.root);
     win.ws(cx, |ws, w, cx| ws.open_in(0, &f.b, false, w, cx));
@@ -3957,7 +3976,7 @@ fn change_pages<'a>(f: &Fixture, changes: impl IntoIterator<Item = (&'a [ItemId]
     for (ids, change) in changes {
         p.set_meta(ids, change).unwrap();
     }
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
 }
 
 fn name_pages(f: &Fixture, titles: &[&str]) -> (ItemId, Vec<ItemId>) {
@@ -3966,7 +3985,7 @@ fn name_pages(f: &Fixture, titles: &[&str]) -> (ItemId, Vec<ItemId>) {
     let folder = p.create_item(ItemKind::Folder, "Cast", Place::LastIn(research)).unwrap();
     p.set_meta(std::slice::from_ref(&folder), MetaChange::RecogniseNames(true)).unwrap();
     let pages = titles.iter().map(|t| p.create_item(ItemKind::Text, t, Place::LastIn(folder.clone())).unwrap()).collect();
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
     (folder, pages)
 }
 
@@ -4400,7 +4419,7 @@ fn the_name_underlines_switch_hides_them_and_is_kept(cx: &mut TestAppContext) {
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleNameUnderlines), cx));
     cx.run_until_parked();
     assert!(win.underlined(cx, 0).is_empty());
-    queue.flush(Duration::from_secs(5)).unwrap();
+    queue.flush(SAVING).unwrap();
     assert!(!AppSettings::load_from(&settings_path).0.underline_names, "the choice is saved");
     win.with(cx, |w, cx| w.dispatch_action(Box::new(ToggleNameUnderlines), cx));
     cx.run_until_parked();
@@ -4875,7 +4894,7 @@ fn the_manuscript_is_exported_to_files(cx: &mut TestAppContext) {
         p.save_text(&n, notation::read_document("資料"), Vec::new());
         p.save_text(&c, notation::read_document("六"), Vec::new());
         p.set_meta(&[c], MetaChange::IncludeInExport(false)).unwrap();
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
     }
     let win = open(cx, &f.root);
     win.open_item(cx, &f.a);
@@ -4982,7 +5001,7 @@ fn export_remembers_the_format_but_renumbers_the_current_manuscript(cx: &mut Tes
         let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         let ms = p.manifest().manuscript.clone();
         p.reorder_children(&ms, &[f.b.clone(), f.a.clone()]).unwrap();
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
     }
     let win = open(cx, &f.root);
     win.press(cx, "secondary-shift-e");
@@ -5502,7 +5521,7 @@ fn add_orphan(f: &Fixture, id: &ItemId) -> PathBuf {
 
 fn flush(cx: &mut TestAppContext, win: &Win) {
     let q = win.ws.read_with(cx, |ws, cx| ws.queue(cx));
-    let _ = q.flush(Duration::from_secs(5));
+    let _ = q.flush(SAVING);
 }
 
 #[gpui::test]
@@ -5543,7 +5562,7 @@ fn a_search_does_not_hide_notes_changed_outside_from_the_inspector(cx: &mut Test
     let path = {
         let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         p.save_plain(&f.a, TextKind::Notes, "最初のメモ");
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         p.content_path(&f.a, TextKind::Notes)
     };
     let win = open(cx, &f.root);
@@ -5851,7 +5870,7 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     win.press(cx, "f12");
     assert_eq!(win.panes(cx).len(), 1);
 
-    queue.flush(Duration::from_secs(5)).unwrap();
+    queue.flush(SAVING).unwrap();
     let (saved, problem) = Overrides::load_from(&file);
     assert!(problem.is_none());
     let k = Keymap::new(cx.update(|cx| keymap::platform(cx)), &saved);
@@ -5927,7 +5946,7 @@ fn the_shortcut_editor_changes_keys(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(keys_of(cx, split), ["ctrl-\\"]);
     assert!(cx.update(|cx| cx.global::<ActiveKeymap>().keymap().overrides().is_empty()));
-    queue.flush(Duration::from_secs(5)).unwrap();
+    queue.flush(SAVING).unwrap();
     assert!(Overrides::load_from(&file).0.is_empty());
 
     sw.with(cx, |w, _| w.remove_window());
@@ -5963,7 +5982,7 @@ fn an_unreadable_keymap_is_kept(cx: &mut TestAppContext) {
     with(cx, &|w, cx| editor.update(cx, |e, cx| e.record(Recording::Add(row), w, cx)));
     assert_eq!(editor.read_with(cx, |e, _| e.recording()), None, "no keys are taken");
     editor.update(cx, |e, cx| e.reset(row, cx));
-    queue.flush(Duration::from_secs(5)).unwrap();
+    queue.flush(SAVING).unwrap();
     assert!(!file.exists());
     with(cx, &|w, _| w.remove_window());
 }
@@ -5982,7 +6001,7 @@ fn an_unreadable_settings_file_is_kept(cx: &mut TestAppContext) {
     let other = if before == Lang::En { Lang::Ja } else { Lang::En };
     cx.update(|cx| set_language(other, cx));
     assert_ne!(cx.update(|cx| cx.lang()), before, "the change applies");
-    queue.flush(Duration::from_secs(5)).unwrap();
+    queue.flush(SAVING).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
 }
 
@@ -6041,7 +6060,7 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
         let mut p = Project::open_unlocked(&root, Lang::En).unwrap();
         let ms = p.manifest().manuscript.clone();
         let id = p.create_item(ItemKind::Text, "", Place::LastIn(ms)).unwrap();
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         id
     };
     let english = stored_names(&Project::open_unlocked(&root, Lang::En).unwrap());
@@ -6063,7 +6082,7 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     assert_eq!(hints(cx), Lang::Ja.t("inspector.synopsis_hint"));
     win.with(cx, frame);
     assert_eq!(cx.read_global::<EditorConfig, _>(|c, _| c.settings().language), Some(Lang::Ja));
-    cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(Duration::from_secs(5)).unwrap();
+    cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(SAVING).unwrap();
     assert_eq!(AppSettings::load_from(&settings).0.language, Some(Lang::Ja));
     assert_eq!(win.ws.read_with(cx, |ws, cx| stored_names(ws.project().read(cx).project())), english);
 
@@ -6071,7 +6090,7 @@ fn switching_language_takes_effect_at_once(cx: &mut TestAppContext) {
     assert_eq!(lang(cx), Lang::En);
     assert_eq!(title(cx, &doc), Lang::En.t("item.untitled"));
     assert_eq!(hints(cx), Lang::En.t("inspector.synopsis_hint"));
-    cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(Duration::from_secs(5)).unwrap();
+    cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(SAVING).unwrap();
     assert_eq!(AppSettings::load_from(&settings).0.language, Some(Lang::En));
     win.close(cx);
 }
@@ -6096,12 +6115,12 @@ fn split_merge_and_project_replace_reach_all_200_documents(cx: &mut TestAppConte
             }
             chapters.push(ch);
         }
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         for (idx, ep) in episodes.iter().enumerate() {
             let (c, e) = (idx / 20, idx % 20);
             p.save_text(ep, notation::read_document(&format!("旧語・第{}章第{}話", c + 1, e + 1)), Vec::new());
         }
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         (chapters, episodes)
     };
 
@@ -6298,12 +6317,12 @@ fn copy_for_posting_respects_include_in_export_and_tree_order(cx: &mut TestAppCo
         let ch = p.create_item(ItemKind::Folder, "Ch", Place::LastIn(ms)).unwrap();
         let c1 = p.create_item(ItemKind::Text, "C1", Place::LastIn(ch.clone())).unwrap();
         let c2 = p.create_item(ItemKind::Text, "C2", Place::LastIn(ch.clone())).unwrap();
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         p.save_text(&ch, notation::read_document("フォルダ本文"), Vec::new());
         p.save_text(&c1, notation::read_document("除外"), Vec::new());
         p.save_text(&c2, notation::read_document("含む"), Vec::new());
         p.set_meta(&[ch.clone(), c1.clone()], MetaChange::IncludeInExport(false)).unwrap();
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         (ch, c1, c2)
     };
 
@@ -6326,9 +6345,9 @@ fn copy_for_posting_takes_only_the_manuscript_like_export(cx: &mut TestAppContex
         let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         let research = p.manifest().research.clone();
         let note = p.create_item(ItemKind::Text, "Note", Place::LastIn(research)).unwrap();
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         p.save_text(&note, notation::read_document("資料"), Vec::new());
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         note
     };
     let win = open(cx, &f.root);
@@ -6439,7 +6458,7 @@ fn invisibles_and_project_assist_overrides(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.read_global::<EditorConfig, _>(|c, _| c.settings().show_invisibles));
     cx.update(|cx| update_settings(cx, |s| s.show_fullwidth_spaces = true));
-    queue.flush(Duration::from_secs(5)).unwrap();
+    queue.flush(SAVING).unwrap();
     let reloaded = AppSettings::load_from(&settings_path).0;
     assert!(reloaded.show_invisibles && reloaded.show_fullwidth_spaces);
 
@@ -7779,26 +7798,12 @@ fn press_in(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
         cx.update_window(window, |_, w, cx| {
             let Ok(key) = Keystroke::parse_with_os(k, cx.platform_info().os) else { panic!("bad keystroke {k}") };
             frame(w, cx);
-            let key = as_the_kit_has_it(key, w, cx);
             w.dispatch_keystroke(key, cx);
             frame(w, cx);
         })
         .unwrap();
         cx.run_until_parked();
     }
-}
-
-/// The kit's text fields have the keys of the system they are built for, so
-/// on a Mac they know ⌘ where a test says Ctrl.
-fn as_the_kit_has_it(key: Keystroke, w: &Window, cx: &App) -> Keystroke {
-    if !cfg!(target_os = "macos") || !key.modifiers.control {
-        return key;
-    }
-    let mut mac = key.clone();
-    (mac.modifiers.control, mac.modifiers.platform) = (false, true);
-    let input = std::slice::from_ref(&mac);
-    let (bound, _) = cx.key_bindings().borrow().bindings_for_input(input, &w.context_stack());
-    if bound.is_empty() { key } else { mac }
 }
 
 /// A click on `selector` in `window`, with the tasks it starts left waiting.
@@ -8488,7 +8493,7 @@ fn a_short_document_shows_beside_the_inspector_in_a_narrow_window(cx: &mut TestA
                     「明日も来る？」と彼女は訊いた。\n\u{3000}僕は答えられなかった。十二月の風が、カーテンを揺らしていた。\n\
                     「また明日。」\n\u{3000}東京から来た転校生の名前を、僕はまだ知らない。";
         p.save_text(&id, notation::read_document(text), Vec::new());
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         id
     };
     let width = 1170.0;
@@ -8741,7 +8746,7 @@ fn document_target_persists_undoes_and_renders_in_inspector_footer_and_tree(cx: 
     assert_eq!(project.read_with(cx, |p, _| p.project().item(&f.a).unwrap().target), expected);
 
     let queue = project.read_with(cx, |p, _| p.queue().clone());
-    queue.flush(Duration::from_secs(5)).unwrap();
+    queue.flush(SAVING).unwrap();
     let reopened = Project::open_unlocked(&f.root, Lang::En).unwrap();
     assert_eq!(reopened.item(&f.a).unwrap().target, expected);
     drop(reopened);
@@ -9081,7 +9086,7 @@ fn cards_open_remember_view_and_restore_state(cx: &mut TestAppContext) {
     project.update(cx, |p, _| {
         p.project().save_text(&s1, notation::read_document("あいうえ"), Vec::new());
         p.project().save_text(&s2, notation::read_document("かき"), Vec::new());
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
     });
 
     let tree = win.ws.read_with(cx, |ws, _| ws.tree().clone());
@@ -9332,7 +9337,7 @@ fn cards_wrap_beside_the_inspector_in_a_narrow_window(cx: &mut TestAppContext) {
         let ms = p.manifest().manuscript.clone();
         let scenes: Vec<_> =
             (1..=3).map(|i| p.create_item(ItemKind::Text, &format!("{i}"), Place::LastIn(ms.clone())).unwrap()).collect();
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         (ms, scenes)
     };
     let win = open_sized(cx, &root, size(px(1170.0), px(820.0)));
@@ -9455,7 +9460,7 @@ fn cards_inline_editing_sync_and_standin(cx: &mut TestAppContext) {
         cards.update(cx, |v, cx| v.cancel_edit(w, cx));
         frame(w, cx);
     });
-    project.read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
+    project.read_with(cx, |p, _| p.queue().flush(SAVING).unwrap());
     assert_eq!(project.read_with(cx, |p, _| p.project().plain_file(&f.a, TextKind::Synopsis).read().unwrap()), "");
 
     win.with(cx, |w, cx| {
@@ -9553,7 +9558,7 @@ fn cards_keyboard_create_trash_undo_and_open(cx: &mut TestAppContext) {
     win.press(cx, "ctrl-enter");
     assert!(cards.read_with(cx, |v, _| v.synopsis_input().is_none()));
     project.read_with(cx, |p, _| {
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         assert_eq!(p.project().plain_file(&created, TextKind::Synopsis).read().unwrap(), "one\ntwo");
     });
 
@@ -9794,7 +9799,7 @@ fn outline_expand_collapse_and_totals_invariant(cx: &mut TestAppContext) {
         m.project().save_text(&ch1, notation::read_document("たち"), Vec::new());
         (ch1, s1, sub, s2)
     });
-    project.read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
+    project.read_with(cx, |p, _| p.queue().flush(SAVING).unwrap());
     // Fixture already has A (3 chars) and B (2 chars) in ms; total chars = 3 + 2 + 2 + 4 + 6 = 17, items = 6.
     let pane = win.pane(cx, 0);
     let outline = win.show_outline(cx, &ms);
@@ -10123,7 +10128,7 @@ fn outline_edits_the_entire_synopsis_of_one_row_even_in_a_selection(cx: &mut Tes
     win.press(cx, "escape");
     assert!(!win.shown(cx, "outline-synopsis-editor"));
     project.read_with(cx, |m, _| {
-        m.queue().flush(Duration::from_secs(5)).unwrap();
+        m.queue().flush(SAVING).unwrap();
         assert_eq!(m.project().plain_file(&f.a, TextKind::Synopsis).read().unwrap(), format!("{raw}\nfin"));
         assert_eq!(m.project().plain_file(&f.b, TextKind::Synopsis).read().unwrap(), "駅で会う");
     });
@@ -10566,7 +10571,7 @@ fn card_cast(f: &Fixture) -> Vec<ItemId> {
     p.save_plain(&pages[0], TextKind::Synopsis, "日本の首都。");
     p.save_plain(&pages[2], TextKind::Synopsis, "担任の先生。");
     p.save_text(&pages[1], notation::read_document("広田は数学を教えている。\n二段落目。"), Vec::new());
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
     pages
 }
 
@@ -11164,7 +11169,7 @@ fn focus_page(cx: &mut TestAppContext, win: &Win, config: &Path) -> (gpui_kit::W
 }
 
 fn flush_app_files(cx: &mut TestAppContext) {
-    cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(Duration::from_secs(5)).unwrap();
+    cx.read_global::<AppFiles, _>(|f, _| f.queue.clone()).flush(SAVING).unwrap();
 }
 
 impl Win {
@@ -12692,7 +12697,7 @@ fn collections_restored_folders_bring_back_the_modified_times_of_their_children(
         let folder = p.create_item(ItemKind::Folder, "Chapter", Place::LastIn(ms)).unwrap();
         p.move_items(std::slice::from_ref(&f.a), Place::LastIn(folder.clone())).unwrap();
         p.move_to_trash(std::slice::from_ref(&folder)).unwrap();
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         folder
     };
     let win = open(cx, &f.root);
@@ -12830,7 +12835,7 @@ fn school_story(cx: &mut TestAppContext, a: &str) -> (Fixture, ItemId, ItemId) {
     let (_, pages) = name_pages(&f, &["転校生", "僕"]);
     let p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     p.save_text(&pages[1], notation::read_document("転校生は隣の席。"), Vec::new());
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
     (f, pages[0].clone(), pages[1].clone())
 }
 
@@ -12963,7 +12968,7 @@ fn the_related_tab_keeps_its_place_as_a_document_opens_and_folds(cx: &mut TestAp
             let id = p.create_item(ItemKind::Text, &format!("第{i}話"), Place::LastIn(ms.clone())).unwrap();
             p.save_text(&id, notation::read_document("転校生が来た。\n転校生が笑った。"), Vec::new());
         }
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
     }
     let (_, pages) = name_pages(&f, &["転校生"]);
     let win = open(cx, &f.root);
@@ -13131,7 +13136,7 @@ fn collections_native_views_order_no_descendants_and_manual_reorder(cx: &mut Tes
         m.project().save_text(&ch, notation::read_document("序"), Vec::new());
         m.project().save_text(&child, notation::read_document("子文"), Vec::new());
         m.project().save_text(&c_doc, notation::read_document("六七八"), Vec::new());
-        m.queue().flush(Duration::from_secs(5)).unwrap();
+        m.queue().flush(SAVING).unwrap();
         m.ensure_counted(&[ch.clone(), child.clone(), c_doc.clone()], cx);
         (ch, child, c_doc)
     });
@@ -13404,7 +13409,7 @@ fn collections_nav_history_deletion_and_restart_persistence(cx: &mut TestAppCont
     {
         let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
         p.delete_collection(&kept_id).unwrap();
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
     }
     let win3 = open(cx, &f.root);
     assert_eq!(win3.pane(cx, 0).read_with(cx, |p, _| (p.view_kind(), p.pane_subject())), (None, None));
@@ -13447,7 +13452,7 @@ fn collections_copy_for_posting_and_export(cx: &mut TestAppContext) {
         let col3 = p
             .create_collection("Has 子文", None, CollectionKind::Rules { match_mode: MatchMode::All, rules: vec![text_rule] })
             .unwrap();
-        p.queue().flush(Duration::from_secs(5)).unwrap();
+        p.queue().flush(SAVING).unwrap();
         (col1, col2, col3)
     };
 
@@ -14674,7 +14679,7 @@ impl Win {
     }
 
     fn flush(&self, cx: &mut TestAppContext) {
-        self.ws.read_with(cx, |ws, cx| ws.queue(cx)).flush(Duration::from_secs(5)).unwrap();
+        self.ws.read_with(cx, |ws, cx| ws.queue(cx)).flush(SAVING).unwrap();
     }
 
     fn image_view(&self, cx: &mut TestAppContext, i: usize) -> Entity<ruqoku_ui::image_view::ImageView> {
@@ -15647,7 +15652,7 @@ impl ruqoku_core::web::Fetch for FakeWeb {
         &self,
         url: &ruqoku_core::web::WebUrl,
         limit: u64,
-        _: std::time::Instant,
+        _: Instant,
     ) -> Result<ruqoku_core::web::Response, ruqoku_core::web::FetchError> {
         self.asked.lock().unwrap().push(url.as_str().to_string());
         let found = self.pages.lock().unwrap().get(url.as_str()).cloned();
@@ -16177,7 +16182,7 @@ fn a_saved_page_shows_only_pictures_from_its_own_assets(cx: &mut TestAppContext)
         skipped: Skipped::default(),
     };
     p.apply_capture(&id, Captured::Saved(saved)).unwrap();
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
     let dir = p.item_dir(&id);
     fs::write(dir.join("secret.png"), png(2, 2)).unwrap();
     let outside = f.root.join("outside.png");
@@ -16231,6 +16236,7 @@ fn a_web_page_cannot_be_dragged_into_the_manuscript(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg_attr(target_os = "macos", ignore = "a Mac has these menus at the top of the screen")]
 fn the_seal_holds_the_menus(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
@@ -16278,7 +16284,7 @@ fn the_toolbar_fits_at_any_resolution(cx: &mut TestAppContext) {
         install(AppSettings { language: Some(lang), ..settings }, cx);
         for &width in &[1920.0_f32, 1280.0, 960.0] {
             let win = open_sized(cx, &f.root, size(px(width), px(720.0)));
-            let marks = ["app-menu", "pane-path", "pane-menu-tip", "tb-inspector"].map(|m| win.bounds_of(cx, m));
+            let marks = [SEAL, "pane-path", "pane-menu-tip", "tb-inspector"].map(|m| win.bounds_of(cx, m));
             for pair in marks.windows(2) {
                 assert!(pair[0].right() <= pair[1].left(), "apart at {width}px ({lang:?})");
             }
@@ -16306,6 +16312,7 @@ fn the_toolbar_fits_at_any_resolution(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg_attr(target_os = "macos", ignore = "a Mac has these menus at the top of the screen")]
 fn the_menus_draw_shortcuts_only_as_key_caps(cx: &mut TestAppContext) {
     let (_f, win) = start(cx);
     win.open_menu(cx, 0);
@@ -16431,7 +16438,7 @@ fn revision_notes_anchor_jump_resolve_and_export(cx: &mut TestAppContext) {
     win.settle(cx);
     assert_eq!(model.read_with(cx, |m, _| m.comments()[0].done()), Some(true), "resolve toggle marks TODO done");
 
-    win.project(cx).read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
+    win.project(cx).read_with(cx, |p, _| p.queue().flush(SAVING).unwrap());
     let saved = attachments(&f, &f.a).join("comments.toml");
     assert!(saved.exists(), "comments.toml is saved with the document");
     let raw = std::fs::read_to_string(&saved).unwrap();
@@ -16447,7 +16454,7 @@ fn detached_editor_offers_only_commands_it_can_run(cx: &mut TestAppContext) {
     let check = |view: &Win, in_main: bool, cx: &mut TestAppContext| {
         gpui_kit::VisualTestContext::from_window(view.window, cx).simulate_accessibility_activation();
         view.settle(cx);
-        assert_eq!(view.shown(cx, "app-menu"), in_main);
+        assert_eq!(view.shown(cx, "app-menu"), in_main && cfg!(not(target_os = "macos")));
         view.right_click_on(cx, "pane-editor-body");
         let menu = view.a11y(cx);
         assert!(menu.contains(&cx.update(|cx| cx.t("cmd.add_comment"))));
@@ -16841,7 +16848,7 @@ fn the_related_tab_lists_the_links_leaving_and_arriving(cx: &mut TestAppContext)
     assert!(win.a11y(cx).contains(&format!("“扉”　B　{gone}")), "an arriving link to a note that is gone is broken");
     win.click_on(cx, "related-to-1-remove");
     win.settle(cx);
-    win.project(cx).read_with(cx, |p, _| p.queue().flush(Duration::from_secs(5)).unwrap());
+    win.project(cx).read_with(cx, |p, _| p.queue().flush(SAVING).unwrap());
     let saved = fs::read_to_string(attachments(&f, &f.b).join("comments.toml")).unwrap();
     assert!(!saved.contains(&links[1].id) && saved.contains(&links[0].id), "B, not open, loses that link alone");
     win.wait(cx, 600);

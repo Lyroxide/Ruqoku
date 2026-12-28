@@ -210,7 +210,7 @@ fn what_is_left_to_a_target_is_on_the_band(cx: &mut TestAppContext) {
     let f = fixture_with(cx, &ten_lines(), "四五");
     let mut p = Project::open_unlocked(&f.root, Lang::En).unwrap();
     p.set_meta(std::slice::from_ref(&f.b), MetaChange::Target(DocumentTarget::new(300, None))).unwrap();
-    p.queue().flush(Duration::from_secs(5)).unwrap();
+    p.queue().flush(SAVING).unwrap();
     drop(p);
     let win = wide(cx, &f, &f.a);
     win.settle(cx);

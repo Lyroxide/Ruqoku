@@ -149,7 +149,7 @@ impl Cover {
     fn reads(&self, cx: &mut TestAppContext, texts: &[&str]) {
         let tree = self.tree(cx);
         for text in texts {
-            assert!(tree.contains(&format!("\"{text}\"")), "nothing reads {text:?}");
+            assert!(tree.contains(&format!("{text:?}")), "nothing reads {text:?}");
         }
     }
 

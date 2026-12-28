@@ -360,6 +360,7 @@ pub fn seal_menu(cx: &App) -> gpui_kit::AnyElement {
         use gpui_kit::{Role, div, prelude::*};
         div()
             .id("tb-seal")
+            .debug_selector(|| "app-seal".into())
             .role(Role::Image)
             .aria_label(cx.t("app.name"))
             .flex_none()

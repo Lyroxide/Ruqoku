@@ -86,7 +86,7 @@ fn the_details_stand_over_their_own_panel(cx: &mut TestAppContext) {
         drawn.retain(|part| *part != "window-minimize");
         drawn
     };
-    let mut across = vec!["app-menu", "pane-back-tip", "pane-forward-tip", "pane-path"];
+    let mut across = vec![SEAL, "pane-back-tip", "pane-forward-tip", "pane-path"];
     across.extend(tools);
     across.extend(["pane-menu-tip", "tb-inspector"]);
     assert_eq!(order(cx), across, "at the right in horizontal writing");
@@ -94,7 +94,7 @@ fn the_details_stand_over_their_own_panel(cx: &mut TestAppContext) {
 
     win.click_on(cx, "pane-mode-v-tip");
     win.settle(cx);
-    let mut down = vec!["app-menu", "tb-inspector", "pane-back-tip", "pane-forward-tip", "pane-path"];
+    let mut down = vec![SEAL, "tb-inspector", "pane-back-tip", "pane-forward-tip", "pane-path"];
     down.extend(tools);
     down.push("pane-menu-tip");
     assert_eq!(order(cx), down, "at the left in vertical writing, with its panel");
@@ -125,7 +125,7 @@ fn the_toolbar_fits_whatever_it_shows_at_every_width(cx: &mut TestAppContext) {
             for width in widths {
                 resize(cx, &win, width);
                 let drawn = parts(cx, &win, width, what);
-                for part in ["app-menu", "tb-inspector", "pane-path", "pane-menu-tip"] {
+                for part in [SEAL, "tb-inspector", "pane-path", "pane-menu-tip"] {
                     assert!(drawn.contains(&part), "{what} at {width} ({lang:?}): no {part} in {drawn:?}");
                 }
                 let place = win.bounds_of(cx, "pane-path").size.width;
@@ -160,12 +160,14 @@ fn the_toolbar_fits_whatever_it_shows_at_every_width(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_tool_without_room_goes_into_the_panes_menu(cx: &mut TestAppContext) {
+    // Its own window buttons leave a Mac's toolbar more room.
+    const MORE: f32 = if cfg!(target_os = "macos") { 65.0 } else { 0.0 };
     let (f, win) = start(cx);
     read_aloud(cx, &win);
     win.open_item(cx, &f.a);
     resize(cx, &win, 1536.0);
     assert!(win.shown(cx, "mode-lock-tip"));
-    resize(cx, &win, 960.0);
+    resize(cx, &win, 960.0 - MORE);
     assert!(!win.shown(cx, "mode-lock-tip"), "what is pressed now and then goes first");
     assert!(win.shown(cx, "head-notes") && win.shown(cx, "type-menu"));
     win.click_on(cx, "pane-menu-tip");
@@ -183,7 +185,7 @@ fn a_tool_without_room_goes_into_the_panes_menu(cx: &mut TestAppContext) {
             p.set_cards_arrangement(CardArrangement::Freeform, cx);
         })
     });
-    resize(cx, &win, 920.0);
+    resize(cx, &win, 920.0 - MORE);
     for gone in ["cards-tidy", "cards-apply-order", "cards-zoom", "cards-width-slider"] {
         assert!(!win.shown(cx, gone), "{gone}");
     }
@@ -613,13 +615,12 @@ fn the_rows_of_every_menu_are_as_tall_as_a_control(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
     resize(cx, &win, 1536.0);
-    let control = win.bounds_of(cx, "app-menu").size.height;
-    for (button, key) in [
-        ("app-menu", "menu.file"),
-        ("app-menu", "menu.help"),
-        ("pane-view", "pane.view_cards"),
-        ("pane-menu-tip", "pane.split_right"),
-    ] {
+    let control = win.bounds_of(cx, "pane-menu-tip").size.height;
+    let mut menus = vec![("pane-view", "pane.view_cards"), ("pane-menu-tip", "pane.split_right")];
+    if cfg!(not(target_os = "macos")) {
+        menus.extend([("app-menu", "menu.file"), ("app-menu", "menu.help")]);
+    }
+    for (button, key) in menus {
         win.click_on(cx, button);
         win.settle(cx);
         let row = menu_row(cx, key);
@@ -638,6 +639,7 @@ fn the_rows_of_every_menu_are_as_tall_as_a_control(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg_attr(target_os = "macos", ignore = "a Mac has these menus at the top of the screen")]
 fn a_press_beside_a_menu_closes_it_with_what_it_opened(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
@@ -668,6 +670,7 @@ fn a_press_beside_a_menu_closes_it_with_what_it_opened(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+#[cfg_attr(target_os = "macos", ignore = "a Mac has these menus at the top of the screen")]
 fn a_menu_closes_when_the_keyboard_leaves_it(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
@@ -692,6 +695,7 @@ fn a_menu_closes_when_the_keyboard_leaves_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg_attr(target_os = "macos", ignore = "a Mac has these menus at the top of the screen")]
 fn the_rows_of_a_menu_are_read_as_what_they_are(cx: &mut TestAppContext) {
     setup(cx);
     let f = fixture();
@@ -746,6 +750,7 @@ fn a_notice_says_whether_something_was_done(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg_attr(target_os = "macos", ignore = "a Mac has these menus at the top of the screen")]
 fn the_menus_under_the_seal_command_what_had_the_keyboard(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     win.open_item(cx, &f.a);
@@ -775,6 +780,7 @@ fn the_menus_under_the_seal_command_what_had_the_keyboard(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[cfg_attr(target_os = "macos", ignore = "a Mac has these menus at the top of the screen")]
 fn a_menu_opened_by_key_still_commands_the_text(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     read_aloud(cx, &win);
@@ -803,6 +809,7 @@ fn a_menu_opened_by_key_still_commands_the_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg_attr(target_os = "macos", ignore = "a Mac has these menus at the top of the screen")]
 fn a_menu_opened_by_key_after_the_tree_leaves_the_text_alone(cx: &mut TestAppContext) {
     let (f, win) = start(cx);
     read_aloud(cx, &win);
