@@ -4,6 +4,13 @@
 
 <p align="center">A desktop editor for writing Japanese stories.<br><a href="https://lyroxide.github.io/Ruqoku/">User guide</a> · <a href="README.ja.md">日本語</a></p>
 
+<p align="center">
+  <a href="https://github.com/Lyroxide/Ruqoku/releases/latest"><img src="https://img.shields.io/github/v/release/Lyroxide/Ruqoku?style=flat-square&amp;labelColor=343434&amp;color=c8372d" alt="Latest release"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/OS-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-546579?style=flat-square&amp;labelColor=343434" alt="Install on Windows, macOS or Linux"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-586e63?style=flat-square&amp;labelColor=343434" alt="Licence: GPL-3.0-or-later"></a>
+  <a href="https://github.com/Lyroxide/Ruqoku/releases"><img src="https://img.shields.io/github/downloads/Lyroxide/Ruqoku/total?style=flat-square&amp;labelColor=343434&amp;color=63616a" alt="Total downloads across all releases"></a>
+</p>
+
 Ruqoku sets Japanese manuscripts vertically (縦書き) or horizontally (横書き) with Japanese line-breaking rules, live ruby (`｜漢字《かんじ》`) and emphasis dots (`《《傍点》》`). Projects are plain UTF-8 `.txt` files and folders on disk in カクヨム / 小説家になろう notation, readable without Ruqoku. No account, telemetry or automatic updates.
 
 <table>

@@ -4,6 +4,13 @@
 
 <p align="center">日本語の物語を書くためのデスクトップエディタ<br><a href="https://lyroxide.github.io/Ruqoku/ja/">使い方ガイド</a> · <a href="README.md">English</a></p>
 
+<p align="center">
+  <a href="https://github.com/Lyroxide/Ruqoku/releases/latest"><img src="https://img.shields.io/github/v/release/Lyroxide/Ruqoku?style=flat-square&amp;labelColor=343434&amp;color=c8372d" alt="最新リリース"></a>
+  <a href="#インストール"><img src="https://img.shields.io/badge/OS-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-546579?style=flat-square&amp;labelColor=343434" alt="Windows・macOS・Linux へのインストール"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-586e63?style=flat-square&amp;labelColor=343434" alt="ライセンス：GPL-3.0-or-later"></a>
+  <a href="https://github.com/Lyroxide/Ruqoku/releases"><img src="https://img.shields.io/github/downloads/Lyroxide/Ruqoku/total?style=flat-square&amp;labelColor=343434&amp;color=63616a" alt="全リリースの累計ダウンロード数"></a>
+</p>
+
 縦書き・横書きと禁則処理に対応し、ルビ（`｜漢字《かんじ》`）や傍点（`《《傍点》》`）を書きながら表示する日本語小説向けエディタです。プロジェクトはカクヨム・小説家になろう互換の UTF-8 テキストファイルとフォルダで構成されるため、鏤刻がなくてもそのまま読めます。アカウント登録、利用状況の送信、自動更新はありません。
 
 <table>
